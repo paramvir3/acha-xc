@@ -1,0 +1,1454 @@
+\documentclass[aps,prx,reprint,superscriptaddress,nofootinbib]{revtex4-2}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{bm}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\abs}[1]{\left|#1\right|}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert}
+
+\begin{document}
+
+\title{Methods for ACHA-DFT: A Constrained Attention Residual-Hole Exchange-Correlation Functional}
+
+\author{Implementation note}
+\affiliation{Attention DFT functional prototype}
+
+\date{\today}
+
+\begin{abstract}
+This document gives the full mathematical specification of the implemented
+attention-based exchange-correlation functional core. The primary model is
+ACHA-DFT, an adiabatic-connection hole attention functional. It combines a
+bounded constrained-enhancement backbone with a normalized attention residual to
+the coupling-constant-averaged exchange-correlation hole. The residual pair
+term is constructed as the signed difference of two positive quadrature-weighted
+attention distributions, so its discrete hole charge is zero by construction.
+The package also contains the 2025 dense distance-weighted self-attention model
+and the 2026 B3LYP-enhancement model as baselines and ablations. All equations
+below correspond directly to the code in the \texttt{attn\_dft} package.
+\end{abstract}
+
+\maketitle
+
+\section{Exchange-Correlation Energy}
+\label{sec:xc_energy}
+
+The implemented models operate on spin densities
+\begin{equation}
+  \rho(\mathbf r)
+  =
+  \rho^\uparrow(\mathbf r)
+  +
+  \rho^\downarrow(\mathbf r).
+  \label{eq:rho_total}
+\end{equation}
+For local or semilocal branches, the hybrid neural exchange-correlation (XC)
+energy is
+\begin{equation}
+  E_{\mathrm{xc},\theta}[\rho]
+  =
+  \int
+  \rho(\mathbf r)
+  \varepsilon_{\mathrm{xc},\theta}(\mathbf r)
+  \,d\mathbf r
+  +
+  \alpha E_x^{\mathrm{HF}}
+  +
+  E_{\mathrm{disp},\theta}.
+  \label{eq:hybrid_xc}
+\end{equation}
+Here \(\theta\) denotes all trainable neural parameters, \(E_x^{\mathrm{HF}}\)
+is the exact Hartree-Fock exchange contribution, \(\alpha\) is the hybrid mixing
+coefficient, and \(E_{\mathrm{disp},\theta}\) is an optional long-range
+dispersion correction.
+
+On a molecular quadrature grid
+\begin{equation}
+  \mathcal G
+  =
+  \{(\mathbf r_i,w_i)\}_{i=1}^{N_g},
+  \label{eq:grid}
+\end{equation}
+Eq.~\eqref{eq:hybrid_xc} is evaluated as
+\begin{equation}
+  E_{\mathrm{xc},\theta}
+  \approx
+  \sum_{i=1}^{N_g}
+  w_i\rho_i
+  \varepsilon_{\mathrm{xc},\theta}(\mathbf r_i)
+  +
+  \alpha E_x^{\mathrm{HF}}
+  +
+  E_{\mathrm{disp},\theta},
+  \label{eq:hybrid_xc_grid}
+\end{equation}
+where \(\rho_i=\rho(\mathbf r_i)\). In the B3LYP-enhancement implementation, the
+neural network produces a corrected XC energy density
+\(e_{\mathrm{xc},\theta}(\mathbf r_i)\) rather than a per-particle energy. In
+that case the quadrature rule is
+\begin{equation}
+  E_{\mathrm{xc},\theta}^{\mathrm{B3LYP\mbox{-}enh}}
+  \approx
+  \sum_{i=1}^{N_g}
+  w_i
+  e_{\mathrm{xc},\theta}(\mathbf r_i)
+  +
+  \alpha E_x^{\mathrm{HF}}
+  +
+  E_{\mathrm{disp},\theta}.
+  \label{eq:b3lyp_grid_energy}
+\end{equation}
+
+The primary ACHA model uses the total-energy decomposition
+\begin{equation}
+  E_{\mathrm{xc},\theta}^{\mathrm{ACHA}}
+  =
+  E_{\mathrm{CE},\theta}
+  +
+  \lambda_h E_{\mathrm{hole},\theta}
+  +
+  \alpha E_x^{\mathrm{HF}}
+  +
+  E_{\mathrm{disp},\theta}.
+  \label{eq:acha_total}
+\end{equation}
+The constrained-enhancement term \(E_{\mathrm{CE},\theta}\) supplies the
+bounded scalar backbone. The residual-hole term \(E_{\mathrm{hole},\theta}\)
+is a nonlocal pair integral and is therefore not represented as a pointwise
+energy density in the returned \texttt{energy\_density} field.
+
+\subsection{Constrained Enhancement Functional}
+\label{sec:constrained_xc}
+
+The constrained-enhancement backbone uses a spin-density exchange prefactor
+multiplied by a bounded neural enhancement factor. The pointwise XC energy
+density is
+\begin{equation}
+  e_{\mathrm{xc},\theta}^{\mathrm{CE}}(\mathbf r_i)
+  =
+  -C_x
+  \left[
+  \left(\rho_i^\uparrow\right)^{4/3}
+  +
+  \left(\rho_i^\downarrow\right)^{4/3}
+  \right]
+  F_\theta(\mathbf r_i),
+  \label{eq:constrained_energy_density}
+\end{equation}
+where
+\begin{equation}
+  C_x
+  =
+  \frac{3}{4}
+  \left(\frac{6}{\pi}\right)^{1/3}.
+  \label{eq:spin_lda_cx}
+\end{equation}
+Thus \(F_\theta=1\) exactly recovers spin-polarized Slater LDA exchange. The
+integrated constrained-enhancement energy is
+\begin{equation}
+  E_{\mathrm{CE},\theta}
+  =
+  \sum_{i=1}^{N_g}
+  w_i
+  e_{\mathrm{xc},\theta}^{\mathrm{CE}}(\mathbf r_i).
+  \label{eq:constrained_grid_energy}
+\end{equation}
+The optional exact-exchange and dispersion terms enter only through the total
+energy in Eq.~\eqref{eq:acha_total}. The default ACHA model sets
+\(\alpha=0\), matching the low-cost constrained-enhancement functional form.
+Nonzero \(\alpha\) is exposed only as a hybrid ablation.
+
+The enhancement factor is bounded with the same scaled sigmoid used elsewhere
+in the package,
+\begin{equation}
+  \sigma_{\mathrm{out}}(z)
+  =
+  \frac{2}{1+\exp(-z/2)}.
+  \label{eq:scaled_sigmoid_constrained}
+\end{equation}
+To enforce spin-label symmetry, one shared network is evaluated in both spin
+orders:
+\begin{equation}
+  F_\theta(\mathbf r_i)
+  =
+  \frac{1}{2}
+  \left[
+  \sigma_{\mathrm{out}}
+  \left(z_\theta(\mathbf x_i^{\uparrow\downarrow})\right)
+  +
+  \sigma_{\mathrm{out}}
+  \left(z_\theta(\mathbf x_i^{\downarrow\uparrow})\right)
+  \right].
+  \label{eq:spin_average_factor}
+\end{equation}
+Equation~\eqref{eq:spin_average_factor} is exactly invariant under relabeling
+\(\uparrow\leftrightarrow\downarrow\).
+
+\subsection{Normalized Residual XC-Hole Attention}
+\label{sec:acha_hole}
+
+The exact adiabatic-connection expression for the XC energy can be written as
+\begin{equation}
+  E_{\mathrm{xc}}[\rho]
+  =
+  \frac{1}{2}
+  \int d\mathbf r\,\rho(\mathbf r)
+  \int d\mathbf r'\,
+  \frac{
+  \bar h_{\mathrm{xc}}(\mathbf r,\mathbf r')
+  }
+  {
+  \norm{\mathbf r-\mathbf r'}
+  },
+  \label{eq:ac_hole_continuum}
+\end{equation}
+where \(\bar h_{\mathrm{xc}}\) is the coupling-constant-averaged XC hole. ACHA
+does not learn a fully unconstrained hole. It learns a zero-charge residual
+\(\Delta\bar h_\theta\) around the implicit hole already represented by the
+constrained-enhancement backbone.
+
+For the same spin-ordered feature vector used by the constrained branch, a
+separate residual encoder gives
+\begin{equation}
+  \mathbf h_i^{\mathrm{hole}}
+  =
+  \mathrm{Encoder}_{\theta}^{\mathrm{hole}}
+  \left(
+  \mathbf x_i^{\uparrow\downarrow}
+  \right).
+  \label{eq:hole_encoder}
+\end{equation}
+For \(s\in\{+,-\}\), define projected queries and keys
+\begin{equation}
+  \mathbf q_{i}^{s}
+  =
+  W_Q^s\mathbf h_i^{\mathrm{hole}},
+  \qquad
+  \mathbf k_{i}^{s}
+  =
+  W_K^s\mathbf h_i^{\mathrm{hole}}.
+  \label{eq:hole_qk}
+\end{equation}
+The attention logits are
+\begin{equation}
+  \ell_{ij}^{s}
+  =
+  \frac{
+  \mathbf q_i^s\cdot \mathbf k_j^s
+  }
+  {\sqrt{d_h}}
+  -
+  \gamma_h d_{ij}^3,
+  \qquad
+  d_{ij}=\norm{\mathbf r_i-\mathbf r_j}.
+  \label{eq:hole_logits}
+\end{equation}
+If a hole cutoff \(R_h\) is specified, logits with \(d_{ij}>R_h\) are masked
+before the softmax. The positive row scores are
+\begin{equation}
+  P_{ij}^{s}
+  =
+  \frac{\exp(\ell_{ij}^{s})}
+  {\sum_k\exp(\ell_{ik}^{s})},
+  \label{eq:hole_softmax}
+\end{equation}
+with masked entries set to zero when a cutoff is active. The code then applies
+the quadrature-weighted normalization
+\begin{equation}
+  A_{ij}^{s}
+  =
+  \frac{
+  P_{ij}^{s}
+  }
+  {
+  \sum_k w_k P_{ik}^{s}
+  },
+  \qquad
+  \sum_j w_j A_{ij}^{s}=1.
+  \label{eq:hole_weighted_norm}
+\end{equation}
+The residual amplitude is bounded:
+\begin{equation}
+  g_{\theta,i}
+  =
+  g_{\max}
+  \tanh
+  \left[
+  a_\theta
+  \left(
+  \mathbf h_i^{\mathrm{hole}}
+  \right)
+  \right],
+  \label{eq:hole_amplitude}
+\end{equation}
+where \(a_\theta\) is a scalar MLP. Its final affine layer is initialized to
+zero, so ACHA starts exactly from the constrained-enhancement backbone before
+training.
+
+The learned residual hole is
+\begin{equation}
+  \Delta\bar h_{\theta,ij}
+  =
+  g_{\theta,i}
+  \left(
+  A_{\theta,ij}^{+}
+  -
+  A_{\theta,ij}^{-}
+  \right).
+  \label{eq:residual_hole}
+\end{equation}
+Combining Eqs.~\eqref{eq:hole_weighted_norm} and \eqref{eq:residual_hole}
+gives the exact discrete sum rule
+\begin{equation}
+  \sum_j w_j \Delta\bar h_{\theta,ij}
+  =
+  g_{\theta,i}
+  \left[
+  \sum_j w_j A_{\theta,ij}^{+}
+  -
+  \sum_j w_j A_{\theta,ij}^{-}
+  \right]
+  =
+  0.
+  \label{eq:residual_hole_zero_charge}
+\end{equation}
+Thus the neural pair correction can redistribute the shape of the hole, but it
+cannot change the integrated residual charge.
+
+The finite-grid residual-hole energy uses a softened Coulomb kernel
+\begin{equation}
+  C_a(d_{ij})
+  =
+  \frac{1}
+  {\sqrt{d_{ij}^2+a^2}},
+  \label{eq:softened_coulomb}
+\end{equation}
+and is evaluated as
+\begin{equation}
+  E_{\mathrm{hole},\theta}
+  =
+  \frac{1}{2}
+  \sum_i w_i\rho_i
+  \sum_j w_j
+  \Delta\bar h_{\theta,ij}
+  C_a(d_{ij}).
+  \label{eq:residual_hole_energy}
+\end{equation}
+When spin symmetrization is active, the same residual-hole module is evaluated
+on \(\mathbf x^{\uparrow\downarrow}\) and
+\(\mathbf x^{\downarrow\uparrow}\), and the two scalar energies are averaged.
+This gives exact spin-label invariance for the residual-hole contribution.
+
+\section{Numerical Stabilization}
+\label{sec:stabilization}
+
+All logarithms, fractional powers, and divisions use a small stabilizer
+\(\epsilon=10^{-7}\). We define
+\begin{equation}
+  [x]_\epsilon=\max(x,\epsilon),
+  \qquad
+  \log_\epsilon(x)=\log([x]_\epsilon).
+  \label{eq:eps_notation}
+\end{equation}
+The spin polarization is clamped to
+\begin{equation}
+  -1+\epsilon
+  \le
+  \zeta_i
+  \le
+  1-\epsilon.
+  \label{eq:zeta_clamp}
+\end{equation}
+These stabilizers are not cosmetic. They are required to maintain finite
+features and finite gradients in low-density regions and near nuclear cores.
+
+\section{Spin Variables and Semilocal Invariants}
+\label{sec:variables}
+
+At grid point \(i\), the spin polarization is
+\begin{equation}
+  \zeta_i
+  =
+  \frac{
+  \rho_i^\downarrow-\rho_i^\uparrow
+  }
+  {
+  \rho_i^\uparrow+\rho_i^\downarrow
+  }.
+  \label{eq:zeta}
+\end{equation}
+The spin-gradient invariants are
+\begin{align}
+  \gamma_i^{\uparrow\uparrow}
+  &=
+  \nabla\rho_i^\uparrow
+  \cdot
+  \nabla\rho_i^\uparrow,
+  \label{eq:gamma_uu}
+  \\
+  \gamma_i^{\downarrow\downarrow}
+  &=
+  \nabla\rho_i^\downarrow
+  \cdot
+  \nabla\rho_i^\downarrow,
+  \label{eq:gamma_dd}
+  \\
+  \gamma_i^{\uparrow\downarrow}
+  &=
+  \nabla\rho_i^\uparrow
+  \cdot
+  \nabla\rho_i^\downarrow.
+  \label{eq:gamma_ud}
+\end{align}
+The total gradient norm used by the 2025 branch is
+\begin{equation}
+  \abs{\nabla\rho_i}
+  =
+  \abs{
+  \nabla\rho_i^\uparrow
+  +
+  \nabla\rho_i^\downarrow
+  }.
+  \label{eq:total_grad}
+\end{equation}
+The total kinetic-energy density is
+\begin{equation}
+  \tau_i
+  =
+  \tau_i^\uparrow
+  +
+  \tau_i^\downarrow.
+  \label{eq:tau_total}
+\end{equation}
+
+\section{Feature Preprocessing}
+\label{sec:features}
+
+\subsection{Constrained Enhancement Features}
+\label{sec:features_constrained}
+
+The main constrained model uses a seven-dimensional log meta-GGA feature vector
+matching the spin-pair structure used for Skala-style constrained enhancement:
+\begin{align}
+  \mathbf x_i^{\uparrow\downarrow}
+  =
+  \log
+  \Big(
+  \abs{
+  (
+  \rho_i^\uparrow,
+  \rho_i^\downarrow,
+  \gamma_i^{\uparrow\uparrow},
+  \gamma_i^{\downarrow\downarrow},
+  \tau_i^\uparrow,
+  \tau_i^\downarrow,
+  \Gamma_i
+  )
+  }
+  +
+  \epsilon
+  \Big),
+  \label{eq:constrained_features_ab}
+\end{align}
+where
+\begin{equation}
+  \Gamma_i
+  =
+  \abs{
+  \nabla\rho_i^\uparrow
+  +
+  \nabla\rho_i^\downarrow
+  }^2.
+  \label{eq:gamma_total_constrained}
+\end{equation}
+The spin-swapped feature vector is obtained by the permutation
+\begin{equation}
+  \mathbf x_i^{\downarrow\uparrow}
+  =
+  P_{\uparrow\downarrow}
+  \mathbf x_i^{\uparrow\downarrow},
+  \qquad
+  P_{\uparrow\downarrow}^{\mathrm{code}}
+  =
+  (1,0,3,2,5,4,6).
+  \label{eq:constrained_spin_permutation}
+\end{equation}
+The shared branch \(z_\theta\) in Eq.~\eqref{eq:spin_average_factor} receives
+these features and then applies the selected nonlocal attention block.
+
+\subsection{Dense Attention Features}
+\label{sec:features_2025}
+
+The dense 2025-style model uses the four-dimensional descriptor
+\(\mathbf x_i^{(2025)}\in\mathbb R^4\):
+\begin{align}
+  x_{i,1}^{(2025)}
+  &=
+  \log_\epsilon
+  \left(
+  [\rho_i]_\epsilon^{1/3}
+  \right),
+  \label{eq:x2025_1}
+  \\
+  x_{i,2}^{(2025)}
+  &=
+  \log_\epsilon
+  \left[
+  \frac{1}{2}
+  \left(
+  (1+\zeta_i)^{4/3}
+  +
+  (1-\zeta_i)^{4/3}
+  \right)
+  \right],
+  \label{eq:x2025_2}
+  \\
+  x_{i,3}^{(2025)}
+  &=
+  \log_\epsilon
+  \left[
+  \frac{
+  \abs{\nabla\rho_i}
+  }
+  {
+  [\rho_i]_\epsilon^{4/3}+\epsilon
+  }
+  \right],
+  \label{eq:x2025_3}
+  \\
+  x_{i,4}^{(2025)}
+  &=
+  \log_\epsilon
+  \left[
+  \frac{
+  \tau_i
+  }
+  {
+  [\rho_i]_\epsilon^{5/3}D_{\tau,i}+\epsilon
+  }
+  \right].
+  \label{eq:x2025_4}
+\end{align}
+The implementation default is the stable spin-symmetric kinetic denominator
+\begin{equation}
+  D_{\tau,i}
+  =
+  (1+\zeta_i)^{5/3}
+  +
+  (1-\zeta_i)^{5/3}.
+  \label{eq:kinetic_denominator_plus}
+\end{equation}
+The 2025 appendix prints a denominator with a minus sign,
+\begin{equation}
+  D_{\tau,i}^{\mathrm{published}}
+  =
+  (1+\zeta_i)^{5/3}
+  -
+  (1-\zeta_i)^{5/3}.
+  \label{eq:kinetic_denominator_minus}
+\end{equation}
+Equation~\eqref{eq:kinetic_denominator_minus} is singular for
+\(\zeta_i=0\) and changes sign under a spin-label swap. Therefore the code
+exposes it only through an explicit non-default option and raises an error if
+the denominator is non-positive.
+
+\subsection{B3LYP-Enhancement Exchange Features}
+\label{sec:features_exchange_2026}
+
+The 2026 exchange model uses per-spin inputs
+\(\mathbf x_{x,i}^{\sigma}\in\mathbb R^3\), with
+\(\sigma\in\{\uparrow,\downarrow\}\):
+\begin{align}
+  x_{x,i,1}^{\sigma}
+  &=
+  \log_\epsilon
+  \left(
+  [\rho_i^\sigma]_\epsilon^{1/3}
+  \right),
+  \label{eq:x2026_x1}
+  \\
+  x_{x,i,2}^{\sigma}
+  &=
+  \log_\epsilon
+  \left[
+  \sqrt{\gamma_i^{\sigma\sigma}}
+  +
+  \epsilon
+  \right],
+  \label{eq:x2026_x2}
+  \\
+  x_{x,i,3}^{\sigma}
+  &=
+  \log_\epsilon
+  \left(
+  \tau_i^\sigma+\epsilon
+  \right).
+  \label{eq:x2026_x3}
+\end{align}
+
+\subsection{B3LYP-Enhancement Correlation Features}
+\label{sec:features_correlation_2026}
+
+For the correlation branch, define
+\begin{equation}
+  s_i
+  =
+  \frac{
+  \sqrt{
+  \gamma_i^{\uparrow\uparrow}
+  +
+  \gamma_i^{\downarrow\downarrow}
+  +
+  2\gamma_i^{\uparrow\downarrow}}
+  }
+  {
+  \left([\rho_i]_\epsilon^{1/3}+\epsilon\right)^4
+  },
+  \label{eq:s_2026}
+\end{equation}
+\begin{equation}
+  S_i
+  =
+  \frac{1}{2}
+  \left[
+  (1+\zeta_i)^{4/3}
+  +
+  (1-\zeta_i)^{4/3}
+  \right],
+  \label{eq:ss_2026}
+\end{equation}
+\begin{equation}
+  D_i
+  =
+  (1+\zeta_i)^{5/3}
+  +
+  (1-\zeta_i)^{5/3},
+  \label{eq:ds_2026}
+\end{equation}
+and
+\begin{equation}
+  t_i
+  =
+  \frac{
+  \tau_i+\epsilon
+  }
+  {
+  \left([\rho_i]_\epsilon^{1/3}+\epsilon\right)^5
+  (D_i+\epsilon)
+  }.
+  \label{eq:t_2026}
+\end{equation}
+The correlation feature vector is
+\begin{align}
+  x_{c,i,1}
+  &=
+  \log_\epsilon
+  \left(
+  [\rho_i]_\epsilon^{1/3}
+  \right),
+  \\
+  x_{c,i,2}
+  &=
+  \log_\epsilon(s_i+\epsilon),
+  \\
+  x_{c,i,3}
+  &=
+  \log_\epsilon(S_i+\epsilon),
+  \\
+  x_{c,i,4}
+  &=
+  \log_\epsilon(t_i+\epsilon).
+  \label{eq:x2026_c}
+\end{align}
+
+\section{Neural Network Building Blocks}
+\label{sec:network}
+
+\subsection{Residual MLP Encoder}
+\label{sec:residual_mlp}
+
+For an input feature vector \(\mathbf x_i\), a residual encoder computes
+\begin{equation}
+  \mathbf h_i
+  =
+  \mathrm{LayerNorm}
+  \left[
+  \mathrm{MLP}_\theta(\mathbf x_i)
+  +
+  S\mathbf x_i
+  \right],
+  \label{eq:residual_mlp}
+\end{equation}
+where \(S\) is either the identity map or a learned linear projection when the
+input and hidden dimensions differ. The 2025 dense-attention model uses
+SoftPlus activations. The 2026 enhancement model uses SiLU activations.
+
+\subsection{Dense Distance-Weighted Self-Attention}
+\label{sec:dense_attention}
+
+Given hidden vectors \(\mathbf h_i\in\mathbb R^{d_h}\), learned projections are
+\begin{equation}
+  \mathbf q_i=W_Q\mathbf h_i,\qquad
+  \mathbf k_i=W_K\mathbf h_i,\qquad
+  \mathbf v_i=W_V\mathbf h_i.
+  \label{eq:qkv}
+\end{equation}
+For attention head \(a\), the scaled score is
+\begin{equation}
+  s_{ij}^{(a)}
+  =
+  \frac{
+  \mathbf q_i^{(a)}
+  \cdot
+  \mathbf k_j^{(a)}
+  }
+  {T},
+  \qquad
+  T=\sqrt{d_a}
+  \quad\mathrm{by\ default}.
+  \label{eq:attention_score}
+\end{equation}
+The distance kernel is
+\begin{equation}
+  d_{ij}
+  =
+  \norm{\mathbf r_i-\mathbf r_j},
+  \qquad
+  D_{ij}
+  =
+  \exp(-\gamma d_{ij}^{3}),
+  \qquad
+  \gamma=0.5.
+  \label{eq:distance_kernel}
+\end{equation}
+If a cutoff \(R_{\mathrm{attn}}\) is used, the neighbor set is
+\begin{equation}
+  \mathcal N_i
+  =
+  \left\{
+  j:
+  d_{ij}\le R_{\mathrm{attn}}
+  \right\}.
+  \label{eq:attention_neighborhood}
+\end{equation}
+The default dense-attention cutoff is
+\begin{equation}
+  R_{\mathrm{attn}}=2.3\ \mathrm{Bohr}.
+  \label{eq:r_attn}
+\end{equation}
+The implemented attention weights are
+\begin{equation}
+  A_{ij}^{(a)}
+  =
+  D_{ij}
+  \frac{
+  \exp(s_{ij}^{(a)})
+  }
+  {
+  \sum_{j'\in\mathcal N_i}
+  \exp(s_{ij'}^{(a)})
+  }.
+  \label{eq:attention_weight}
+\end{equation}
+Following the 2025 paper equation, the distance factor \(D_{ij}\) is multiplied
+after the softmax and is not re-normalized. The head output is
+\begin{equation}
+  \mathbf a_i^{(a)}
+  =
+  \sum_{j\in\mathcal N_i}
+  A_{ij}^{(a)}
+  \mathbf v_j^{(a)}.
+  \label{eq:attention_output_head}
+\end{equation}
+For \(H\) heads, the final attention output is
+\begin{equation}
+  \mathbf y_i
+  =
+  W_O
+  \mathrm{concat}
+  \left(
+  \mathbf a_i^{(1)},
+  \ldots,
+  \mathbf a_i^{(H)}
+  \right).
+  \label{eq:attention_output}
+\end{equation}
+
+\subsection{Dense Nonlocal Integral Attention}
+\label{sec:dense_integral}
+
+The dense nonlocal integral operator implemented from the 2026 formulation is
+\begin{equation}
+  \mathbf y_i
+  =
+  W_O
+  \sum_{j=1}^{N_g}
+  \left(
+  \mathbf q_i^\mathsf T
+  \mathbf k_j
+  \right)
+  K(\mathbf r_i,\mathbf r_j)
+  \mathbf v_j
+  w_j,
+  \label{eq:dense_integral}
+\end{equation}
+with
+\begin{equation}
+  K(\mathbf r_i,\mathbf r_j)
+  =
+  \exp(-\gamma\norm{\mathbf r_i-\mathbf r_j}^{3})
+  \chi(\norm{\mathbf r_i-\mathbf r_j}\le R_c).
+  \label{eq:dense_integral_kernel}
+\end{equation}
+Here \(\chi\) is an optional cutoff indicator. Unlike
+Eq.~\eqref{eq:attention_weight}, Eq.~\eqref{eq:dense_integral} is not a
+softmax operator; it is a quadrature-weighted nonlocal integral approximation.
+
+\section{2025 Attention-Density Functional}
+\label{sec:model_2025}
+
+The 2025 branch maps \(\mathbf x_i^{(2025)}\) to a hidden representation,
+applies dense distance-weighted attention, and decodes two scalar fields:
+\begin{align}
+  \mathbf h_i^{(0)}
+  &=
+  \mathrm{Encoder}_{\theta}
+  \left(
+  \mathbf x_i^{(2025)}
+  \right),
+  \\
+  \mathbf h_i^{(1)}
+  &=
+  \mathbf h_i^{(0)}
+  +
+  \mathrm{Attn}_{\theta}
+  \left(
+  \{\mathbf h_j^{(0)},\mathbf r_j\}_{j=1}^{N_g}
+  \right)_i,
+  \\
+  (z_{1,i},z_{2,i})
+  &=
+  \mathrm{Decoder}_{\theta}
+  \left(
+  \mathbf h_i^{(1)}
+  \right),
+  \\
+  h_{1,i}
+  &=
+  \mathrm{SoftPlus}(z_{1,i}),
+  \qquad
+  h_{2,i}
+  =
+  \mathrm{SoftPlus}(z_{2,i}).
+  \label{eq:model_2025_forward}
+\end{align}
+The LDA exchange energy per particle is
+\begin{equation}
+  \varepsilon_x^{\mathrm{LDA}}(\rho_i)
+  =
+  -\frac{3}{4}
+  \left(
+  \frac{3}{\pi}
+  \right)^{1/3}
+  [\rho_i]_\epsilon^{1/3}.
+  \label{eq:lda_exchange}
+\end{equation}
+The spin-scaling factor is
+\begin{equation}
+  \Phi(\zeta_i)
+  =
+  \frac{1}{2}
+  \left[
+  (1+\zeta_i)^{4/3}
+  +
+  (1-\zeta_i)^{4/3}
+  \right].
+  \label{eq:spin_scaling}
+\end{equation}
+The neural per-particle XC energy is
+\begin{equation}
+  \varepsilon_{\mathrm{xc},\theta}^{(2025)}(\mathbf r_i)
+  =
+  f_{\sigma,i}
+  +
+  f_{\beta,i},
+  \label{eq:eps_2025}
+\end{equation}
+where
+\begin{equation}
+  f_{\sigma,i}
+  =
+  h_{1,i}
+  \varepsilon_x^{\mathrm{LDA}}(\rho_i)
+  \Phi(\zeta_i)
+  \label{eq:f_sigma}
+\end{equation}
+and
+\begin{equation}
+  f_{\beta,i}
+  =
+  \beta
+  -
+  h_{2,i}
+  [\rho_i]_\epsilon^{1/6}.
+  \label{eq:f_beta}
+\end{equation}
+The default hybrid and nonlocal-correlation parameters are
+\begin{equation}
+  \alpha=0.25,
+  \qquad
+  \beta=0.03\ E_h.
+  \label{eq:params_2025}
+\end{equation}
+
+\section{Atom-Centered Factorized Attention}
+\label{sec:attf}
+
+Let \(\{\mathbf R_a\}_{a=1}^{N_A}\) be nuclear coordinates. For cutoff \(r_c\),
+define the grid-atom edge set
+\begin{equation}
+  \mathcal E
+  =
+  \left\{
+  (i,a):
+  d_{ia}
+  =
+  \norm{\mathbf r_i-\mathbf R_a}
+  \le
+  r_c
+  \right\}.
+  \label{eq:edge_set}
+\end{equation}
+The local embedding is down-projected:
+\begin{equation}
+  \mathbf u_i
+  =
+  \mathrm{SiLU}
+  \left(
+  W_{\downarrow}\mathbf h_i
+  \right)
+  \in\mathbb R^d.
+  \label{eq:attf_down}
+\end{equation}
+For each edge,
+\begin{equation}
+  \hat{\mathbf d}_{ia}
+  =
+  \frac{\mathbf r_i-\mathbf R_a}{d_{ia}}.
+  \label{eq:unit_edge}
+\end{equation}
+The implementation uses e3nn real spherical harmonics with component
+normalization,
+\begin{equation}
+  Y_{m,ia}^{(\ell)}
+  =
+  Y_{\ell m}
+  \left(
+  \hat{\mathbf d}_{ia}
+  \right),
+  \qquad
+  0\le \ell\le 2,
+  \quad
+  -\ell\le m\le \ell.
+  \label{eq:sph_harm}
+\end{equation}
+The smooth cutoff envelope is
+\begin{equation}
+  p(d;r_c)
+  =
+  \begin{cases}
+  1-10x^3+15x^4-6x^5, & x=d/r_c\le 1,\\
+  0, & x>1.
+  \end{cases}
+  \label{eq:quintic_cutoff}
+\end{equation}
+A trainable radial MLP produces
+\begin{equation}
+  \mathbf g_{ia}
+  =
+  \mathbf g_{\theta}(d_{ia})
+  \in\mathbb R^d,
+  \label{eq:radial_mlp}
+\end{equation}
+and the radial-envelope vector is
+\begin{equation}
+  r_{ia,c}
+  =
+  g_{ia,c}
+  p(d_{ia};r_c).
+  \label{eq:radial_vector}
+\end{equation}
+
+For scalar XC energy densities, the implementation specializes the tensor
+product to channel-resolved spherical-harmonic features,
+\begin{equation}
+  q_{ia,c,m}^{(\ell)}
+  =
+  r_{ia,c}
+  u_{i,c}
+  Y_{m,ia}^{(\ell)}.
+  \label{eq:q_edge}
+\end{equation}
+The atom summary is a quadrature-weighted downsampling operation,
+\begin{equation}
+  H_{a,c,m}^{(\ell)}
+  =
+  \sum_{i:(i,a)\in\mathcal E}
+  q_{ia,c,m}^{(\ell)}
+  w_i.
+  \label{eq:atom_summary}
+\end{equation}
+The edge gate is
+\begin{equation}
+  s_{ia,c}
+  =
+  \mathrm{SiLU}
+  \left[
+  p(d_{ia};r_c)
+  \sum_{\ell=0}^{2}
+  \frac{
+  \sum_{m=-\ell}^{\ell}
+  q_{ia,c,m}^{(\ell)}
+  H_{a,c,m}^{(\ell)}
+  }
+  {\sqrt{2\ell+1}}
+  \right].
+  \label{eq:edge_gate}
+\end{equation}
+The atom summary is broadcast back to the edge through
+\begin{equation}
+  z_{ia,c}
+  =
+  \sum_{\ell=0}^{2}
+  \frac{
+  \sum_{m=-\ell}^{\ell}
+  H_{a,c,m}^{(\ell)}
+  Y_{m,ia}^{(\ell)}
+  }
+  {\sqrt{2\ell+1}}.
+  \label{eq:upsample}
+\end{equation}
+The normalized distance envelope is
+\begin{equation}
+  \tilde w_{ia}
+  =
+  \frac{
+  p(d_{ia};r_c)
+  }
+  {
+  \sum_{a':(i,a')\in\mathcal E}
+  p(d_{ia'};r_c)
+  +
+  0.1
+  }.
+  \label{eq:normalized_envelope}
+\end{equation}
+The final edge message is
+\begin{equation}
+  m_{ia,c}
+  =
+  r_{ia,c}
+  \tilde w_{ia}
+  s_{ia,c}
+  z_{ia,c}.
+  \label{eq:edge_message}
+\end{equation}
+Messages are accumulated on grid points:
+\begin{equation}
+  M_{i,c}
+  =
+  \sum_{a:(i,a)\in\mathcal E}
+  m_{ia,c}.
+  \label{eq:grid_message}
+\end{equation}
+The embedding correction is
+\begin{equation}
+  \Delta\mathbf h_i
+  =
+  W_{\uparrow}
+  \mathrm{SiLU}
+  \left(
+  W_{\mathrm{post}}
+  \mathbf M_i
+  \right)
+  \exp(-\rho_i),
+  \label{eq:delta_h}
+\end{equation}
+and the branch state is updated by
+\begin{equation}
+  \mathbf h_i
+  \leftarrow
+  \mathbf h_i
+  +
+  \Delta\mathbf h_i.
+  \label{eq:attf_update}
+\end{equation}
+For fixed \(r_c\), all operations are sums over \(\mathcal E\), so the block
+scales as \(\mathcal O(|\mathcal E|)\).
+
+\section{B3LYP-Enhancement Functional}
+\label{sec:b3lyp}
+
+The 2026 model retains a B3LYP-like decomposition and learns bounded
+multiplicative corrections. For exchange, each spin channel predicts a logit
+\(z_{x,i}^{\sigma}\), converted to an enhancement factor
+\begin{equation}
+  F_{\theta}^{x,\sigma}(\mathbf r_i)
+  =
+  \frac{2}
+  {1+\exp(-z_{x,i}^{\sigma}/2)}.
+  \label{eq:exchange_enhancement_factor}
+\end{equation}
+The exchange energy density is
+\begin{equation}
+  e_{x,\theta}^{\sigma}(\mathbf r_i)
+  =
+  F_{\theta}^{x,\sigma}(\mathbf r_i)
+  \left[
+  a_{\mathrm{Slater}}
+  e_{x,\mathrm{Slater}}^{\sigma}(\mathbf r_i)
+  +
+  a_{\mathrm{B88}}
+  e_{x,\mathrm{B88}}^{\sigma}(\mathbf r_i)
+  \right].
+  \label{eq:exchange_density}
+\end{equation}
+The correlation branch predicts a logit \(z_{c,i}\) and enhancement factor
+\begin{equation}
+  F_{\theta}^{c}(\mathbf r_i)
+  =
+  \frac{2}
+  {1+\exp(-z_{c,i}/2)}.
+  \label{eq:correlation_factor}
+\end{equation}
+The correlation energy density is
+\begin{equation}
+  e_{c,\theta}(\mathbf r_i)
+  =
+  F_{\theta}^{c}(\mathbf r_i)
+  \left[
+  a_{\mathrm{VWN}}
+  e_{c,\mathrm{VWN}}(\mathbf r_i)
+  +
+  a_{\mathrm{LYP}}
+  e_{c,\mathrm{LYP}}(\mathbf r_i)
+  \right].
+  \label{eq:correlation_density}
+\end{equation}
+The full corrected B3LYP-like XC energy density is
+\begin{equation}
+  e_{\mathrm{xc},\theta}(\mathbf r_i)
+  =
+  e_{x,\theta}^{\uparrow}(\mathbf r_i)
+  +
+  e_{x,\theta}^{\downarrow}(\mathbf r_i)
+  +
+  e_{c,\theta}(\mathbf r_i).
+  \label{eq:b3lyp_xc_density}
+\end{equation}
+The default implemented coefficients are
+\begin{align}
+  \alpha &= 0.20,
+  &
+  a_{\mathrm{Slater}} &= 0.80,
+  &
+  a_{\mathrm{B88}} &= 0.72,
+  \nonumber\\
+  a_{\mathrm{VWN}} &= 0.19,
+  &
+  a_{\mathrm{LYP}} &= 0.81.
+  \label{eq:b3lyp_coefficients}
+\end{align}
+
+\section{Long-Range Dispersion}
+\label{sec:dispersion}
+
+The optional trainable long-range correction is a damped pairwise \(R^{-6}\)
+term:
+\begin{equation}
+  E_{\mathrm{disp},\theta}
+  =
+  -s_6
+  \sum_{A<B}
+  \frac{
+  C_{6,AB}
+  }
+  {
+  R_{AB}^{6}
+  +
+  R_{0,AB}^{6}
+  }.
+  \label{eq:dispersion}
+\end{equation}
+Here
+\begin{align}
+  R_{AB}
+  &=
+  \norm{\mathbf R_A-\mathbf R_B},
+  \\
+  C_{6,AB}
+  &=
+  \sqrt{C_{6,A}C_{6,B}},
+  \\
+  R_{0,AB}
+  &=
+  R_{0,A}+R_{0,B}.
+  \label{eq:dispersion_mixing}
+\end{align}
+Positive parameters are enforced by exponential parametrization:
+\begin{align}
+  C_{6,A} &= \exp(\eta_A),
+  &
+  R_{0,A} &= \exp(\xi_A),
+  &
+  s_6 &= \exp(\lambda).
+  \label{eq:dispersion_positive}
+\end{align}
+This term is a differentiable long-range correction. It is not claimed to be a
+full D3(BJ), VV10, or many-body dispersion replacement.
+
+\section{Reaction-Energy Objective}
+\label{sec:loss}
+
+For reaction \(r\), species \(i\), and stoichiometric coefficient
+\(\nu_{i,r}\), the predicted reaction energy is
+\begin{equation}
+  \Delta E_{\theta,r}
+  =
+  \sum_{i=1}^{N_s}
+  \nu_{i,r}
+  E_{\theta,i}^{\mathrm{tot}},
+  \label{eq:reaction_energy}
+\end{equation}
+where reactants have negative coefficients and products have positive
+coefficients. The least-squares objective is
+\begin{equation}
+  \mathcal L(\theta)
+  =
+  \frac{1}{N_{\mathrm{rxn}}}
+  \sum_{r=1}^{N_{\mathrm{rxn}}}
+  \left[
+  \Delta E_{\theta,r}
+  -
+  \Delta E_r^{\mathrm{ref}}
+  \right]^2.
+  \label{eq:reaction_loss}
+\end{equation}
+For direct comparison to Skala, the code also provides the weighted
+reaction-energy objective used in the Skala supplement,
+\begin{equation}
+  \mathcal L_{\mathrm{Skala}}(\theta)
+  =
+  \frac{1}{N_{\mathrm{rxn}}}
+  \sum_{r=1}^{N_{\mathrm{rxn}}}
+  \frac{
+  \left[
+  \Delta E_{\theta,r}
+  -
+  \Delta E_r^{\mathrm{ref}}
+  \right]^2
+  }
+  {
+  10^{-4}E_h+\abs{\Delta E_r^{\mathrm{ref}}}
+  }.
+  \label{eq:skala_weighted_loss}
+\end{equation}
+Reference energies must be converted to Hartree before optimization:
+\begin{equation}
+  1\,E_h
+  =
+  627.5094740631\ \mathrm{kcal\ mol^{-1}}.
+  \label{eq:hartree_conversion}
+\end{equation}
+
+\section{Frozen-Density Training Protocol}
+\label{sec:training}
+
+The first training stage uses frozen parent-functional densities. For molecule
+\(i\), we write
+\begin{equation}
+  E_{\theta,i}^{\mathrm{tot}}
+  =
+  E_i^{\mathrm{base}}
+  +
+  E_{\mathrm{xc},\theta,i}.
+  \label{eq:frozen_total_energy}
+\end{equation}
+The base term contains all nonlearned energy contributions evaluated on the
+same parent density. This makes the first training stage inexpensive and
+isolates the learned XC correction.
+
+For the 2025 dense-attention reproduction, the stated data construction is
+\begin{align}
+  \mathcal D_{\mathrm{train}}
+  &=
+  \{
+  \mathrm{G3},
+  \mathrm{W4\mbox{-}17},
+  \mathrm{S66x8},
+  \mathrm{G21EA}
+  \},
+  \nonumber\\
+  &\quad{}\cup
+  \{
+  \mathrm{G21IP},
+  \mathrm{MB\mbox{-}165},
+  \mathrm{BH76}
+  \},
+  \label{eq:dataset_2025}
+  \\
+  \rho_{\mathrm{parent}}
+  &=
+  \mathrm{PBE0/def2\mbox{-}QZVPD}.
+  \label{eq:parent_density_2025}
+\end{align}
+The stated optimization schedule is
+\begin{equation}
+  (\eta,B)
+  =
+  \begin{cases}
+  (3\times10^{-4},16),
+  &1\le n_{\mathrm{epoch}}\le 150,\\
+  (3\times10^{-5},8),
+  &151\le n_{\mathrm{epoch}}\le 1000,
+  \end{cases}
+  \label{eq:training_schedule}
+\end{equation}
+where \(\eta\) is the learning rate and \(B\) is the reaction batch size.
+
+For the 2026 AttF reproduction, the stated training set contains 1464 reactions
+drawn from selected MSR\_TAE25, S66x8, and RDB7 entries. Each molecular record
+must store
+\begin{align}
+  \left\{
+  \rho^\uparrow,\rho^\downarrow,
+  \nabla\rho^\uparrow,\nabla\rho^\downarrow,
+  \tau^\uparrow,\tau^\downarrow,
+  \mathbf r,w
+  \right\},
+  \nonumber\\
+  \left\{
+  \mathbf R,Z,E_x^{\mathrm{HF}},
+  e_{x,\mathrm{Slater}},
+  e_{x,\mathrm{B88}},
+  e_{c,\mathrm{VWN}},
+  e_{c,\mathrm{LYP}}
+  \right\}.
+  \label{eq:record_fields}
+\end{align}
+
+For the main ACHA training run, the same frozen-density energy decomposition is
+used, but the trainable XC contribution is Eq.~\eqref{eq:acha_total}. In the
+first stage, parent densities and orbitals may be obtained from a stable
+functional such as PBE0 or B3LYP:
+\begin{equation}
+  \rho_{\mathrm{train}}
+  =
+  \rho_{\mathrm{parent}},
+  \qquad
+  E_{\theta,i}^{\mathrm{tot}}
+  =
+  E_i^{\mathrm{base}}
+  +
+  E_{\mathrm{xc},\theta}^{\mathrm{ACHA}}
+  [\rho_{\mathrm{parent},i}].
+  \label{eq:acha_frozen_training}
+\end{equation}
+The parent functional supplies densities, orbitals, and the non-XC base energy;
+it does not supply the target labels. The supervised targets are high-level
+reaction energies. For direct comparison with Skala, the objective in
+Eq.~\eqref{eq:skala_weighted_loss} is the appropriate first loss, followed by
+held-out frozen-density, post-SCF, and full-SCF validation.
+
+\section{Self-Consistent Use}
+\label{sec:scf}
+
+For self-consistent Kohn-Sham calculations, the energy expression alone is not
+enough. The SCF loop requires
+\begin{equation}
+  v_{\mathrm{xc},\theta}^{\sigma}(\mathbf r)
+  =
+  \frac{
+  \delta E_{\mathrm{xc},\theta}
+  }
+  {
+  \delta\rho^\sigma(\mathbf r)
+  }.
+  \label{eq:vxc}
+\end{equation}
+For a meta-GGA representation, a grid-level variation can be organized as
+\begin{equation}
+  \delta E_{\mathrm{xc}}
+  =
+  \sum_i w_i
+  \left[
+  v_{\rho,i}^{\sigma}
+  \delta\rho_i^\sigma
+  +
+  v_{\gamma,i}^{\sigma\sigma'}
+  \delta\gamma_i^{\sigma\sigma'}
+  +
+  v_{\tau,i}^{\sigma}
+  \delta\tau_i^\sigma
+  \right].
+  \label{eq:xc_variation}
+\end{equation}
+For the attention functionals, these derivatives are nonlocal because
+\(E_{\mathrm{xc},\theta}\) at grid point \(i\) depends on density features at
+other grid points. For ACHA, Eq.~\eqref{eq:residual_hole_energy} adds an
+explicit pair dependence through both the residual hole
+\(\Delta\bar h_{\theta,ij}\) and the softened Coulomb kernel. Therefore a
+production PySCF or GauXC integration must evaluate the full grid context, keep
+the full autograd graph, and return the correct \(v_\rho\), \(v_\gamma\), and
+\(v_\tau\) arrays to the numerical integrator. Treating independent grid blocks
+as independent functionals would change the mathematical model.
+
+\section{Verification Methodology}
+\label{sec:verification}
+
+The implementation is tested at the equation level. The dense attention test
+checks Eqs.~\eqref{eq:attention_weight}--\eqref{eq:attention_output_head}
+against a direct tensor calculation. The dense nonlocal test checks
+Eq.~\eqref{eq:dense_integral}. Constrained-enhancement tests verify
+Eq.~\eqref{eq:constrained_energy_density} at \(F_\theta=1\), the spin-pair
+permutation in Eq.~\eqref{eq:constrained_spin_permutation}, exact spin-swap
+invariance of Eq.~\eqref{eq:spin_average_factor}, and finite backward
+gradients. Residual-hole tests verify the weighted normalizations in
+Eq.~\eqref{eq:hole_weighted_norm}, the zero-charge sum rule in
+Eq.~\eqref{eq:residual_hole_zero_charge}, and the pair-energy expression in
+Eq.~\eqref{eq:residual_hole_energy} against a direct tensor calculation. ACHA
+model tests verify finite forward/backward gradients, exact spin-swap
+invariance when spin symmetrization is enabled, and the total-energy
+decomposition in Eq.~\eqref{eq:acha_total}. Additional feature tests verify
+spin-swap invariance for spin-symmetric inputs and correct spin-axis exchange
+for per-spin inputs. The AttF tests verify translation invariance, scalar
+rotation invariance, finite gradients, and finite outputs. The energy tests
+verify B3LYP component assembly, reaction-energy losses, and the \(R^{-6}\)
+asymptotic tail of the dispersion correction.
+
+\section{Limitations}
+\label{sec:limitations}
+
+This implementation is a trainable functional core, not a trained production
+functional. Claims of chemical accuracy or superiority to Skala require
+large-scale training and held-out self-consistent benchmarks. ACHA enforces a
+zero-charge residual-hole constraint, but it does not yet enforce every exact
+condition on the full physical XC hole, such as pointwise negativity of the
+exchange component, all known cusp constraints, or the complete \(-1\) total
+hole normalization independent of the constrained backbone. The residual-hole
+term also scales as \(\mathcal O(N_g^2)\) in the current dense implementation.
+The constrained-enhancement model matches Skala's scalar prefactor and
+bounded-enhancement principle, but deliberately replaces Skala's message
+passing with attention/AttF nonlocal context. The dense 2025 attention layer
+implements the paper's Eq.~(3), but not the paper's additional per-atom
+window-normalization speedup. The AttF block is a scalar-output specialization
+of the equivariant tensor-product idea: it uses spherical-harmonic channels and
+invariant contractions suitable for scalar XC energy densities, but it is not
+the full Skala message-passing architecture with \(\ell_{\max}=3\), multiple
+nonlocal layers, and symmetric contraction. The dispersion correction is
+deliberately minimal and should be tuned or replaced before final noncovalent
+benchmark claims are made.
+
+\end{document}

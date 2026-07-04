@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Evaluate a trained ACHA checkpoint on frozen-density reactions."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import torch
+
+from attn_dft import ACHAFunctionalCore
+from attn_dft.training import evaluate_reactions, validate_reaction_dataset
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", required=True, type=Path)
+    parser.add_argument("--checkpoint", required=True, type=Path)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--batch-size", default=16, type=int)
+    parser.add_argument("--loss", default="skala", choices=["skala", "mse", "mae"])
+    parser.add_argument("--energy-floor", default=1.0e-4, type=float)
+    return parser.parse_args()
+
+
+def _device(name: str) -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(name)
+
+
+def model_from_checkpoint(checkpoint: dict) -> ACHAFunctionalCore:
+    model = ACHAFunctionalCore(
+        hidden_dim=checkpoint["hidden_dim"],
+        num_layers=checkpoint["num_layers"],
+        nonlocal_mode=checkpoint["nonlocal_mode"],
+        attention_cutoff=checkpoint["attention_cutoff"],
+        alpha_hf=checkpoint.get("alpha_hf", 0.0),
+        use_dispersion=checkpoint["use_dispersion"],
+        hole_hidden_dim=checkpoint["hole_hidden_dim"],
+        hole_weight=checkpoint["hole_weight"],
+        hole_cutoff=checkpoint.get("hole_cutoff"),
+        hole_distance_gamma=checkpoint.get("hole_distance_gamma", 0.02),
+        hole_coulomb_softening=checkpoint.get("hole_coulomb_softening", 0.25),
+        hole_amplitude_scale=checkpoint.get("hole_amplitude_scale", 0.05),
+    )
+    model.load_state_dict(checkpoint["state_dict"])
+    return model
+
+
+def main() -> None:
+    args = parse_args()
+    device = _device(args.device)
+    dataset = torch.load(args.dataset, map_location="cpu")
+    validate_reaction_dataset(dataset)
+    checkpoint = torch.load(args.checkpoint, map_location="cpu")
+    model = model_from_checkpoint(checkpoint).to(device)
+    metrics = evaluate_reactions(
+        model=model,
+        dataset=dataset,
+        reactions=list(dataset["reactions"]),
+        batch_size=args.batch_size,
+        loss_type=args.loss,
+        energy_floor=args.energy_floor,
+    )
+    print("split,loss,mae_hartree,mae_kcal_mol,rmse_hartree,n_reactions")
+    print(
+        f"all,{metrics.loss:.8g},{metrics.mae_hartree:.8g},"
+        f"{metrics.mae_kcal_mol:.8g},{metrics.rmse_hartree:.8g},{metrics.n_reactions}"
+    )
+
+
+if __name__ == "__main__":
+    main()

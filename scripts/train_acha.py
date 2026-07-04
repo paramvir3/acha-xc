@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Train ACHA on a frozen-density reaction dataset."""
+
+from __future__ import annotations
+
+import argparse
+import random
+from pathlib import Path
+
+import torch
+
+from attn_dft import ACHAFunctionalCore
+from attn_dft.training import (
+    evaluate_reactions,
+    split_reactions,
+    train_reaction_epoch,
+    validate_reaction_dataset,
+)
+
+
+def _device(name: str) -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(name)
+
+
+def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
+    return ACHAFunctionalCore(
+        hidden_dim=args.hidden_dim,
+        num_layers=args.num_layers,
+        nonlocal_mode=args.nonlocal_mode,
+        attention_cutoff=args.attention_cutoff,
+        alpha_hf=args.alpha_hf,
+        use_dispersion=not args.no_dispersion,
+        hole_hidden_dim=args.hole_hidden_dim,
+        hole_weight=args.hole_weight,
+        hole_cutoff=args.hole_cutoff,
+        hole_distance_gamma=args.hole_distance_gamma,
+        hole_coulomb_softening=args.hole_coulomb_softening,
+        hole_amplitude_scale=args.hole_amplitude_scale,
+    )
+
+
+def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoch: int) -> dict:
+    return {
+        "state_dict": model.state_dict(),
+        "model": "ACHAFunctionalCore",
+        "epoch": epoch,
+        "hidden_dim": args.hidden_dim,
+        "num_layers": args.num_layers,
+        "nonlocal_mode": args.nonlocal_mode,
+        "attention_cutoff": args.attention_cutoff,
+        "alpha_hf": args.alpha_hf,
+        "hole_hidden_dim": args.hole_hidden_dim,
+        "hole_weight": args.hole_weight,
+        "hole_cutoff": args.hole_cutoff,
+        "hole_distance_gamma": args.hole_distance_gamma,
+        "hole_coulomb_softening": args.hole_coulomb_softening,
+        "hole_amplitude_scale": args.hole_amplitude_scale,
+        "use_dispersion": not args.no_dispersion,
+    }
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", required=True, type=Path)
+    parser.add_argument("--validation-dataset", default=None, type=Path)
+    parser.add_argument("--output", default=Path("acha_dft.pt"), type=Path)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--seed", default=17, type=int)
+    parser.add_argument("--epochs", default=1000, type=int)
+    parser.add_argument("--batch-size", default=16, type=int)
+    parser.add_argument("--lr", default=3.0e-4, type=float)
+    parser.add_argument("--lr-after-decay", default=3.0e-5, type=float)
+    parser.add_argument("--decay-epoch", default=150, type=int)
+    parser.add_argument("--weight-decay", default=1.0e-6, type=float)
+    parser.add_argument("--grad-clip", default=1.0, type=float)
+    parser.add_argument("--loss", default="skala", choices=["skala", "mse", "mae"])
+    parser.add_argument("--energy-floor", default=1.0e-4, type=float)
+    parser.add_argument("--validation-fraction", default=0.1, type=float)
+    parser.add_argument("--limit-reactions", default=None, type=int)
+    parser.add_argument("--limit-validation-reactions", default=None, type=int)
+    parser.add_argument("--hidden-dim", default=256, type=int)
+    parser.add_argument("--num-layers", default=3, type=int)
+    parser.add_argument(
+        "--nonlocal-mode",
+        default="attf",
+        choices=["attf", "dense_integral", "dense_softmax", "local"],
+    )
+    parser.add_argument("--attention-cutoff", default=4.0, type=float)
+    parser.add_argument("--alpha-hf", default=0.0, type=float)
+    parser.add_argument("--no-dispersion", action="store_true")
+    parser.add_argument("--hole-hidden-dim", default=128, type=int)
+    parser.add_argument("--hole-weight", default=1.0, type=float)
+    parser.add_argument("--hole-cutoff", default=None, type=float)
+    parser.add_argument("--hole-distance-gamma", default=0.02, type=float)
+    parser.add_argument("--hole-coulomb-softening", default=0.25, type=float)
+    parser.add_argument("--hole-amplitude-scale", default=0.05, type=float)
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    torch.manual_seed(args.seed)
+    rng = random.Random(args.seed)
+    device = _device(args.device)
+    dataset = torch.load(args.dataset, map_location="cpu")
+    validate_reaction_dataset(dataset)
+    reactions = list(dataset["reactions"])
+    if args.limit_reactions is not None:
+        reactions = reactions[: args.limit_reactions]
+    validation_dataset = dataset
+    if args.validation_dataset is None:
+        train_reactions, validation_reactions = split_reactions(
+            reactions,
+            validation_fraction=args.validation_fraction,
+            seed=args.seed,
+        )
+    else:
+        train_reactions = reactions
+        validation_dataset = torch.load(args.validation_dataset, map_location="cpu")
+        validate_reaction_dataset(validation_dataset)
+        validation_reactions = list(validation_dataset["reactions"])
+        if args.limit_validation_reactions is not None:
+            validation_reactions = validation_reactions[: args.limit_validation_reactions]
+    if not train_reactions:
+        raise ValueError("training split is empty")
+    model = build_model(args).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    print("epoch,split,loss,mae_hartree,mae_kcal_mol,rmse_hartree,n_reactions")
+    for epoch in range(1, args.epochs + 1):
+        if epoch == args.decay_epoch + 1:
+            for group in optimizer.param_groups:
+                group["lr"] = args.lr_after_decay
+        train_metrics = train_reaction_epoch(
+            model=model,
+            dataset=dataset,
+            reactions=train_reactions,
+            optimizer=optimizer,
+            batch_size=args.batch_size,
+            loss_type=args.loss,
+            energy_floor=args.energy_floor,
+            grad_clip=args.grad_clip,
+            rng=rng,
+        )
+        print(
+            f"{epoch},train,{train_metrics.loss:.8g},{train_metrics.mae_hartree:.8g},"
+            f"{train_metrics.mae_kcal_mol:.8g},{train_metrics.rmse_hartree:.8g},"
+            f"{train_metrics.n_reactions}"
+        )
+        if validation_reactions:
+            validation_metrics = evaluate_reactions(
+                model=model,
+                dataset=validation_dataset,
+                reactions=validation_reactions,
+                batch_size=args.batch_size,
+                loss_type=args.loss,
+                energy_floor=args.energy_floor,
+            )
+            print(
+                f"{epoch},validation,{validation_metrics.loss:.8g},"
+                f"{validation_metrics.mae_hartree:.8g},"
+                f"{validation_metrics.mae_kcal_mol:.8g},"
+                f"{validation_metrics.rmse_hartree:.8g},"
+                f"{validation_metrics.n_reactions}"
+            )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(checkpoint_payload(model, args, args.epochs), args.output)
+    print(f"saved,{args.output}")
+
+
+if __name__ == "__main__":
+    main()
