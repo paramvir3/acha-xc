@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHAFunctionalCore
+from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore
 from attn_dft.training import evaluate_reactions, validate_reaction_dataset
 
 
@@ -30,6 +30,22 @@ def _device(name: str) -> torch.device:
 
 
 def model_from_checkpoint(checkpoint: dict) -> ACHAFunctionalCore:
+    if checkpoint.get("architecture") == "acha-hole-v2" or checkpoint.get("model") == "ACHAXCHoleFunctionalCore":
+        model = ACHAXCHoleFunctionalCore(
+            hidden_dim=checkpoint["hidden_dim"],
+            num_layers=checkpoint["num_layers"],
+            sinkhorn_iterations=checkpoint.get("sinkhorn_iterations", 120),
+            range_separation_omega=checkpoint.get("range_separation_omega", 0.3),
+            coulomb_softening=checkpoint.get("hole_coulomb_softening", 0.25),
+            pair_distance_gamma=checkpoint.get("hole_distance_gamma", 0.02),
+            pair_logit_amplitude=checkpoint.get("pair_logit_amplitude", 0.5),
+            cusp_radius=checkpoint.get("cusp_radius", 0.5),
+            uniform_gate_scale=checkpoint.get("uniform_gate_scale", 4.0),
+            use_uniform_limit_correction=checkpoint.get("use_uniform_limit_correction", True),
+            use_dispersion=checkpoint["use_dispersion"],
+        )
+        model.load_state_dict(checkpoint["state_dict"])
+        return model
     model = ACHAFunctionalCore(
         hidden_dim=checkpoint["hidden_dim"],
         num_layers=checkpoint["num_layers"],

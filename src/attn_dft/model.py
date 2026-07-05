@@ -19,6 +19,7 @@ from .energy import (
     enhanced_b3lyp_energy_density,
     integrate_xc_energy,
     paper2025_postprocess,
+    spin_lda_xc_energy_density,
 )
 from .features import (
     density_features,
@@ -27,6 +28,7 @@ from .features import (
     preprocess_2026_correlation_features,
     preprocess_2026_exchange_features,
 )
+from .pair_density import SpinPairDensityResult, SpinResolvedPairDensityTransport
 from .xc_hole import NormalizedResidualHoleAttention
 
 
@@ -477,6 +479,128 @@ class ACHAFunctionalCore(nn.Module):
             dispersion_energy=dispersion_energy,
             total_xc_energy=total,
             hole_residual_energy=weighted_hole_energy,
+        )
+
+
+class ACHAXCHoleFunctionalCore(nn.Module):
+    """ACHA-XC v2 pair-density/hole-first functional core.
+
+    The learned object is a positive spin-resolved coupling-constant-averaged
+    pair density with exact discrete pair-density marginals. The XC hole and
+    energy are derived from that pair density instead of being predicted as a
+    free local energy density.
+    """
+
+    def __init__(
+        self,
+        hidden_dim: int = 192,
+        num_layers: int = 3,
+        sinkhorn_iterations: int = 120,
+        range_separation_omega: float = 0.3,
+        coulomb_softening: float = 0.25,
+        pair_distance_gamma: float = 0.02,
+        pair_logit_amplitude: float = 0.5,
+        cusp_radius: float = 0.5,
+        uniform_gate_scale: float = 4.0,
+        use_uniform_limit_correction: bool = True,
+        use_dispersion: bool = True,
+    ) -> None:
+        super().__init__()
+        self.use_uniform_limit_correction = use_uniform_limit_correction
+        self.use_dispersion = use_dispersion
+        self.pair_transport = SpinResolvedPairDensityTransport(
+            in_dim=7,
+            hidden_dim=hidden_dim,
+            num_layers=num_layers,
+            sinkhorn_iterations=sinkhorn_iterations,
+            range_separation_omega=range_separation_omega,
+            coulomb_softening=coulomb_softening,
+            distance_gamma=pair_distance_gamma,
+            logit_amplitude=pair_logit_amplitude,
+            cusp_radius=cusp_radius,
+            uniform_gate_scale=uniform_gate_scale,
+        )
+        self.dispersion = LearnedDampedDispersion() if use_dispersion else None
+
+    def pair_density(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        grid_positions: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+    ) -> SpinPairDensityResult:
+        features_up, features_down = preprocess_constrained_enhancement_features(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+        )
+        return self.pair_transport(
+            features_up=features_up,
+            features_down=features_down,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=grid_positions,
+            quadrature_weights=quadrature_weights,
+        )
+
+    def forward(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        grid_positions: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        atom_positions: torch.Tensor | None = None,
+        atomic_numbers: torch.Tensor | None = None,
+        hf_exchange_energy: torch.Tensor | float | None = None,
+    ) -> XCResult:
+        del hf_exchange_energy
+        pair_result = self.pair_density(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=grid_positions,
+            quadrature_weights=quadrature_weights,
+        )
+        energy_density = pair_result.grid_xc_energy_density
+        total = pair_result.pair_xc_energy
+        semilocal = torch.sum(energy_density * quadrature_weights)
+        if self.use_uniform_limit_correction:
+            lda_xc_density = spin_lda_xc_energy_density(rho_up, rho_down)
+            correction_weight = pair_result.uniform_limit_weight * (1.0 - pair_result.one_electron_weight)
+            energy_density = energy_density + correction_weight * (lda_xc_density - energy_density)
+            total = torch.sum(energy_density * quadrature_weights)
+            semilocal = torch.sum(lda_xc_density * quadrature_weights)
+        dispersion_energy = None
+        if self.dispersion is not None and atomic_numbers is not None and atom_positions is not None:
+            dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
+            total = total + dispersion_energy
+        rho = torch.clamp(rho_up + rho_down, min=torch.finfo(rho_up.dtype).eps)
+        return XCResult(
+            energy_density=energy_density,
+            epsilon_xc=energy_density / rho,
+            semilocal_xc_energy=semilocal,
+            hf_exchange_energy=None,
+            dispersion_energy=dispersion_energy,
+            total_xc_energy=total,
+            hole_residual_energy=pair_result.residual_pair_xc_energy,
         )
 
 

@@ -52,6 +52,56 @@ def spin_lda_exchange_energy_density(
     return -0.75 * (6.0 / PI) ** (1.0 / 3.0) * spin_sum
 
 
+def _pz81_correlation_unpolarized(rs: torch.Tensor) -> torch.Tensor:
+    high_density = 0.0311 * torch.log(rs) - 0.048 + 0.0020 * rs * torch.log(rs) - 0.0116 * rs
+    low_density = -0.1423 / (1.0 + 1.0529 * torch.sqrt(rs) + 0.3334 * rs)
+    return torch.where(rs < 1.0, high_density, low_density)
+
+
+def _pz81_correlation_polarized(rs: torch.Tensor) -> torch.Tensor:
+    high_density = 0.01555 * torch.log(rs) - 0.0269 + 0.0007 * rs * torch.log(rs) - 0.0048 * rs
+    low_density = -0.0843 / (1.0 + 1.3981 * torch.sqrt(rs) + 0.2611 * rs)
+    return torch.where(rs < 1.0, high_density, low_density)
+
+
+def lda_correlation_per_particle_pz81(
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    eps: float = DEFAULT_EPS,
+) -> torch.Tensor:
+    """Perdew-Zunger 1981 LSDA correlation energy per particle.
+
+    This is the standard Ceperley-Alder uniform-electron-gas parameterization
+    used here as the exact-condition baseline for the uniform-gas limit. The
+    spin interpolation is symmetric in the sign of the spin polarization.
+    """
+
+    rho = torch.clamp(rho_up + rho_down, min=eps)
+    rs = torch.clamp((3.0 / (4.0 * PI * rho)).pow(1.0 / 3.0), min=eps)
+    zeta = torch.clamp((rho_up - rho_down) / rho, min=-1.0 + eps, max=1.0 - eps)
+    eps_c_unpolarized = _pz81_correlation_unpolarized(rs)
+    eps_c_polarized = _pz81_correlation_polarized(rs)
+    spin_interpolation = (
+        (1.0 + zeta).pow(4.0 / 3.0)
+        + (1.0 - zeta).pow(4.0 / 3.0)
+        - 2.0
+    ) / (2.0 ** (4.0 / 3.0) - 2.0)
+    return eps_c_unpolarized + spin_interpolation * (eps_c_polarized - eps_c_unpolarized)
+
+
+def spin_lda_xc_energy_density(
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    eps: float = DEFAULT_EPS,
+) -> torch.Tensor:
+    """Spin-LSDA exchange plus PZ81 uniform-gas correlation energy density."""
+
+    rho = torch.clamp(rho_up + rho_down, min=eps)
+    return spin_lda_exchange_energy_density(rho_up, rho_down, eps=eps) + rho * (
+        lda_correlation_per_particle_pz81(rho_up, rho_down, eps=eps)
+    )
+
+
 def constrained_enhancement_energy_density(
     rho_up: torch.Tensor,
     rho_down: torch.Tensor,

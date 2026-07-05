@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHAFunctionalCore
+from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore
 from attn_dft.training import (
     evaluate_reactions,
     split_reactions,
@@ -25,6 +25,20 @@ def _device(name: str) -> torch.device:
 
 
 def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
+    if args.architecture == "acha-hole-v2":
+        return ACHAXCHoleFunctionalCore(
+            hidden_dim=args.hidden_dim,
+            num_layers=args.num_layers,
+            sinkhorn_iterations=args.sinkhorn_iterations,
+            range_separation_omega=args.range_separation_omega,
+            coulomb_softening=args.hole_coulomb_softening,
+            pair_distance_gamma=args.hole_distance_gamma,
+            pair_logit_amplitude=args.pair_logit_amplitude,
+            cusp_radius=args.cusp_radius,
+            uniform_gate_scale=args.uniform_gate_scale,
+            use_uniform_limit_correction=not args.no_uniform_limit_correction,
+            use_dispersion=not args.no_dispersion,
+        )
     return ACHAFunctionalCore(
         hidden_dim=args.hidden_dim,
         num_layers=args.num_layers,
@@ -44,7 +58,8 @@ def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
 def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoch: int) -> dict:
     return {
         "state_dict": model.state_dict(),
-        "model": "ACHAFunctionalCore",
+        "model": "ACHAXCHoleFunctionalCore" if args.architecture == "acha-hole-v2" else "ACHAFunctionalCore",
+        "architecture": args.architecture,
         "epoch": epoch,
         "hidden_dim": args.hidden_dim,
         "num_layers": args.num_layers,
@@ -58,6 +73,12 @@ def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoc
         "hole_coulomb_softening": args.hole_coulomb_softening,
         "hole_amplitude_scale": args.hole_amplitude_scale,
         "use_dispersion": not args.no_dispersion,
+        "sinkhorn_iterations": args.sinkhorn_iterations,
+        "range_separation_omega": args.range_separation_omega,
+        "pair_logit_amplitude": args.pair_logit_amplitude,
+        "cusp_radius": args.cusp_radius,
+        "uniform_gate_scale": args.uniform_gate_scale,
+        "use_uniform_limit_correction": not args.no_uniform_limit_correction,
     }
 
 
@@ -83,6 +104,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hidden-dim", default=256, type=int)
     parser.add_argument("--num-layers", default=3, type=int)
     parser.add_argument(
+        "--architecture",
+        default="acha-v1",
+        choices=["acha-v1", "acha-hole-v2"],
+    )
+    parser.add_argument(
         "--nonlocal-mode",
         default="attf",
         choices=["attf", "dense_integral", "dense_softmax", "local"],
@@ -96,6 +122,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hole-distance-gamma", default=0.02, type=float)
     parser.add_argument("--hole-coulomb-softening", default=0.25, type=float)
     parser.add_argument("--hole-amplitude-scale", default=0.05, type=float)
+    parser.add_argument("--sinkhorn-iterations", default=120, type=int)
+    parser.add_argument("--range-separation-omega", default=0.3, type=float)
+    parser.add_argument("--pair-logit-amplitude", default=0.5, type=float)
+    parser.add_argument("--cusp-radius", default=0.5, type=float)
+    parser.add_argument("--uniform-gate-scale", default=4.0, type=float)
+    parser.add_argument("--no-uniform-limit-correction", action="store_true")
     return parser.parse_args()
 
 

@@ -1,6 +1,6 @@
 # Physics Equation Audit
 
-Audit date: 2026-07-04.
+Audit date: 2026-07-05.
 
 ## Source Basis
 
@@ -14,9 +14,10 @@ Audit date: 2026-07-04.
 
 ## Verdict
 
-The primary code path is now `ACHAFunctionalCore`: a constrained
-enhancement backbone plus a normalized attention residual to the
-coupling-constant-averaged exchange-correlation hole.
+The package now has two ACHA-XC generations. `ACHAFunctionalCore` is v1: a
+constrained enhancement backbone plus a normalized attention residual to the
+coupling-constant-averaged exchange-correlation hole. `ACHAXCHoleFunctionalCore`
+is v2: a spin-resolved pair-density-first functional.
 
 The backbone implements the spin-density Slater exchange prefactor
 
@@ -53,6 +54,33 @@ central physical improvement over a free neural pair correction: the model may
 redistribute the residual XC-hole shape, but it cannot change the integrated
 residual-hole charge.
 
+The v2 pair-density object implements
+
+```text
+Gamma[i,s,j,t] = w_i w_j Pbar^{s t}(r_i,r_j)
+```
+
+with spin-block marginals
+
+```text
+sum_j Gamma[i,s,j,t] = w_i n_{i,s} (N_t - delta_{s,t}).
+```
+
+The XC hole is derived, not freely predicted:
+
+```text
+h_xc^{s t}(r_i,r_j) = Gamma[i,s,j,t] / (w_i w_j n_{i,s}) - n_{j,t}.
+```
+
+Therefore
+
+```text
+sum_j w_j h_xc^{s t}(r_i,r_j) = -delta_{s,t}
+sum_{t,j} w_j h_xc^{s t}(r_i,r_j) = -1
+```
+
+for every positive-density source grid point, up to floating-point precision.
+
 ## Fixes Made In This Audit
 
 1. Added `NormalizedResidualHoleAttention`, which constructs the residual
@@ -83,6 +111,16 @@ residual-hole charge.
    quadrature/cutoff handling, ACHA spin-swap invariance, finite gradients, and
    ACHA energy-component assembly.
 
+7. Added `SpinResolvedPairDensityTransport` and `ACHAXCHoleFunctionalCore` as
+   v2. This constructs a positive spin-resolved pair mass with exact discrete
+   marginals, pair symmetry, same-spin diagonal exclusion, a derived full XC
+   hole, range-separated SR/LR Coulomb channels, LSDA/PZ81 uniform-gas energy
+   calibration, and one-electron self-interaction cancellation.
+
+8. Added tests for v2 spin-block marginals, pair symmetry, nonnegativity,
+   same-spin on-top exclusion, spin-resolved and total hole charges,
+   one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, and finite gradients.
+
 ## Equation-by-Equation Comparison
 
 | Source or design equation | Implementation | Status |
@@ -109,6 +147,13 @@ residual-hole charge.
 | Skala weighted reaction loss | `skala_weighted_reaction_energy_loss` | Matches the weighted reaction-energy form. |
 | Adiabatic-connection XC-hole energy | `NormalizedResidualHoleAttention.energy` | Implemented as a finite-grid residual pair integral with softened Coulomb kernel. |
 | Residual-hole zero-charge condition | `weighted_normalize_rows` and `delta_hole` construction | Enforced exactly for positive quadrature rows. |
+| Full spin-resolved pair-density marginals | `SpinResolvedPairDensityTransport` | Enforced by block Sinkhorn normalization. |
+| Pair-density positivity | `SpinResolvedPairDensityTransport.pair_mass` | Enforced by positive scores and diagonal scalings. |
+| Pair symmetry | `pair_mass == pair_mass.permute(2,3,0,1)` | Enforced by symmetric same-spin normalization and transposed opposite-spin blocks. |
+| Same-spin on-top Pauli exclusion | same-spin diagonal mask | Enforced exactly on the quadrature diagonal. |
+| Full derived XC-hole charge | `hole_charge`, `total_hole_charge` | Enforced by pair-density marginals. |
+| One-electron self-interaction cancellation | v2 pair-density energy | Gives `E_xc=-E_H` with the same softened Coulomb kernel. |
+| Uniform electron gas energy limit | `spin_lda_xc_energy_density` plus v2 uniform correction | Recovers spin LSDA exchange plus PZ81 correlation when `s=0` and `alpha=1`. |
 
 ## Physics Constraints Checked
 
@@ -125,17 +170,22 @@ residual-hole charge.
 - Low-density stability: logs, fractional powers, denominators, and spin
   polarization are clamped.
 - Differentiability: functional forward/backward tests verify finite gradients.
+- v2 pair-density constraints: block marginals, pair symmetry, nonnegativity,
+  same-spin diagonal exclusion, full spin-resolved hole charges, one-electron
+  cancellation, and uniform-gas LSDA recovery.
 
 ## Remaining Limitations
 
 - This is not yet a trained production functional and cannot honestly be said
   to surpass Skala before large-scale training and held-out self-consistent
   benchmarks.
-- The ACHA residual enforces zero residual-hole charge, not every exact
-  condition on the full physical XC hole. In particular, it does not yet
-  enforce all cusp constraints, full exchange-hole negativity, or a standalone
-  total \(-1\) hole normalization independent of the constrained backbone.
-- The current residual-hole implementation is dense and scales as
+- ACHA-XC v1 enforces zero residual-hole charge, not every exact condition on
+  the full physical XC hole.
+- ACHA-XC-Hole v2 enforces the finite-grid pair-density constraints and full
+  hole charge, but the opposite-spin cusp is currently a bounded
+  pre-normalization short-range factor rather than a proof of the continuum
+  spherical-average cusp after Sinkhorn normalization.
+- The current hole and pair-density implementations are dense and scale as
   `O(N_grid^2)`.
 - The AttF block is a compact scalar specialization of the 2026 AttF equations,
   not the full Skala equivariant message-passing stack with `lmax=3`, multiple

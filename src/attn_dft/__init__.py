@@ -12,8 +12,10 @@ from .energy import (
     XCResult,
     constrained_enhancement_energy_density,
     integrate_xc_energy,
+    lda_correlation_per_particle_pz81,
     lda_exchange_per_particle,
     paper2025_postprocess,
+    spin_lda_xc_energy_density,
     spin_lda_exchange_energy_density,
 )
 from .features import (
@@ -26,9 +28,17 @@ from .features import (
 from .losses import reaction_energy_loss, skala_weighted_reaction_energy_loss
 from .model import (
     ACHAFunctionalCore,
+    ACHAXCHoleFunctionalCore,
     ConstrainedAttentionFunctionalCore,
     Paper2025ADFunctionalCore,
     Paper2026B3LYPAttFFunctionalCore,
+)
+from .pair_density import (
+    SpinPairDensityResult,
+    SpinResolvedPairDensityTransport,
+    block_marginal_error,
+    hole_charge,
+    total_hole_charge,
 )
 from .skala_data import (
     TAE25Molecule,
@@ -56,6 +66,7 @@ from .xc_hole import HoleResidualResult, NormalizedResidualHoleAttention, weight
 
 __all__ = [
     "ACHAFunctionalCore",
+    "ACHAXCHoleFunctionalCore",
     "AtomCenteredFactorizedAttentionBlock",
     "B3LYPCoefficients",
     "ConstrainedAttentionFunctionalCore",
@@ -69,14 +80,19 @@ __all__ = [
     "Paper2025ADFunctionalCore",
     "Paper2026B3LYPAttFFunctionalCore",
     "ReactionMetrics",
+    "SpinPairDensityResult",
+    "SpinResolvedPairDensityTransport",
     "TAE25Molecule",
     "XCResult",
     "atom_record_id",
     "atomization_reaction",
+    "block_marginal_error",
     "constrained_enhancement_energy_density",
     "evaluate_reactions",
     "integrate_xc_energy",
     "iter_tae25_records",
+    "hole_charge",
+    "lda_correlation_per_particle_pz81",
     "lda_exchange_per_particle",
     "metrics_from_predictions",
     "molecule_record_id",
@@ -93,7 +109,9 @@ __all__ = [
     "read_tae25_index",
     "skala_weighted_reaction_energy_loss",
     "split_reactions",
+    "spin_lda_xc_energy_density",
     "spin_lda_exchange_energy_density",
+    "total_hole_charge",
     "train_reaction_epoch",
     "validate_reaction_dataset",
     "weighted_normalize_rows",

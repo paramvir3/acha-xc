@@ -3,10 +3,17 @@
 **Adiabatic-Connection Hole Attention Exchange-Correlation Functional**
 
 This is a research prototype for an attention-based exchange-correlation (XC)
-functional. The primary architecture is ACHA-XC: a constrained
-attention-based functional that combines a Skala-like scalar enhancement
-backbone with a normalized attention residual for the exchange-correlation
-hole:
+functional. The package now contains two ACHA-XC generations:
+
+- **ACHA-XC v1**: a constrained attention-based scalar enhancement backbone
+  with a normalized zero-charge residual for the exchange-correlation hole.
+- **ACHA-XC-Hole v2**: a hole-first model that constructs a positive
+  spin-resolved coupling-constant-averaged pair density, enforces exact
+  discrete pair-density marginals, derives the XC hole from that pair density,
+  and then integrates the Coulomb energy.
+
+The v1 architecture combines a Skala-like scalar enhancement backbone with a
+normalized attention residual for the exchange-correlation hole:
 
 - Constrained enhancement XC:
   `e_xc = -Cx * (rho_up^(4/3) + rho_down^(4/3)) * F_theta[x](r)`.
@@ -19,6 +26,41 @@ hole:
   instead of Skala's message passing and symmetric contraction.
 - Optional trainable damped `R^-6` long-range dispersion correction.
 - Skala-style weighted reaction loss for direct Skala comparisons.
+
+The v2 architecture instead uses the spin-resolved ordered pair mass
+
+```math
+\Gamma_{i\sigma,j\sigma'}
+=
+w_iw_j\bar P_{\theta}^{\sigma\sigma'}(\mathbf r_i,\mathbf r_j),
+```
+
+with block marginals
+
+```math
+\sum_j\Gamma_{i\sigma,j\sigma'}
+=
+w_i n_{i\sigma}\left(N_{\sigma'}-\delta_{\sigma\sigma'}\right).
+```
+
+The hole is not predicted freely. It is derived as
+
+```math
+\bar h_{\theta}^{\sigma\sigma'}(\mathbf r_i,\mathbf r_j)
+=
+\frac{\bar P_{\theta}^{\sigma\sigma'}(\mathbf r_i,\mathbf r_j)}
+{n_{i\sigma}}
+-
+n_{j\sigma'}.
+```
+
+This gives the exact discrete spin-resolved hole charges
+
+```math
+\sum_j w_j \bar h_{\theta}^{\sigma\sigma'}(\mathbf r_i,\mathbf r_j)
+=
+-\delta_{\sigma\sigma'}.
+```
 
 The package also keeps the two attached-paper branches as baselines and
 ablations:
@@ -70,8 +112,48 @@ The current verification suite checks:
 - Finite gradients through the constrained, 2025, and 2026 functional cores.
 - Correct reaction-energy least-squares and Skala-weighted loss assembly.
 - Correct long-range `R^-6` dispersion asymptotics.
+- ACHA-XC-Hole v2 spin-block pair-density marginals, pair symmetry,
+  pair-density positivity, same-spin on-top exclusion, total hole charge,
+  one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, and finite gradients.
 
 ## Minimal Forward Pass
+
+### ACHA-XC-Hole v2
+
+```python
+import torch
+from attn_dft import ACHAXCHoleFunctionalCore
+
+n = 12
+rho_up = torch.rand(n, requires_grad=True) + 0.2
+rho_down = torch.rand(n) + 0.2
+grad_up = torch.randn(n, 3) * 0.05
+grad_down = torch.randn(n, 3) * 0.05
+tau_up = torch.rand(n) + 0.1
+tau_down = torch.rand(n) + 0.1
+positions = torch.randn(n, 3)
+weights = torch.ones(n) / n
+
+model = ACHAXCHoleFunctionalCore(
+    hidden_dim=32,
+    num_layers=1,
+    sinkhorn_iterations=120,
+    use_dispersion=False,
+)
+out = model(
+    rho_up=rho_up,
+    rho_down=rho_down,
+    grad_rho_up=grad_up,
+    grad_rho_down=grad_down,
+    tau_up=tau_up,
+    tau_down=tau_down,
+    grid_positions=positions,
+    quadrature_weights=weights,
+)
+out.total_xc_energy.backward()
+```
+
+### ACHA-XC v1
 
 ```python
 import torch
@@ -378,11 +460,11 @@ For a real dataset following the schema above, start with:
 PYTHONPATH=src python scripts/train_acha.py \
   --dataset work/skala_datasets/acha_tae25_train_b3lyp_def2qzvp.pt \
   --validation-dataset work/skala_datasets/acha_tae25_valid_b3lyp_def2qzvp.pt \
-  --output acha-xc-tae25.pt \
+  --output acha-xc-hole-v2-tae25.pt \
+  --architecture acha-hole-v2 \
   --epochs 1000 \
   --batch-size 16 \
-  --loss skala \
-  --nonlocal-mode attf
+  --loss skala
 ```
 
 Evaluate a checkpoint with:
@@ -390,7 +472,7 @@ Evaluate a checkpoint with:
 ```bash
 PYTHONPATH=src python scripts/evaluate_acha.py \
   --dataset work/skala_datasets/acha_tae25_valid_b3lyp_def2qzvp.pt \
-  --checkpoint acha-xc-tae25.pt \
+  --checkpoint acha-xc-hole-v2-tae25.pt \
   --loss skala
 ```
 
