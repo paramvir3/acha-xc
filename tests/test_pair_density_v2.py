@@ -151,6 +151,51 @@ class PairDensityV2Tests(unittest.TestCase):
         expected = torch.sum(spin_lda_xc_energy_density(rho_up, rho_down) * weights)
         self.assertLess(float((out.total_xc_energy - expected).abs()), 1.0e-6)
 
+        pair_result = model.pair_density(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad,
+            grad_rho_down=grad,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+        )
+        self.assertLess(
+            float((pair_result.pair_mass - pair_result.baseline_pair_mass).abs().max()),
+            1.0e-7,
+        )
+
+    def test_zero_quadrature_weight_is_rejected(self):
+        n_grid = 4
+        weights = torch.ones(n_grid) / n_grid
+        weights[0] = 0.0
+        rho_up = torch.ones(n_grid)
+        rho_down = torch.ones(n_grid)
+        grad = torch.zeros(n_grid, 3)
+        tau = torch.ones(n_grid)
+        x_up, x_down = preprocess_constrained_enhancement_features(
+            rho_up,
+            rho_down,
+            grad,
+            grad,
+            tau,
+            tau,
+        )
+        with self.assertRaises(ValueError):
+            _transport()(
+                features_up=x_up,
+                features_down=x_down,
+                rho_up=rho_up,
+                rho_down=rho_down,
+                grad_rho_up=grad,
+                grad_rho_down=grad,
+                tau_up=tau,
+                tau_down=tau,
+                grid_positions=_positions(n_grid),
+                quadrature_weights=weights,
+            )
+
     def test_v2_model_backward_is_finite(self):
         torch.manual_seed(11)
         n_grid = 5
@@ -180,6 +225,44 @@ class PairDensityV2Tests(unittest.TestCase):
         out.total_xc_energy.backward()
         self.assertTrue(torch.isfinite(out.total_xc_energy))
         self.assertTrue(torch.isfinite(rho_up.grad).all())
+
+    def test_v2_model_is_spin_swap_invariant(self):
+        torch.manual_seed(23)
+        n_grid = 5
+        weights = torch.ones(n_grid) / n_grid
+        rho_up = torch.rand(n_grid) + 0.7
+        rho_down = torch.rand(n_grid) + 0.5
+        grad_up = torch.randn(n_grid, 3) * 0.04
+        grad_down = torch.randn(n_grid, 3) * 0.03
+        tau_up = torch.rand(n_grid) + 0.3
+        tau_down = torch.rand(n_grid) + 0.2
+        model = ACHAXCHoleFunctionalCore(
+            hidden_dim=8,
+            num_layers=1,
+            sinkhorn_iterations=160,
+            use_dispersion=False,
+        )
+        out = model(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_up,
+            grad_rho_down=grad_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+        )
+        swapped = model(
+            rho_up=rho_down,
+            rho_down=rho_up,
+            grad_rho_up=grad_down,
+            grad_rho_down=grad_up,
+            tau_up=tau_down,
+            tau_down=tau_up,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+        )
+        self.assertLess(float((out.total_xc_energy - swapped.total_xc_energy).abs()), 3.0e-6)
 
 
 if __name__ == "__main__":

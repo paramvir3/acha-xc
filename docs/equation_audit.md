@@ -119,7 +119,8 @@ for every positive-density source grid point, up to floating-point precision.
 
 8. Added tests for v2 spin-block marginals, pair symmetry, nonnegativity,
    same-spin on-top exclusion, spin-resolved and total hole charges,
-   one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, and finite gradients.
+   one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, spin-swap invariance,
+   strict positive quadrature validation, and finite gradients.
 
 ## Equation-by-Equation Comparison
 
@@ -172,7 +173,7 @@ for every positive-density source grid point, up to floating-point precision.
 - Differentiability: functional forward/backward tests verify finite gradients.
 - v2 pair-density constraints: block marginals, pair symmetry, nonnegativity,
   same-spin diagonal exclusion, full spin-resolved hole charges, one-electron
-  cancellation, and uniform-gas LSDA recovery.
+  cancellation, uniform-gas LSDA recovery, and spin-swap invariance.
 
 ## Remaining Limitations
 

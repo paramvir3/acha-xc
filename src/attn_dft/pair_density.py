@@ -137,10 +137,8 @@ def _validate_inputs(
         raise ValueError("spin densities and quadrature weights must have the same shape")
     if torch.any(~torch.isfinite(quadrature_weights)):
         raise ValueError("quadrature_weights must be finite")
-    if torch.any(quadrature_weights < 0.0):
-        raise ValueError("quadrature_weights must be non-negative")
-    if float(quadrature_weights.sum()) <= 0.0:
-        raise ValueError("quadrature_weights must contain positive mass")
+    if torch.any(quadrature_weights <= DEFAULT_EPS):
+        raise ValueError("v2 pair-density transport requires strictly positive quadrature weights")
     if torch.any(rho_up < 0.0) or torch.any(rho_down < 0.0):
         raise ValueError("spin densities must be non-negative")
 
@@ -171,8 +169,8 @@ def _rectangular_sinkhorn(
     col = col_target[col_active]
     right = torch.ones_like(col)
     for _ in range(iterations):
-        left = row / (kernel @ right + eps)
-        right = col / (kernel.transpose(0, 1) @ left + eps)
+        left = row / torch.clamp(kernel @ right, min=eps)
+        right = col / torch.clamp(kernel.transpose(0, 1) @ left, min=eps)
     block = left.unsqueeze(-1) * kernel * right.unsqueeze(0)
     output = torch.zeros_like(scores)
     output[row_active.nonzero(as_tuple=True)[0].unsqueeze(1), col_active.nonzero(as_tuple=True)[0]] = block
@@ -311,7 +309,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
             + lr_scale * torch.tanh(lr) * lr_envelope
         )
         if self.distance_gamma != 0.0:
-            log_factor = log_factor - self.distance_gamma * pair_distances.pow(2)
+            log_factor = log_factor - pair_gate * self.distance_gamma * pair_distances.pow(2)
         return log_factor.reshape(2, n_grid, 2, n_grid), pair_distances
 
     def _lambda_eff(self, h_spin: torch.Tensor, nonuniform_gate_values: torch.Tensor) -> torch.Tensor:

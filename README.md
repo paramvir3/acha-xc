@@ -114,7 +114,8 @@ The current verification suite checks:
 - Correct long-range `R^-6` dispersion asymptotics.
 - ACHA-XC-Hole v2 spin-block pair-density marginals, pair symmetry,
   pair-density positivity, same-spin on-top exclusion, total hole charge,
-  one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, and finite gradients.
+  one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, spin-swap invariance,
+  strict positive quadrature validation, and finite gradients.
 
 ## Minimal Forward Pass
 
