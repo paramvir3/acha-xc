@@ -467,7 +467,25 @@ gives the exact finite-grid self-interaction cancellation
 \end{equation}
 
 The positive scores that are normalized into \(\Gamma\) are neural
-reweightings of the independent pair mass. For each spin channel,
+reweightings of a physical baseline pair mass. The same-spin baseline includes
+the exact exchange pair factor of a spin component of the uniform electron gas,
+\begin{equation}
+  g_x^{\sigma\sigma}(u;n_\sigma)
+  =
+  1-
+  \left[
+  \frac{3j_1(k_{F\sigma}u)}
+  {k_{F\sigma}u}
+  \right]^2,
+  \qquad
+  k_{F\sigma}=(6\pi^2n_\sigma)^{1/3}.
+  \label{eq:v2_ueg_exchange_factor}
+\end{equation}
+The implementation uses the equivalent stable expression
+\(3[\sin x-x\cos x]/x^3\), with the small-\(x\) expansion
+\(1-x^2/10+x^4/280\). Thus \(g_x^{\sigma\sigma}(0)=0\), and the same-spin
+Fermi hole has the correct uniform-gas on-top behavior before Sinkhorn
+normalization. For each spin channel,
 \begin{equation}
   \mathbf h_{i\sigma}
   =
@@ -1713,32 +1731,102 @@ enough. The SCF loop requires
   }.
   \label{eq:vxc}
 \end{equation}
-For a meta-GGA representation, a grid-level variation can be organized as
+For a meta-GGA representation using the variables actually passed to the code,
+a grid-level variation is organized as
 \begin{equation}
   \delta E_{\mathrm{xc}}
   =
+  \sum_{\sigma}
   \sum_i w_i
   \left[
   v_{\rho,i}^{\sigma}
   \delta\rho_i^\sigma
   +
-  v_{\gamma,i}^{\sigma\sigma'}
-  \delta\gamma_i^{\sigma\sigma'}
+  \mathbf v_{\nabla\rho,i}^{\sigma}
+  \cdot
+  \delta\nabla\rho_i^\sigma
   +
   v_{\tau,i}^{\sigma}
   \delta\tau_i^\sigma
   \right].
   \label{eq:xc_variation}
 \end{equation}
+The implementation obtains these coefficients by differentiating the full-grid
+nonlocal energy:
+\begin{align}
+  v_{\rho,i}^{\sigma}
+  &=
+  \frac{1}{w_i}
+  \frac{
+  \partial E_{\mathrm{xc},\theta}
+  }
+  {
+  \partial \rho_i^\sigma
+  },
+  \label{eq:autograd_vrho}
+  \\
+  \mathbf v_{\nabla\rho,i}^{\sigma}
+  &=
+  \frac{1}{w_i}
+  \frac{
+  \partial E_{\mathrm{xc},\theta}
+  }
+  {
+  \partial \nabla\rho_i^\sigma
+  },
+  \label{eq:autograd_vgrad}
+  \\
+  v_{\tau,i}^{\sigma}
+  &=
+  \frac{1}{w_i}
+  \frac{
+  \partial E_{\mathrm{xc},\theta}
+  }
+  {
+  \partial \tau_i^\sigma
+  }.
+  \label{eq:autograd_vtau}
+\end{align}
 For the attention functionals, these derivatives are nonlocal because
 \(E_{\mathrm{xc},\theta}\) at grid point \(i\) depends on density features at
 other grid points. For ACHA, Eq.~\eqref{eq:residual_hole_energy} adds an
 explicit pair dependence through both the residual hole
 \(\Delta\bar h_{\theta,ij}\) and the softened Coulomb kernel. Therefore a
 production PySCF or GauXC integration must evaluate the full grid context, keep
-the full autograd graph, and return the correct \(v_\rho\), \(v_\gamma\), and
-\(v_\tau\) arrays to the numerical integrator. Treating independent grid blocks
-as independent functionals would change the mathematical model.
+the full autograd graph, and return the correct \(v_\rho\),
+\(\mathbf v_{\nabla\rho}\), and \(v_\tau\) arrays to the numerical integrator.
+Treating independent grid blocks as independent functionals would change the
+mathematical model.
+
+In an atomic-orbital basis, these grid derivatives define the generalized
+Kohn-Sham XC matrix
+\begin{align}
+  V_{\mu\nu}^{\sigma,\mathrm{xc}}
+  =
+  \sum_i w_i
+  \bigg[
+  &v_{\rho,i}^{\sigma}\chi_\mu(\mathbf r_i)\chi_\nu(\mathbf r_i)
+  +
+  \mathbf v_{\nabla\rho,i}^{\sigma}
+  \cdot
+  \nabla
+  \left[
+  \chi_\mu(\mathbf r_i)\chi_\nu(\mathbf r_i)
+  \right]
+  \nonumber\\
+  &+
+  \frac{1}{2}
+  v_{\tau,i}^{\sigma}
+  \nabla\chi_\mu(\mathbf r_i)
+  \cdot
+  \nabla\chi_\nu(\mathbf r_i)
+  \bigg],
+  \label{eq:gks_matrix}
+\end{align}
+where the factor \(1/2\) follows the usual convention
+\(\tau^\sigma=\frac12\sum_p f_{p\sigma}\abs{\nabla\psi_{p\sigma}}^2\). This
+matrix expression is the route from the current full-grid autograd derivative
+to a self-consistent PySCF/GauXC implementation.
 
 \section{Verification Methodology}
 \label{sec:verification}

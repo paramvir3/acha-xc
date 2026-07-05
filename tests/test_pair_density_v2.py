@@ -11,6 +11,7 @@ from attn_dft.pair_density import (
     hole_charge,
     spin_channel_masses,
     total_hole_charge,
+    ueg_same_spin_exchange_factor,
 )
 
 
@@ -37,6 +38,20 @@ def _transport() -> SpinResolvedPairDensityTransport:
 
 
 class PairDensityV2Tests(unittest.TestCase):
+    def test_ueg_same_spin_exchange_factor_has_fermi_hole_limits(self):
+        distances = torch.tensor(
+            [
+                [0.0, 1.0e-4, 8.0],
+                [1.0e-4, 0.0, 8.0],
+                [8.0, 8.0, 0.0],
+            ]
+        )
+        rho = torch.ones(3)
+        factor = ueg_same_spin_exchange_factor(rho, distances)
+        self.assertLess(float(torch.diagonal(factor).abs().max()), 1.0e-12)
+        self.assertLess(float(factor[0, 1]), 1.0e-6)
+        self.assertGreater(float(factor[0, 2]), 0.95)
+
     def test_pair_density_has_exact_constraints(self):
         torch.manual_seed(7)
         n_grid = 6

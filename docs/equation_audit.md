@@ -114,13 +114,15 @@ for every positive-density source grid point, up to floating-point precision.
 7. Added `SpinResolvedPairDensityTransport` and `ACHAXCHoleFunctionalCore` as
    v2. This constructs a positive spin-resolved pair mass with exact discrete
    marginals, pair symmetry, same-spin diagonal exclusion, a derived full XC
-   hole, range-separated SR/LR Coulomb channels, LSDA/PZ81 uniform-gas energy
+   hole, exact same-spin uniform-gas Fermi exchange-hole baseline,
+   range-separated SR/LR Coulomb channels, LSDA/PZ81 uniform-gas energy
    calibration, and one-electron self-interaction cancellation.
 
 8. Added tests for v2 spin-block marginals, pair symmetry, nonnegativity,
    same-spin on-top exclusion, spin-resolved and total hole charges,
    one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, spin-swap invariance,
-   strict positive quadrature validation, and finite gradients.
+   strict positive quadrature validation, finite gradients, and full-grid
+   autograd `v_xc` derivatives against finite differences.
 
 ## Equation-by-Equation Comparison
 
@@ -155,6 +157,8 @@ for every positive-density source grid point, up to floating-point precision.
 | Full derived XC-hole charge | `hole_charge`, `total_hole_charge` | Enforced by pair-density marginals. |
 | One-electron self-interaction cancellation | v2 pair-density energy | Gives `E_xc=-E_H` with the same softened Coulomb kernel. |
 | Uniform electron gas energy limit | `spin_lda_xc_energy_density` plus v2 uniform correction | Recovers spin LSDA exchange plus PZ81 correlation when `s=0` and `alpha=1`. |
+| Same-spin uniform-gas exchange-hole shape | `ueg_same_spin_exchange_factor` | Uses exact Fermi-hole factor `1-[3j1(k_F u)/(k_F u)]^2`. |
+| Self-consistent grid derivative | `grid_functional_derivatives` | Computes full-grid nonlocal autograd derivatives for `rho`, `grad rho`, and `tau`. |
 
 ## Physics Constraints Checked
 
@@ -174,6 +178,8 @@ for every positive-density source grid point, up to floating-point precision.
 - v2 pair-density constraints: block marginals, pair symmetry, nonnegativity,
   same-spin diagonal exclusion, full spin-resolved hole charges, one-electron
   cancellation, uniform-gas LSDA recovery, and spin-swap invariance.
+- v2 self-consistency route: full-grid autograd derivatives are finite and
+  match a central finite difference for `v_rho`.
 
 ## Remaining Limitations
 
@@ -183,9 +189,11 @@ for every positive-density source grid point, up to floating-point precision.
 - ACHA-XC v1 enforces zero residual-hole charge, not every exact condition on
   the full physical XC hole.
 - ACHA-XC-Hole v2 enforces the finite-grid pair-density constraints and full
-  hole charge, but the opposite-spin cusp is currently a bounded
-  pre-normalization short-range factor rather than a proof of the continuum
-  spherical-average cusp after Sinkhorn normalization.
+  hole charge, and it includes the exact same-spin UEG exchange-hole factor.
+  The opposite-spin cusp is currently a bounded pre-normalization short-range
+  factor rather than a proof of the continuum spherical-average cusp after
+  Sinkhorn normalization. The opposite-spin UEG correlation-hole shape still
+  requires a QMC-based pair-correlation parameterization or auxiliary pair data.
 - The current hole and pair-density implementations are dense and scale as
   `O(N_grid^2)`.
 - The AttF block is a compact scalar specialization of the 2026 AttF equations,

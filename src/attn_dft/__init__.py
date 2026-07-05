@@ -62,6 +62,7 @@ from .training import (
     train_reaction_epoch,
     validate_reaction_dataset,
 )
+from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 from .xc_hole import HoleResidualResult, NormalizedResidualHoleAttention, weighted_normalize_rows
 
 __all__ = [
@@ -72,6 +73,7 @@ __all__ = [
     "ConstrainedAttentionFunctionalCore",
     "DenseDistanceWeightedSelfAttention",
     "DensityFeatures",
+    "GridFunctionalDerivatives",
     "HARTREE_TO_KCAL_PER_MOL",
     "HoleResidualResult",
     "LearnedDampedDispersion",
@@ -89,6 +91,7 @@ __all__ = [
     "block_marginal_error",
     "constrained_enhancement_energy_density",
     "evaluate_reactions",
+    "grid_functional_derivatives",
     "integrate_xc_energy",
     "iter_tae25_records",
     "hole_charge",

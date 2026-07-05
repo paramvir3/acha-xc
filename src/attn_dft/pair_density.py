@@ -53,6 +53,36 @@ def spin_channel_masses(
     return torch.stack([rho_up * quadrature_weights, rho_down * quadrature_weights], dim=0)
 
 
+def ueg_same_spin_exchange_factor(
+    rho_sigma: torch.Tensor,
+    distances: torch.Tensor,
+    eps: float = DEFAULT_EPS,
+) -> torch.Tensor:
+    """Exact same-spin uniform-gas exchange pair factor.
+
+    For a spin component of a uniform electron gas,
+
+    ``g_x^{sigma sigma}(u) = 1 - [3 j_1(k_F u)/(k_F u)]^2``,
+
+    with ``k_F=(6 pi^2 n_sigma)^(1/3)``.  A symmetric local-density average of
+    ``k_F`` is used away from the strict uniform limit. The diagonal is set
+    exactly to zero, enforcing the Pauli on-top condition.
+    """
+
+    rho_clamped = torch.clamp(rho_sigma, min=eps)
+    kf = (6.0 * PI**2 * rho_clamped).pow(1.0 / 3.0)
+    kf_pair = 0.5 * (kf.unsqueeze(1) + kf.unsqueeze(0))
+    x = kf_pair * distances
+    x2 = x.pow(2)
+    small = x.abs() < 1.0e-3
+    f_small = 1.0 - x2 / 10.0 + x2.pow(2) / 280.0
+    f_regular = 3.0 * (torch.sin(x) - x * torch.cos(x)) / torch.clamp(x.pow(3), min=eps)
+    fermi_amplitude = torch.where(small, f_small, f_regular)
+    exchange_factor = torch.clamp(1.0 - fermi_amplitude.pow(2), min=0.0, max=1.0)
+    diagonal = torch.eye(distances.shape[0], dtype=torch.bool, device=distances.device)
+    return exchange_factor.masked_fill(diagonal, 0.0)
+
+
 def nonuniformity_gate(
     rho_up: torch.Tensor,
     rho_down: torch.Tensor,
@@ -234,6 +264,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         logit_amplitude: float = 0.5,
         cusp_radius: float = 0.5,
         uniform_gate_scale: float = 4.0,
+        use_ueg_exchange_baseline: bool = True,
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
@@ -257,6 +288,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         self.logit_amplitude = logit_amplitude
         self.cusp_radius = cusp_radius
         self.uniform_gate_scale = uniform_gate_scale
+        self.use_ueg_exchange_baseline = use_ueg_exchange_baseline
         self.eps = eps
         self.encoder = ResidualMLP(
             in_dim=in_dim,
@@ -321,6 +353,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
     def _build_pair_mass(
         self,
         spin_masses: torch.Tensor,
+        rho_spin: torch.Tensor,
         log_factor: torch.Tensor,
         distances: torch.Tensor,
         lambda_eff: torch.Tensor,
@@ -342,7 +375,15 @@ class SpinResolvedPairDensityTransport(nn.Module):
             same_factor = torch.clamp(counts[spin] - 1.0, min=0.0)
             target = spin_masses[spin] * same_factor
             base = spin_masses[spin].unsqueeze(1) * spin_masses[spin].unsqueeze(0)
-            scores = base * torch.exp(log_factor[spin, :, spin, :]) * eye_mask
+            if self.use_ueg_exchange_baseline:
+                exchange_factor = ueg_same_spin_exchange_factor(
+                    rho_spin[spin],
+                    distances,
+                    eps=self.eps,
+                )
+            else:
+                exchange_factor = eye_mask
+            scores = base * torch.exp(log_factor[spin, :, spin, :]) * exchange_factor
             pair_mass[spin, :, spin, :] = _symmetric_sinkhorn(
                 scores=scores,
                 target=target,
@@ -399,8 +440,10 @@ class SpinResolvedPairDensityTransport(nn.Module):
         log_factor, _ = self._score_matrix(h_spin, distances, gate)
         lambda_eff = self._lambda_eff(h_spin, gate)
         spin_masses = spin_channel_masses(rho_up, rho_down, quadrature_weights)
+        rho_spin = torch.stack([rho_up, rho_down], dim=0)
         pair_mass = self._build_pair_mass(
             spin_masses=spin_masses,
+            rho_spin=rho_spin,
             log_factor=log_factor,
             distances=distances,
             lambda_eff=lambda_eff,
@@ -408,6 +451,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         )
         baseline_pair_mass = self._build_pair_mass(
             spin_masses=spin_masses,
+            rho_spin=rho_spin,
             log_factor=torch.zeros_like(log_factor),
             distances=distances,
             lambda_eff=torch.zeros_like(lambda_eff),
@@ -415,7 +459,6 @@ class SpinResolvedPairDensityTransport(nn.Module):
         )
         weights_outer = quadrature_weights.view(1, -1, 1, 1) * quadrature_weights.view(1, 1, 1, -1)
         pair_density = pair_mass / torch.clamp(weights_outer, min=self.eps)
-        rho_spin = torch.stack([rho_up, rho_down], dim=0)
         source_rho = rho_spin.view(2, -1, 1, 1)
         target_rho = rho_spin.view(1, 1, 2, -1)
         xc_hole = pair_density / torch.clamp(source_rho, min=self.eps) - target_rho

@@ -1,0 +1,121 @@
+"""Autograd functional derivatives for self-consistent ACHA-XC use."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+
+from .constants import DEFAULT_EPS
+
+
+@dataclass(frozen=True)
+class GridFunctionalDerivatives:
+    """Grid-level functional derivatives of a full nonlocal XC energy.
+
+    The returned fields satisfy the finite-grid variation
+
+    ``delta E_xc = sum_i w_i [v_rho_i delta rho_i
+       + v_grad_i dot delta grad rho_i + v_tau_i delta tau_i]``
+
+    separately for up and down spin channels.
+    """
+
+    total_xc_energy: torch.Tensor
+    v_rho_up: torch.Tensor
+    v_rho_down: torch.Tensor
+    v_grad_rho_up: torch.Tensor
+    v_grad_rho_down: torch.Tensor
+    v_tau_up: torch.Tensor
+    v_tau_down: torch.Tensor
+
+
+def _clone_with_grad(value: torch.Tensor) -> torch.Tensor:
+    return value.detach().clone().requires_grad_(True)
+
+
+def _as_float_tensor(value: Any, like: torch.Tensor) -> torch.Tensor:
+    if torch.is_tensor(value):
+        return value.to(dtype=like.dtype, device=like.device)
+    return torch.as_tensor(value, dtype=like.dtype, device=like.device)
+
+
+def _as_long_tensor(value: Any, like: torch.Tensor) -> torch.Tensor:
+    if torch.is_tensor(value):
+        return value.to(dtype=torch.long, device=like.device)
+    return torch.as_tensor(value, dtype=torch.long, device=like.device)
+
+
+def grid_functional_derivatives(
+    model: torch.nn.Module,
+    *,
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    grad_rho_up: torch.Tensor,
+    grad_rho_down: torch.Tensor,
+    tau_up: torch.Tensor,
+    tau_down: torch.Tensor,
+    grid_positions: torch.Tensor,
+    quadrature_weights: torch.Tensor,
+    atom_positions: torch.Tensor | None = None,
+    atomic_numbers: torch.Tensor | None = None,
+    hf_exchange_energy: torch.Tensor | float | None = None,
+    create_graph: bool = False,
+    eps: float = DEFAULT_EPS,
+) -> GridFunctionalDerivatives:
+    """Differentiate a full-grid ACHA-XC energy with respect to MGGA variables.
+
+    This is the mathematical core needed for self-consistent use. The nonlocal
+    model must see the whole quadrature grid at once; differentiating independent
+    grid blocks would give the wrong functional derivative for attention and
+    pair-density terms.
+    """
+
+    if torch.any(quadrature_weights <= eps):
+        raise ValueError("functional derivatives require strictly positive quadrature weights")
+    rho_up_var = _clone_with_grad(rho_up)
+    rho_down_var = _clone_with_grad(rho_down)
+    grad_up_var = _clone_with_grad(grad_rho_up)
+    grad_down_var = _clone_with_grad(grad_rho_down)
+    tau_up_var = _clone_with_grad(tau_up)
+    tau_down_var = _clone_with_grad(tau_down)
+    weights = _as_float_tensor(quadrature_weights, rho_up_var)
+    output = model(
+        rho_up=rho_up_var,
+        rho_down=rho_down_var,
+        grad_rho_up=grad_up_var,
+        grad_rho_down=grad_down_var,
+        tau_up=tau_up_var,
+        tau_down=tau_down_var,
+        grid_positions=_as_float_tensor(grid_positions, rho_up_var),
+        quadrature_weights=weights,
+        atom_positions=None if atom_positions is None else _as_float_tensor(atom_positions, rho_up_var),
+        atomic_numbers=None if atomic_numbers is None else _as_long_tensor(atomic_numbers, rho_up_var),
+        hf_exchange_energy=hf_exchange_energy,
+    )
+    variables = (
+        rho_up_var,
+        rho_down_var,
+        grad_up_var,
+        grad_down_var,
+        tau_up_var,
+        tau_down_var,
+    )
+    gradients = torch.autograd.grad(
+        output.total_xc_energy,
+        variables,
+        create_graph=create_graph,
+        retain_graph=create_graph,
+        allow_unused=False,
+    )
+    weight_1d = torch.clamp(weights, min=eps)
+    return GridFunctionalDerivatives(
+        total_xc_energy=output.total_xc_energy,
+        v_rho_up=gradients[0] / weight_1d,
+        v_rho_down=gradients[1] / weight_1d,
+        v_grad_rho_up=gradients[2] / weight_1d.unsqueeze(-1),
+        v_grad_rho_down=gradients[3] / weight_1d.unsqueeze(-1),
+        v_tau_up=gradients[4] / weight_1d,
+        v_tau_down=gradients[5] / weight_1d,
+    )

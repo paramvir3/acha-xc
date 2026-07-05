@@ -10,7 +10,8 @@ functional. The package now contains two ACHA-XC generations:
 - **ACHA-XC-Hole v2**: a hole-first model that constructs a positive
   spin-resolved coupling-constant-averaged pair density, enforces exact
   discrete pair-density marginals, derives the XC hole from that pair density,
-  and then integrates the Coulomb energy.
+  and then integrates the Coulomb energy. Its same-spin baseline includes the
+  exact uniform-gas Fermi exchange-hole shape.
 
 The v1 architecture combines a Skala-like scalar enhancement backbone with a
 normalized attention residual for the exchange-correlation hole:
@@ -115,7 +116,8 @@ The current verification suite checks:
 - ACHA-XC-Hole v2 spin-block pair-density marginals, pair symmetry,
   pair-density positivity, same-spin on-top exclusion, total hole charge,
   one-electron `E_xc=-E_H`, uniform-gas LSDA recovery, spin-swap invariance,
-  strict positive quadrature validation, and finite gradients.
+  strict positive quadrature validation, finite gradients, and full-grid
+  autograd `v_xc` derivatives checked against finite differences.
 
 ## Minimal Forward Pass
 
