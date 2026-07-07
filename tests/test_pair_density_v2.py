@@ -9,8 +9,10 @@ from attn_dft.pair_density import (
     SpinResolvedPairDensityTransport,
     block_marginal_error,
     hole_charge,
+    hole_charge_targets_from_spin_masses,
     spin_channel_masses,
     total_hole_charge,
+    ueg_opposite_spin_cusp_prior_factor,
     ueg_same_spin_exchange_factor,
 )
 
@@ -51,6 +53,28 @@ class PairDensityV2Tests(unittest.TestCase):
         self.assertLess(float(torch.diagonal(factor).abs().max()), 1.0e-12)
         self.assertLess(float(factor[0, 1]), 1.0e-6)
         self.assertGreater(float(factor[0, 2]), 0.95)
+
+    def test_opposite_spin_ueg_prior_has_cusp_slope(self):
+        step = 1.0e-5
+        distances = torch.tensor([[0.0, step], [step, 0.0]], dtype=torch.float64)
+        rho_up = torch.ones(2, dtype=torch.float64)
+        rho_down = torch.ones(2, dtype=torch.float64)
+        factor = ueg_opposite_spin_cusp_prior_factor(rho_up, rho_down, distances)
+        rho = rho_up[0] + rho_down[0]
+        rs = (3.0 / (4.0 * torch.pi * rho)).pow(1.0 / 3.0)
+        g0 = 1.0 / (1.0 + rs)
+        finite_slope = (factor[0, 1] - factor[0, 0]) / step
+        self.assertLess(float((factor[0, 0] - g0).abs()), 1.0e-12)
+        self.assertLess(float((finite_slope - g0).abs()), 2.0e-5)
+
+    def test_fractional_spin_charge_target_is_explicit(self):
+        weights = torch.ones(4) / 4.0
+        rho_up = torch.ones(4) * 0.5
+        rho_down = torch.ones(4) * 0.5
+        spin_masses = spin_channel_masses(rho_up, rho_down, weights)
+        targets = hole_charge_targets_from_spin_masses(spin_masses)
+        expected = torch.tensor([[-0.5, 0.0], [0.0, -0.5]])
+        self.assertLess(float((targets - expected).abs().max()), 1.0e-12)
 
     def test_pair_density_has_exact_constraints(self):
         torch.manual_seed(7)
@@ -101,6 +125,50 @@ class PairDensityV2Tests(unittest.TestCase):
         self.assertLess(float((spin_hole_charge[:, :, 0] + torch.tensor([1.0, 0.0]).view(2, 1)).abs().max()), 4.0e-5)
         self.assertLess(float((spin_hole_charge[:, :, 1] + torch.tensor([0.0, 1.0]).view(2, 1)).abs().max()), 4.0e-5)
         self.assertLess(float((total_hole_charge(result.xc_hole, weights) + 1.0).abs().max()), 4.0e-5)
+        target = result.hole_charge_targets
+        for source_spin in range(2):
+            for target_spin in range(2):
+                self.assertLess(
+                    float((spin_hole_charge[source_spin, :, target_spin] - target[source_spin, target_spin]).abs().max()),
+                    4.0e-5,
+                )
+
+    def test_v2_initializes_from_constrained_baseline_in_nonuniform_case(self):
+        torch.manual_seed(19)
+        n_grid = 6
+        weights = torch.linspace(0.8, 1.3, n_grid)
+        weights = weights / weights.sum()
+        rho_up = torch.linspace(1.4, 2.6, n_grid)
+        rho_up = rho_up * (2.0 / torch.sum(weights * rho_up))
+        rho_down = torch.linspace(0.7, 1.2, n_grid)
+        rho_down = rho_down * (1.0 / torch.sum(weights * rho_down))
+        grad_up = torch.randn(n_grid, 3) * 0.03
+        grad_down = torch.randn(n_grid, 3) * 0.02
+        tau_up = torch.linspace(0.4, 0.8, n_grid)
+        tau_down = torch.linspace(0.2, 0.5, n_grid)
+        x_up, x_down = preprocess_constrained_enhancement_features(
+            rho_up,
+            rho_down,
+            grad_up,
+            grad_down,
+            tau_up,
+            tau_down,
+        )
+        result = _transport()(
+            features_up=x_up,
+            features_down=x_down,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_up,
+            grad_rho_down=grad_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+        )
+        self.assertEqual(float(result.pair_residual_scale), 0.0)
+        self.assertEqual(float(result.cusp_residual_scale), 0.0)
+        self.assertLess(float((result.pair_mass - result.baseline_pair_mass).abs().max()), 1.0e-7)
 
     def test_one_electron_pair_energy_cancels_hartree_self_energy(self):
         n_grid = 5

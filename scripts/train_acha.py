@@ -44,6 +44,9 @@ def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
             pair_logit_amplitude=args.pair_logit_amplitude,
             cusp_radius=args.cusp_radius,
             uniform_gate_scale=args.uniform_gate_scale,
+            use_opposite_spin_ueg_prior=not args.no_opposite_spin_ueg_prior,
+            pair_cutoff=args.pair_cutoff,
+            max_pair_neighbors=args.max_pair_neighbors,
             use_uniform_limit_correction=not args.no_uniform_limit_correction,
             use_dispersion=not args.no_dispersion,
         )
@@ -86,6 +89,9 @@ def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoc
         "pair_logit_amplitude": args.pair_logit_amplitude,
         "cusp_radius": args.cusp_radius,
         "uniform_gate_scale": args.uniform_gate_scale,
+        "use_opposite_spin_ueg_prior": not args.no_opposite_spin_ueg_prior,
+        "pair_cutoff": args.pair_cutoff,
+        "max_pair_neighbors": args.max_pair_neighbors,
         "use_uniform_limit_correction": not args.no_uniform_limit_correction,
     }
 
@@ -135,6 +141,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pair-logit-amplitude", default=0.5, type=float)
     parser.add_argument("--cusp-radius", default=0.5, type=float)
     parser.add_argument("--uniform-gate-scale", default=4.0, type=float)
+    parser.add_argument("--no-opposite-spin-ueg-prior", action="store_true")
+    parser.add_argument("--pair-cutoff", default=None, type=float)
+    parser.add_argument("--max-pair-neighbors", default=None, type=int)
     parser.add_argument("--no-uniform-limit-correction", action="store_true")
     return parser.parse_args()
 

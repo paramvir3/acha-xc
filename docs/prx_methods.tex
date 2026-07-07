@@ -416,7 +416,8 @@ The XC hole is derived from the pair density,
 \end{equation}
 Combining Eqs.~\eqref{eq:v2_block_marginal} and
 \eqref{eq:v2_derived_hole} gives the exact spin-resolved finite-grid hole
-charges
+charges for ordinary integer-spin sectors with \(N_\sigma\ge 1\) in an
+occupied same-spin channel,
 \begin{equation}
   \sum_j
   w_j
@@ -434,7 +435,21 @@ charges
   \label{eq:v2_hole_charges}
 \end{equation}
 Thus the full \(-1\) coupling-constant-averaged XC-hole normalization is an
-architectural constraint of v2.
+architectural constraint of v2 in the integer-electron sectors used for
+molecular training. For fractional-spin ensembles with \(0<N_\sigma<1\), the
+implemented ordered-pair construction does not allow negative same-spin pair
+counts. Its same-spin charge is therefore
+\begin{equation}
+  Q_{\sigma\sigma}^{\mathrm{impl}}
+  =
+  \max(N_\sigma-1,0)-N_\sigma
+  =
+  -\min(N_\sigma,1),
+  \label{eq:v2_fractional_spin_charge}
+\end{equation}
+rather than the integer-sector value \(-1\). Fractional-spin constancy must
+therefore be tested as an energy condition, not inferred from the integer-spin
+hole-normalization theorem.
 
 The pair-density XC energy is
 \begin{equation}
@@ -485,7 +500,24 @@ The implementation uses the equivalent stable expression
 \(3[\sin x-x\cos x]/x^3\), with the small-\(x\) expansion
 \(1-x^2/10+x^4/280\). Thus \(g_x^{\sigma\sigma}(0)=0\), and the same-spin
 Fermi hole has the correct uniform-gas on-top behavior before Sinkhorn
-normalization. For each spin channel,
+normalization. The opposite-spin baseline uses no QMC dataset. Instead it uses a
+minimal analytic UEG cusp prior,
+\begin{equation}
+  g_{\mathrm{prior}}^{\uparrow\downarrow}(u;r_s)
+  =
+  1-
+  [1-g_0(r_s)]
+  \exp[-u/\ell_c(r_s)],
+  \qquad
+  g_0(r_s)=\frac{1}{1+r_s},
+  \qquad
+  \ell_c(r_s)=\frac{1-g_0(r_s)}{g_0(r_s)}.
+  \label{eq:v2_opposite_spin_prior}
+\end{equation}
+This prior is not a fitted QMC pair-distribution function. It only supplies a
+positive no-data short-range depletion with the opposite-spin cusp slope
+\(\partial g/\partial u|_{u=0}=g(0)\) before Sinkhorn normalization. For each
+spin channel,
 \begin{equation}
   \mathbf h_{i\sigma}
   =
@@ -500,6 +532,7 @@ log-reweighting is
 \begin{align}
   L_{i\sigma,j\sigma'}
   &=
+  \eta_{\mathrm{pair}}
   G_iG_j
   \bigg[
   A_{\mathrm{SR}}
@@ -533,8 +566,10 @@ log-reweighting is
   \label{eq:v2_pair_logits}
 \end{align}
 The amplitudes \(A_{\mathrm{SR}}\) and \(A_{\mathrm{LR}}\) are bounded trainable
-scalars initialized to zero, so v2 begins from the constrained baseline pair
-transport before training. The short-range and long-range Coulomb channels are
+scalars. The residual gate \(\eta_{\mathrm{pair}}\) is a trainable scalar
+initialized exactly to zero, so v2 begins from the constrained baseline pair
+transport before training even when the distance-damping term is present. The
+short-range and long-range Coulomb channels are
 defined by
 \begin{equation}
   C_a(d)
@@ -596,7 +631,7 @@ with
 For the uniform electron gas, \(s=0\) and \(\alpha=1\), hence \(G_i=0\) and
 all neural pair reweighting is removed.
 
-For opposite-spin pairs the pre-normalization score includes a bounded
+For opposite-spin pairs the learned residual may add a bounded
 coupling-constant-averaged cusp factor,
 \begin{equation}
   \exp L_{i\uparrow,j\downarrow}
@@ -624,10 +659,12 @@ where
   \le 1.
   \label{eq:v2_lambda_eff}
 \end{equation}
-This gives the correct sign and bounded coupling-strength scale of the
-opposite-spin Coulomb cusp in the local pre-normalized pair shape. The final
-finite-grid pair density is still the Sinkhorn-normalized object satisfying
-Eq.~\eqref{eq:v2_block_marginal}.
+The learned cusp residual is multiplied by a trainable gate initialized exactly
+to zero, so the initial model is the analytic baseline. This residual gives the
+correct sign and bounded coupling-strength scale in the local pre-normalized
+pair shape, but the final finite-grid pair density is still the
+Sinkhorn-normalized object satisfying Eq.~\eqref{eq:v2_block_marginal}. The
+post-normalization continuum cusp is therefore not claimed to be exact.
 
 For each spin block, a Sinkhorn diagonal scaling maps the positive score matrix
 \(S^{\sigma\sigma'}\) to the pair mass:
@@ -643,6 +680,10 @@ with \(\mathbf a,\mathbf b\) chosen so that
 Eq.~\eqref{eq:v2_block_marginal} and its column analogue hold. Same-spin
 blocks use identical row and column targets and are explicitly symmetrized
 after scaling, which preserves both marginals and Eq.~\eqref{eq:v2_pair_symmetry}.
+For large molecular grids the implementation can restrict the score support by
+a pair cutoff or by a maximum neighbor count before Sinkhorn scaling. This is a
+screened-support path toward scalable training; a true sparse-memory transport
+backend remains the preferred production implementation.
 
 Finally, the code enforces the uniform-gas energy limit with a Perdew-Zunger
 1981 LSDA exchange-correlation calibration. Let
@@ -1826,7 +1867,10 @@ Kohn-Sham XC matrix
 where the factor \(1/2\) follows the usual convention
 \(\tau^\sigma=\frac12\sum_p f_{p\sigma}\abs{\nabla\psi_{p\sigma}}^2\). This
 matrix expression is the route from the current full-grid autograd derivative
-to a self-consistent PySCF/GauXC implementation.
+to a self-consistent PySCF/GauXC implementation. The repository implements this
+AO assembly as a standalone numerical kernel; complete SCF convergence still
+requires integration with the host code's density-matrix update, damping, and
+DIIS machinery.
 
 \section{Verification Methodology}
 \label{sec:verification}
@@ -1849,7 +1893,11 @@ spin-swap invariance for spin-symmetric inputs and correct spin-axis exchange
 for per-spin inputs. The AttF tests verify translation invariance, scalar
 rotation invariance, finite gradients, and finite outputs. The energy tests
 verify B3LYP component assembly, reaction-energy losses, and the \(R^{-6}\)
-asymptotic tail of the dispersion correction.
+asymptotic tail of the dispersion correction. The v2 tests verify integer-spin
+pair-density marginals, the explicit fractional-spin charge target in
+Eq.~\eqref{eq:v2_fractional_spin_charge}, the analytic opposite-spin cusp-prior
+slope, exact baseline initialization, and the generalized-KS AO matrix in
+Eq.~\eqref{eq:gks_matrix} against a direct tensor calculation.
 
 \section{Limitations}
 \label{sec:limitations}
@@ -1860,13 +1908,13 @@ large-scale training and held-out self-consistent benchmarks. ACHA-XC v1
 enforces a zero-charge residual-hole constraint, but it does not enforce the
 full physical pair-density structure. ACHA-XC-Hole v2 improves this by
 enforcing nonnegative pair density, spin-block marginals, pair symmetry,
-same-spin diagonal exclusion, complete finite-grid hole normalization,
-one-electron self-interaction cancellation, and an LSDA uniform-gas energy
-limit. The v2 opposite-spin cusp is imposed as a bounded pre-normalization
-short-range factor; a stricter continuum cusp constraint would require
-auxiliary pair-density or intracule data beyond reaction energies alone. Both
-hole-based implementations scale as \(\mathcal O(N_g^2)\) in the current dense
-implementation. The constrained-enhancement model matches Skala's scalar prefactor and
+same-spin diagonal exclusion, integer-spin finite-grid hole normalization,
+one-electron self-interaction cancellation, an analytic no-QMC opposite-spin
+cusp prior, and an LSDA uniform-gas energy limit. The v2 learned opposite-spin
+cusp residual is still not an exact post-Sinkhorn continuum cusp. Both
+hole-based implementations can use screened support, but the returned pair
+objects remain dense; a true sparse-memory transport backend is still needed
+for large molecular grids. The constrained-enhancement model matches Skala's scalar prefactor and
 bounded-enhancement principle, but deliberately replaces Skala's message
 passing with attention/AttF nonlocal context. The dense 2025 attention layer
 implements the paper's Eq.~(3), but not the paper's additional per-atom

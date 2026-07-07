@@ -124,6 +124,11 @@ for every positive-density source grid point, up to floating-point precision.
    strict positive quadrature validation, finite gradients, and full-grid
    autograd `v_xc` derivatives against finite differences.
 
+9. Added the no-QMC v2 physics tightening: explicit fractional-spin hole-charge
+   targets, an analytic opposite-spin UEG cusp prior, exact zero initialization
+   of both pair and cusp residual gates, optional screened pair support, and a
+   generalized-KS AO matrix assembly utility for PySCF-style integrations.
+
 ## Equation-by-Equation Comparison
 
 | Source or design equation | Implementation | Status |
@@ -158,7 +163,10 @@ for every positive-density source grid point, up to floating-point precision.
 | One-electron self-interaction cancellation | v2 pair-density energy | Gives `E_xc=-E_H` with the same softened Coulomb kernel. |
 | Uniform electron gas energy limit | `spin_lda_xc_energy_density` plus v2 uniform correction | Recovers spin LSDA exchange plus PZ81 correlation when `s=0` and `alpha=1`. |
 | Same-spin uniform-gas exchange-hole shape | `ueg_same_spin_exchange_factor` | Uses exact Fermi-hole factor `1-[3j1(k_F u)/(k_F u)]^2`. |
+| No-QMC opposite-spin cusp prior | `ueg_opposite_spin_cusp_prior_factor` | Analytic positive prior with `dg/du|_0=g(0)` before Sinkhorn normalization; not a fitted QMC pair-distribution model. |
+| Fractional-spin hole-charge target | `hole_charge_targets_from_spin_masses` | Makes the integer-spin theorem's domain explicit; for `0<N_sigma<1`, same-spin target is `-N_sigma`. |
 | Self-consistent grid derivative | `grid_functional_derivatives` | Computes full-grid nonlocal autograd derivatives for `rho`, `grad rho`, and `tau`. |
+| Generalized-KS AO matrix | `assemble_gks_xc_matrix` | Implements the meta-GGA AO matrix from `v_rho`, `v_grad_rho`, and `v_tau`. |
 
 ## Physics Constraints Checked
 
@@ -176,10 +184,13 @@ for every positive-density source grid point, up to floating-point precision.
   polarization are clamped.
 - Differentiability: functional forward/backward tests verify finite gradients.
 - v2 pair-density constraints: block marginals, pair symmetry, nonnegativity,
-  same-spin diagonal exclusion, full spin-resolved hole charges, one-electron
-  cancellation, uniform-gas LSDA recovery, and spin-swap invariance.
+  same-spin diagonal exclusion, integer-spin spin-resolved hole charges,
+  explicit fractional-spin charge targets, one-electron cancellation,
+  uniform-gas LSDA recovery, no-QMC opposite-spin cusp-prior slope, exact
+  baseline initialization, and spin-swap invariance.
 - v2 self-consistency route: full-grid autograd derivatives are finite and
-  match a central finite difference for `v_rho`.
+  match a central finite difference for `v_rho`; AO matrix assembly matches a
+  direct tensor calculation.
 
 ## Remaining Limitations
 
@@ -189,18 +200,20 @@ for every positive-density source grid point, up to floating-point precision.
 - ACHA-XC v1 enforces zero residual-hole charge, not every exact condition on
   the full physical XC hole.
 - ACHA-XC-Hole v2 enforces the finite-grid pair-density constraints and full
-  hole charge, and it includes the exact same-spin UEG exchange-hole factor.
-  The opposite-spin cusp is currently a bounded pre-normalization short-range
-  factor rather than a proof of the continuum spherical-average cusp after
-  Sinkhorn normalization. The opposite-spin UEG correlation-hole shape still
-  requires a QMC-based pair-correlation parameterization or auxiliary pair data.
-- The current hole and pair-density implementations are dense and scale as
-  `O(N_grid^2)`.
+  hole charge in integer-spin sectors, and it includes the exact same-spin UEG
+  exchange-hole factor. Fractional-spin ensembles are now explicit targets, not
+  covered by the integer-spin theorem.
+- The opposite-spin prior is an analytic no-QMC cusp prior, not a fitted QMC
+  pair-distribution parameterization. The learned cusp residual is not a proof
+  of the continuum spherical-average cusp after Sinkhorn normalization.
+- The current hole and pair-density implementations can screen pair support,
+  but the returned pair tensors are still dense and scale as `O(N_grid^2)` in
+  memory.
 - The AttF block is a compact scalar specialization of the 2026 AttF equations,
   not the full Skala equivariant message-passing stack with `lmax=3`, multiple
   nonlocal layers, and symmetric contraction.
 - The dispersion module is trainable and physically long-ranged, but it is not
   a full D3(BJ), VV10, or many-body dispersion implementation.
-- A production PySCF adapter must return the nonlocal functional derivative
-  `v_xc`; post-SCF energy evaluation alone is not sufficient for a real SCF
-  functional.
+- The generalized-KS AO matrix assembly is implemented and tested, but a full
+  production PySCF SCF driver with damping/DIIS is still required for real
+  self-consistent benchmarks.

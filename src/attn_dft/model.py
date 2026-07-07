@@ -502,6 +502,9 @@ class ACHAXCHoleFunctionalCore(nn.Module):
         pair_logit_amplitude: float = 0.5,
         cusp_radius: float = 0.5,
         uniform_gate_scale: float = 4.0,
+        use_opposite_spin_ueg_prior: bool = True,
+        pair_cutoff: float | None = None,
+        max_pair_neighbors: int | None = None,
         use_uniform_limit_correction: bool = True,
         use_dispersion: bool = True,
     ) -> None:
@@ -519,6 +522,9 @@ class ACHAXCHoleFunctionalCore(nn.Module):
             logit_amplitude=pair_logit_amplitude,
             cusp_radius=cusp_radius,
             uniform_gate_scale=uniform_gate_scale,
+            use_opposite_spin_ueg_prior=use_opposite_spin_ueg_prior,
+            pair_cutoff=pair_cutoff,
+            max_pair_neighbors=max_pair_neighbors,
         )
         self.dispersion = LearnedDampedDispersion() if use_dispersion else None
 

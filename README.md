@@ -15,17 +15,21 @@ on held-out post-SCF and self-consistent benchmarks.
 ## Key Features
 
 - Hole-first architecture using a positive spin-resolved ordered pair density.
-- Exact finite-grid pair-density block marginals and total XC-hole charge.
+- Exact finite-grid pair-density block marginals and integer-spin XC-hole
+  charge, with explicit fractional-spin charge targets.
 - Same-spin on-top exclusion and analytic uniform-electron-gas Fermi exchange
   baseline.
+- No-QMC analytic opposite-spin cusp prior for the initial pair shape.
 - One-electron self-interaction cancellation with the same softened Coulomb
   kernel used by the pair-density energy.
 - Short-range and long-range Coulomb channels for nonlocal correlation and
   dispersion-sensitive behavior.
+- Optional screened pair support through a distance cutoff or neighbor cap.
 - Attention-based nonlocal context, with dense and atom-centered variants
   available for ablations.
 - Full-grid autograd derivatives for self-consistent generalized-KS work:
   `v_rho`, `v_grad_rho`, and `v_tau`.
+- Generalized-KS AO matrix assembly utility for PySCF-style integrations.
 - Frozen-density reaction-energy training, validation, and evaluation scripts.
 
 The current Python namespace is `attn_dft`. The intended stable package name is
@@ -270,7 +274,8 @@ derivs = grid_functional_derivatives(
 ```
 
 These derivatives must be assembled into the generalized-KS AO matrix in the
-PySCF numerical-integration path. The equation for that matrix is given in
+PySCF numerical-integration path. The low-level matrix assembly is available as
+`assemble_spin_gks_xc_matrices`; the equation is given in
 `docs/prx_methods.tex`. A production SCF adapter should evaluate the full grid
 context at each SCF step; splitting the grid into independent blocks changes the
 nonlocal functional.
