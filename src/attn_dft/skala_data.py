@@ -1,4 +1,4 @@
-"""Utilities for the released MSR-ACC/TAE25 data used by Skala."""
+"""Utilities for the released MSR-ACC/TAE25 data."""
 
 from __future__ import annotations
 

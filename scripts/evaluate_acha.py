@@ -12,13 +12,21 @@ from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore
 from attn_dft.training import evaluate_reactions, validate_reaction_dataset
 
 
+def _loss_name(value: str) -> str:
+    if value == "skala":
+        return "weighted"
+    if value in {"weighted", "mse", "mae"}:
+        return value
+    raise argparse.ArgumentTypeError("loss must be one of: weighted, mse, mae")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, type=Path)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--batch-size", default=16, type=int)
-    parser.add_argument("--loss", default="skala", choices=["skala", "mse", "mae"])
+    parser.add_argument("--loss", default="weighted", type=_loss_name, metavar="{weighted,mse,mae}")
     parser.add_argument("--energy-floor", default=1.0e-4, type=float)
     return parser.parse_args()
 

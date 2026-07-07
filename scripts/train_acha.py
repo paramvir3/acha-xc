@@ -24,6 +24,14 @@ def _device(name: str) -> torch.device:
     return torch.device(name)
 
 
+def _loss_name(value: str) -> str:
+    if value == "skala":
+        return "weighted"
+    if value in {"weighted", "mse", "mae"}:
+        return value
+    raise argparse.ArgumentTypeError("loss must be one of: weighted, mse, mae")
+
+
 def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
     if args.architecture == "acha-hole-v2":
         return ACHAXCHoleFunctionalCore(
@@ -96,7 +104,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--decay-epoch", default=150, type=int)
     parser.add_argument("--weight-decay", default=1.0e-6, type=float)
     parser.add_argument("--grad-clip", default=1.0, type=float)
-    parser.add_argument("--loss", default="skala", choices=["skala", "mse", "mae"])
+    parser.add_argument("--loss", default="weighted", type=_loss_name, metavar="{weighted,mse,mae}")
     parser.add_argument("--energy-floor", default=1.0e-4, type=float)
     parser.add_argument("--validation-fraction", default=0.1, type=float)
     parser.add_argument("--limit-reactions", default=None, type=int)

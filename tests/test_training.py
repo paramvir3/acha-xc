@@ -6,6 +6,7 @@ from attn_dft import ACHAFunctionalCore
 from attn_dft.training import (
     evaluate_reactions,
     reaction_batch_predictions,
+    reaction_loss_from_predictions,
     split_reactions,
     train_reaction_epoch,
     validate_reaction_dataset,
@@ -87,6 +88,13 @@ class TrainingUtilitiesTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(torch.tensor(train_metrics.loss)))
         self.assertTrue(torch.isfinite(torch.tensor(after.loss)))
         self.assertEqual(before.n_reactions, after.n_reactions)
+
+    def test_weighted_loss_alias_matches_legacy_name(self):
+        predictions = torch.tensor([0.2, -0.1, 0.03])
+        references = torch.tensor([0.1, -0.2, 0.0])
+        weighted = reaction_loss_from_predictions(predictions, references, loss_type="weighted")
+        legacy = reaction_loss_from_predictions(predictions, references, loss_type="skala")
+        self.assertTrue(torch.allclose(weighted, legacy))
 
 
 if __name__ == "__main__":

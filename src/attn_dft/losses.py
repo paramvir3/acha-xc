@@ -38,9 +38,9 @@ def skala_weighted_reaction_energy_loss(
     energy_floor: float = 1.0e-4,
     reduction: str = "mean",
 ) -> torch.Tensor:
-    """Skala-style weighted reaction-energy objective.
+    """Reference-weighted reaction-energy objective.
 
-    The Skala supplement weights each squared reaction error by
+    Each squared reaction error is weighted by
     ``1 / (1e-4 Eh + |Delta E_ref|)``. Energies must be in Hartree.
     """
 

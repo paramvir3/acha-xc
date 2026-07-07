@@ -158,25 +158,25 @@ def reaction_batch_predictions(
 def reaction_loss_from_predictions(
     predictions: torch.Tensor,
     references: torch.Tensor,
-    loss_type: str = "skala",
+    loss_type: str = "weighted",
     energy_floor: float = 1.0e-4,
 ) -> torch.Tensor:
     """Compute a reaction-energy loss in Hartree units."""
 
     error = predictions - references
-    if loss_type == "skala":
+    if loss_type in {"weighted", "skala"}:
         return torch.mean(error.pow(2) / (energy_floor + references.abs()))
     if loss_type == "mse":
         return torch.mean(error.pow(2))
     if loss_type == "mae":
         return torch.mean(error.abs())
-    raise ValueError("loss_type must be 'skala', 'mse', or 'mae'")
+    raise ValueError("loss_type must be 'weighted', 'skala', 'mse', or 'mae'")
 
 
 def metrics_from_predictions(
     predictions: torch.Tensor,
     references: torch.Tensor,
-    loss_type: str = "skala",
+    loss_type: str = "weighted",
     energy_floor: float = 1.0e-4,
 ) -> ReactionMetrics:
     """Compute scalar metrics from predicted and reference reaction energies."""

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download the released MSR-ACC/TAE25 archives used by Skala."""
+"""Download the released MSR-ACC/TAE25 archives."""
 
 from __future__ import annotations
 
