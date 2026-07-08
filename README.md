@@ -35,9 +35,6 @@ on held-out post-SCF and self-consistent benchmarks.
 The current Python namespace is `attn_dft`. The intended stable package name is
 `acha_xc` once the API is frozen.
 
-For the complete mathematical formulation, derivations, and PRX-style methods
-text, see [`docs/prx_methods.tex`](docs/prx_methods.tex) or the rendered
-[`docs/prx_methods.pdf`](docs/prx_methods.pdf).
 
 ## Install And Test
 
