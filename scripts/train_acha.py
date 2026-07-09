@@ -47,6 +47,8 @@ def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
             use_opposite_spin_ueg_prior=not args.no_opposite_spin_ueg_prior,
             pair_cutoff=args.pair_cutoff,
             max_pair_neighbors=args.max_pair_neighbors,
+            use_sparse_pair_transport=args.use_sparse_pair_transport,
+            sparse_pair_chunk_size=args.sparse_pair_chunk_size,
             use_uniform_limit_correction=not args.no_uniform_limit_correction,
             use_dispersion=not args.no_dispersion,
         )
@@ -92,6 +94,8 @@ def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoc
         "use_opposite_spin_ueg_prior": not args.no_opposite_spin_ueg_prior,
         "pair_cutoff": args.pair_cutoff,
         "max_pair_neighbors": args.max_pair_neighbors,
+        "use_sparse_pair_transport": args.use_sparse_pair_transport,
+        "sparse_pair_chunk_size": args.sparse_pair_chunk_size,
         "use_uniform_limit_correction": not args.no_uniform_limit_correction,
     }
 
@@ -144,6 +148,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-opposite-spin-ueg-prior", action="store_true")
     parser.add_argument("--pair-cutoff", default=None, type=float)
     parser.add_argument("--max-pair-neighbors", default=None, type=int)
+    parser.add_argument("--use-sparse-pair-transport", action="store_true")
+    parser.add_argument("--sparse-pair-chunk-size", default=512, type=int)
     parser.add_argument("--no-uniform-limit-correction", action="store_true")
     return parser.parse_args()
 

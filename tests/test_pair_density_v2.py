@@ -170,6 +170,114 @@ class PairDensityV2Tests(unittest.TestCase):
         self.assertEqual(float(result.cusp_residual_scale), 0.0)
         self.assertLess(float((result.pair_mass - result.baseline_pair_mass).abs().max()), 1.0e-7)
 
+    def test_sparse_pair_energy_matches_dense_full_support(self):
+        torch.manual_seed(29)
+        n_grid = 5
+        weights = torch.linspace(0.7, 1.2, n_grid)
+        weights = weights / weights.sum()
+        rho_up = torch.linspace(1.2, 2.1, n_grid)
+        rho_up = rho_up * (2.0 / torch.sum(weights * rho_up))
+        rho_down = torch.linspace(0.8, 1.3, n_grid)
+        rho_down = rho_down * (1.0 / torch.sum(weights * rho_down))
+        grad_up = torch.randn(n_grid, 3) * 0.04
+        grad_down = torch.randn(n_grid, 3) * 0.03
+        tau_up = torch.linspace(0.3, 0.9, n_grid)
+        tau_down = torch.linspace(0.2, 0.6, n_grid)
+        x_up, x_down = preprocess_constrained_enhancement_features(
+            rho_up,
+            rho_down,
+            grad_up,
+            grad_down,
+            tau_up,
+            tau_down,
+        )
+        transport = SpinResolvedPairDensityTransport(
+            in_dim=7,
+            hidden_dim=8,
+            num_layers=1,
+            sinkhorn_iterations=320,
+            coulomb_softening=0.35,
+            range_separation_omega=0.4,
+            pair_cutoff=100.0,
+        )
+        dense = transport(
+            features_up=x_up,
+            features_down=x_down,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_up,
+            grad_rho_down=grad_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+        )
+        sparse = transport.forward_sparse_energy(
+            features_up=x_up,
+            features_down=x_down,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_up,
+            grad_rho_down=grad_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+            chunk_size=2,
+        )
+        self.assertLess(float((sparse.pair_xc_energy - dense.pair_xc_energy).abs()), 5.0e-5)
+        self.assertLess(
+            float((sparse.baseline_pair_xc_energy - dense.baseline_pair_xc_energy).abs()),
+            5.0e-5,
+        )
+        self.assertEqual(sparse.n_same_spin_edges, n_grid * (n_grid - 1))
+        self.assertEqual(sparse.n_opposite_spin_edges, n_grid * n_grid)
+
+    def test_sparse_v2_model_uses_screened_edge_support(self):
+        torch.manual_seed(31)
+        n_grid = 6
+        weights = torch.ones(n_grid) / n_grid
+        rho_up = torch.linspace(1.0, 2.0, n_grid)
+        rho_up = rho_up * (2.0 / torch.sum(weights * rho_up))
+        rho_down = torch.linspace(0.7, 1.4, n_grid)
+        rho_down = rho_down * (1.0 / torch.sum(weights * rho_down))
+        grad_up = torch.randn(n_grid, 3) * 0.03
+        grad_down = torch.randn(n_grid, 3) * 0.03
+        tau_up = torch.linspace(0.4, 0.8, n_grid)
+        tau_down = torch.linspace(0.2, 0.5, n_grid)
+        model = ACHAXCHoleFunctionalCore(
+            hidden_dim=8,
+            num_layers=1,
+            sinkhorn_iterations=180,
+            pair_cutoff=2.0,
+            use_sparse_pair_transport=True,
+            sparse_pair_chunk_size=2,
+            use_dispersion=False,
+        )
+        out = model(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_up,
+            grad_rho_down=grad_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+        )
+        sparse = model.sparse_pair_energy(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_up,
+            grad_rho_down=grad_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=_positions(n_grid),
+            quadrature_weights=weights,
+        )
+        self.assertTrue(torch.isfinite(out.total_xc_energy))
+        self.assertLess(sparse.n_same_spin_edges, n_grid * (n_grid - 1))
+        self.assertLess(sparse.n_opposite_spin_edges, n_grid * n_grid)
+
     def test_one_electron_pair_energy_cancels_hartree_self_energy(self):
         n_grid = 5
         weights = torch.linspace(0.6, 1.2, n_grid)

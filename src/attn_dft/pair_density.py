@@ -46,6 +46,35 @@ class SpinPairDensityResult:
     cusp_residual_scale: torch.Tensor
 
 
+@dataclass(frozen=True)
+class SparseSpinPairEnergyResult:
+    """Scalar pair-energy result from sparse-memory spin-pair transport.
+
+    This result intentionally does not expose ``pair_mass`` or ``xc_hole``:
+    the point of this backend is to avoid materializing dense ``[2,N,2,N]``
+    tensors on molecular grids.  The same discrete spin-block marginals are
+    enforced on the screened edge support, and the independent Hartree
+    subtraction is evaluated in coordinate chunks.
+    """
+
+    pair_xc_energy: torch.Tensor
+    baseline_pair_xc_energy: torch.Tensor
+    residual_pair_xc_energy: torch.Tensor
+    sr_pair_xc_energy: torch.Tensor
+    lr_pair_xc_energy: torch.Tensor
+    electron_counts: torch.Tensor
+    hole_charge_targets: torch.Tensor
+    nonuniform_gate: torch.Tensor
+    uniform_limit_weight: torch.Tensor
+    one_electron_weight: torch.Tensor
+    lambda_eff: torch.Tensor
+    pair_residual_scale: torch.Tensor
+    cusp_residual_scale: torch.Tensor
+    n_grid: int
+    n_same_spin_edges: int
+    n_opposite_spin_edges: int
+
+
 def spin_channel_masses(
     rho_up: torch.Tensor,
     rho_down: torch.Tensor,
@@ -111,6 +140,43 @@ def ueg_opposite_spin_cusp_prior_factor(
     g0 = torch.reciprocal(1.0 + rs_pair)
     cusp_length = torch.clamp((1.0 - g0) / torch.clamp(g0, min=eps), min=eps)
     factor = 1.0 - (1.0 - g0) * torch.exp(-distances / cusp_length)
+    return torch.clamp(factor, min=eps)
+
+
+def _ueg_same_spin_exchange_factor_edges(
+    rho_sigma: torch.Tensor,
+    row_index: torch.Tensor,
+    col_index: torch.Tensor,
+    edge_distances: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    rho_clamped = torch.clamp(rho_sigma, min=eps)
+    kf = (6.0 * PI**2 * rho_clamped).pow(1.0 / 3.0)
+    kf_pair = 0.5 * (kf[row_index] + kf[col_index])
+    x = kf_pair * edge_distances
+    x2 = x.pow(2)
+    small = x.abs() < 1.0e-3
+    f_small = 1.0 - x2 / 10.0 + x2.pow(2) / 280.0
+    f_regular = 3.0 * (torch.sin(x) - x * torch.cos(x)) / torch.clamp(x.pow(3), min=eps)
+    fermi_amplitude = torch.where(small, f_small, f_regular)
+    exchange_factor = torch.clamp(1.0 - fermi_amplitude.pow(2), min=0.0, max=1.0)
+    return exchange_factor.masked_fill(row_index == col_index, 0.0)
+
+
+def _ueg_opposite_spin_cusp_prior_factor_edges(
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    row_index: torch.Tensor,
+    col_index: torch.Tensor,
+    edge_distances: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    rho_total = torch.clamp(rho_up + rho_down, min=eps)
+    rs = (3.0 / (4.0 * PI * rho_total)).pow(1.0 / 3.0)
+    rs_pair = 0.5 * (rs[row_index] + rs[col_index])
+    g0 = torch.reciprocal(1.0 + rs_pair)
+    cusp_length = torch.clamp((1.0 - g0) / torch.clamp(g0, min=eps), min=eps)
+    factor = 1.0 - (1.0 - g0) * torch.exp(-edge_distances / cusp_length)
     return torch.clamp(factor, min=eps)
 
 
@@ -251,6 +317,128 @@ def _support_mask(
     return mask
 
 
+def _chunked_support_edges(
+    grid_positions: torch.Tensor,
+    cutoff: float | None,
+    max_neighbors: int | None,
+    include_diagonal: bool,
+    chunk_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build a screened directed edge list without forming the full mask."""
+
+    if cutoff is None and max_neighbors is None:
+        raise ValueError("sparse pair transport requires pair_cutoff or max_pair_neighbors")
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    if grid_positions.ndim != 2 or grid_positions.shape[-1] != 3:
+        raise ValueError("grid_positions must have shape [n_grid, 3]")
+
+    n_grid = grid_positions.shape[0]
+    row_chunks = []
+    col_chunks = []
+    distance_chunks = []
+    all_columns = torch.arange(n_grid, device=grid_positions.device)
+    for start in range(0, n_grid, chunk_size):
+        stop = min(start + chunk_size, n_grid)
+        distances = torch.cdist(grid_positions[start:stop], grid_positions)
+        mask = torch.ones_like(distances, dtype=torch.bool)
+        if cutoff is not None:
+            mask = mask & (distances <= cutoff)
+        if max_neighbors is not None and max_neighbors < n_grid:
+            k = max_neighbors
+            if include_diagonal:
+                k = max(k, 1)
+            else:
+                k = max(k, 2)
+            nearest = torch.topk(distances, k=min(k, n_grid), largest=False, dim=-1).indices
+            topk_mask = torch.zeros_like(mask)
+            topk_mask.scatter_(1, nearest, True)
+            mask = mask & topk_mask
+        if not include_diagonal:
+            local_rows = torch.arange(stop - start, device=grid_positions.device)
+            mask[local_rows, start + local_rows] = False
+        local_row, local_col = mask.nonzero(as_tuple=True)
+        if local_row.numel() > 0:
+            row_chunks.append(local_row + start)
+            col_chunks.append(all_columns[local_col])
+            distance_chunks.append(distances[local_row, local_col])
+
+    if not row_chunks:
+        empty_index = torch.empty(0, dtype=torch.long, device=grid_positions.device)
+        empty_distance = torch.empty(0, dtype=grid_positions.dtype, device=grid_positions.device)
+        return empty_index, empty_index, empty_distance
+    return (
+        torch.cat(row_chunks),
+        torch.cat(col_chunks),
+        torch.cat(distance_chunks),
+    )
+
+
+def _edge_scatter_sum(values: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tensor:
+    output = torch.zeros(size, dtype=values.dtype, device=values.device)
+    return output.scatter_add(0, index, values)
+
+
+def _edge_rectangular_sinkhorn(
+    row_index: torch.Tensor,
+    col_index: torch.Tensor,
+    scores: torch.Tensor,
+    row_target: torch.Tensor,
+    col_target: torch.Tensor,
+    iterations: int,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Sparse diagonal scaling for non-negative edge scores."""
+
+    if torch.any(row_target < -eps) or torch.any(col_target < -eps):
+        raise ValueError("pair-density marginals must be non-negative")
+    total = row_target.sum()
+    if total <= eps:
+        empty = torch.empty(0, dtype=torch.long, device=row_target.device)
+        empty_values = torch.empty(0, dtype=row_target.dtype, device=row_target.device)
+        return empty, empty, empty_values, empty
+    if torch.abs(total - col_target.sum()) > 1.0e-5 * torch.clamp(total.abs(), min=1.0):
+        raise ValueError("row and column pair-density marginals have different total mass")
+
+    active = (
+        (row_target[row_index] > eps)
+        & (col_target[col_index] > eps)
+        & torch.isfinite(scores)
+        & (scores > 0.0)
+    )
+    edge_position = active.nonzero(as_tuple=True)[0]
+    row = row_index[active]
+    col = col_index[active]
+    kernel = scores[active]
+    if row.numel() == 0:
+        raise ValueError("sparse pair-density support has no active edges")
+
+    active_rows = row_target > eps
+    active_cols = col_target > eps
+    row_kernel_sum = _edge_scatter_sum(kernel, row, row_target.shape[0])
+    col_kernel_sum = _edge_scatter_sum(kernel, col, col_target.shape[0])
+    if torch.any(row_kernel_sum[active_rows] <= 0.0) or torch.any(col_kernel_sum[active_cols] <= 0.0):
+        raise ValueError("sparse pair-density support has an empty active row or column")
+
+    left = torch.zeros_like(row_target)
+    right = torch.ones_like(col_target)
+    for _ in range(iterations):
+        row_denom = _edge_scatter_sum(kernel * right[col], row, row_target.shape[0])
+        left = torch.zeros_like(row_target)
+        left[active_rows] = row_target[active_rows] / torch.clamp(
+            row_denom[active_rows],
+            min=eps,
+        )
+        col_denom = _edge_scatter_sum(kernel * left[row], col, col_target.shape[0])
+        right = torch.zeros_like(col_target)
+        right[active_cols] = col_target[active_cols] / torch.clamp(
+            col_denom[active_cols],
+            min=eps,
+        )
+    values = left[row] * kernel * right[col]
+    return row, col, values, edge_position
+
+
 def _rectangular_sinkhorn(
     scores: torch.Tensor,
     row_target: torch.Tensor,
@@ -316,6 +504,34 @@ def _pair_energy_density(
     grid_density = source_contribution.sum(dim=0) / torch.clamp(quadrature_weights, min=eps)
     total = torch.sum(grid_density * quadrature_weights)
     return total, grid_density
+
+
+def _chunked_independent_energy(
+    total_masses: torch.Tensor,
+    grid_positions: torch.Tensor,
+    coulomb_softening: float,
+    range_separation_omega: float,
+    kernel_kind: str,
+    chunk_size: int,
+) -> torch.Tensor:
+    """Compute ``1/2 sum_ij m_i m_j K(r_ij)`` without storing ``K``."""
+
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    energy = torch.zeros((), dtype=total_masses.dtype, device=total_masses.device)
+    for start in range(0, total_masses.shape[0], chunk_size):
+        stop = min(start + chunk_size, total_masses.shape[0])
+        distances = torch.cdist(grid_positions[start:stop], grid_positions)
+        soft_distance = torch.sqrt(distances.pow(2) + coulomb_softening**2)
+        kernel = torch.reciprocal(soft_distance)
+        if kernel_kind == "sr":
+            kernel = torch.erfc(range_separation_omega * distances) * kernel
+        elif kernel_kind == "lr":
+            kernel = torch.erf(range_separation_omega * distances) * kernel
+        elif kernel_kind != "coulomb":
+            raise ValueError("kernel_kind must be 'coulomb', 'sr', or 'lr'")
+        energy = energy + torch.sum(total_masses[start:stop].unsqueeze(1) * total_masses * kernel)
+    return 0.5 * energy
 
 
 class SpinResolvedPairDensityTransport(nn.Module):
@@ -436,12 +652,188 @@ class SpinResolvedPairDensityTransport(nn.Module):
         log_factor = residual_scale * log_factor
         return log_factor.reshape(2, n_grid, 2, n_grid), pair_distances
 
+    def _edge_log_factor(
+        self,
+        h_spin: torch.Tensor,
+        source_spin: int,
+        source_index: torch.Tensor,
+        target_spin: int,
+        target_index: torch.Tensor,
+        edge_distances: torch.Tensor,
+        nonuniform_gate_values: torch.Tensor,
+    ) -> torch.Tensor:
+        if source_index.numel() == 0:
+            return torch.empty(0, dtype=h_spin.dtype, device=h_spin.device)
+        n_grid = h_spin.shape[1]
+        flat_h = h_spin.reshape(2 * n_grid, self.hidden_dim)
+        q_sr = self.q_sr(flat_h)
+        k_sr = self.k_sr(flat_h)
+        q_lr = self.q_lr(flat_h)
+        k_lr = self.k_lr(flat_h)
+        source_flat = source_spin * n_grid + source_index
+        target_flat = target_spin * n_grid + target_index
+        sr_forward = torch.sum(q_sr[source_flat] * k_sr[target_flat], dim=-1)
+        sr_reverse = torch.sum(q_sr[target_flat] * k_sr[source_flat], dim=-1)
+        lr_forward = torch.sum(q_lr[source_flat] * k_lr[target_flat], dim=-1)
+        lr_reverse = torch.sum(q_lr[target_flat] * k_lr[source_flat], dim=-1)
+        sr = 0.5 * (sr_forward + sr_reverse) / math.sqrt(self.hidden_dim)
+        lr = 0.5 * (lr_forward + lr_reverse) / math.sqrt(self.hidden_dim)
+        sr_envelope = torch.erfc(self.range_separation_omega * edge_distances)
+        lr_envelope = torch.erf(self.range_separation_omega * edge_distances)
+        pair_gate = torch.sqrt(
+            torch.clamp(
+                nonuniform_gate_values[source_index] * nonuniform_gate_values[target_index],
+                min=0.0,
+            )
+        )
+        sr_scale = self.logit_amplitude * torch.tanh(self.sr_scale)
+        lr_scale = self.logit_amplitude * torch.tanh(self.lr_scale)
+        log_factor = pair_gate * (
+            sr_scale * torch.tanh(sr) * sr_envelope
+            + lr_scale * torch.tanh(lr) * lr_envelope
+        )
+        if self.distance_gamma != 0.0:
+            log_factor = log_factor - pair_gate * self.distance_gamma * edge_distances.pow(2)
+        residual_scale = torch.clamp(self.pair_residual_scale, min=0.0, max=1.0)
+        return residual_scale * log_factor
+
     def _lambda_eff(self, h_spin: torch.Tensor, nonuniform_gate_values: torch.Tensor) -> torch.Tensor:
         raw = self.lambda_eff_head(h_spin).squeeze(-1)
         lambda_eff = torch.sigmoid(raw)
         gate = nonuniform_gate_values.unsqueeze(0)
         scale = torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0)
         return scale * gate * lambda_eff
+
+    def _edge_kernel_sums(
+        self,
+        pair_values: torch.Tensor,
+        edge_distances: torch.Tensor,
+        ordered_pair_factor: float,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if pair_values.numel() == 0:
+            zero = torch.zeros((), dtype=edge_distances.dtype, device=edge_distances.device)
+            return zero, zero, zero
+        soft_distance = torch.sqrt(edge_distances.pow(2) + self.coulomb_softening**2)
+        coulomb_kernel = torch.reciprocal(soft_distance)
+        sr_kernel = torch.erfc(self.range_separation_omega * edge_distances) * coulomb_kernel
+        lr_kernel = torch.erf(self.range_separation_omega * edge_distances) * coulomb_kernel
+        factor = pair_values.new_tensor(ordered_pair_factor)
+        return (
+            factor * torch.sum(pair_values * coulomb_kernel),
+            factor * torch.sum(pair_values * sr_kernel),
+            factor * torch.sum(pair_values * lr_kernel),
+        )
+
+    def _sparse_pair_kernel_sums(
+        self,
+        spin_masses: torch.Tensor,
+        rho_spin: torch.Tensor,
+        h_spin: torch.Tensor,
+        nonuniform_gate_values: torch.Tensor,
+        lambda_eff: torch.Tensor,
+        same_edges: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        cross_edges: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+        include_neural: bool,
+        include_cusp: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        counts = spin_masses.sum(dim=-1)
+        zero = torch.zeros((), dtype=spin_masses.dtype, device=spin_masses.device)
+        pair_coulomb = zero
+        pair_sr = zero
+        pair_lr = zero
+        same_row, same_col, same_distance = same_edges
+        cross_row, cross_col, cross_distance = cross_edges
+
+        for spin in range(2):
+            same_factor = torch.clamp(counts[spin] - 1.0, min=0.0)
+            target = spin_masses[spin] * same_factor
+            if target.sum() <= self.eps:
+                continue
+            scores = spin_masses[spin, same_row] * spin_masses[spin, same_col]
+            if self.use_ueg_exchange_baseline:
+                scores = scores * _ueg_same_spin_exchange_factor_edges(
+                    rho_spin[spin],
+                    same_row,
+                    same_col,
+                    same_distance,
+                    eps=self.eps,
+                )
+            if include_neural:
+                scores = scores * torch.exp(
+                    self._edge_log_factor(
+                        h_spin=h_spin,
+                        source_spin=spin,
+                        source_index=same_row,
+                        target_spin=spin,
+                        target_index=same_col,
+                        edge_distances=same_distance,
+                        nonuniform_gate_values=nonuniform_gate_values,
+                    )
+                )
+            _row, _col, values, edge_position = _edge_rectangular_sinkhorn(
+                row_index=same_row,
+                col_index=same_col,
+                scores=scores,
+                row_target=target,
+                col_target=target,
+                iterations=self.sinkhorn_iterations,
+                eps=self.eps,
+            )
+            coulomb, sr, lr = self._edge_kernel_sums(
+                values,
+                same_distance[edge_position],
+                ordered_pair_factor=0.5,
+            )
+            pair_coulomb = pair_coulomb + coulomb
+            pair_sr = pair_sr + sr
+            pair_lr = pair_lr + lr
+
+        row_target = spin_masses[0] * counts[1]
+        col_target = spin_masses[1] * counts[0]
+        if row_target.sum() > self.eps:
+            scores_ud = spin_masses[0, cross_row] * spin_masses[1, cross_col]
+            if self.use_opposite_spin_ueg_prior:
+                scores_ud = scores_ud * _ueg_opposite_spin_cusp_prior_factor_edges(
+                    rho_up=rho_spin[0],
+                    rho_down=rho_spin[1],
+                    row_index=cross_row,
+                    col_index=cross_col,
+                    edge_distances=cross_distance,
+                    eps=self.eps,
+                )
+            if include_neural:
+                log_ud = self._edge_log_factor(
+                    h_spin=h_spin,
+                    source_spin=0,
+                    source_index=cross_row,
+                    target_spin=1,
+                    target_index=cross_col,
+                    edge_distances=cross_distance,
+                    nonuniform_gate_values=nonuniform_gate_values,
+                )
+                if include_cusp:
+                    lambda_pair = 0.5 * (lambda_eff[0, cross_row] + lambda_eff[1, cross_col])
+                    cusp_shape = cross_distance * torch.exp(-cross_distance / self.cusp_radius)
+                    log_ud = log_ud + torch.log1p(lambda_pair * cusp_shape)
+                scores_ud = scores_ud * torch.exp(log_ud)
+            _row, _col, values_ud, edge_position = _edge_rectangular_sinkhorn(
+                row_index=cross_row,
+                col_index=cross_col,
+                scores=scores_ud,
+                row_target=row_target,
+                col_target=col_target,
+                iterations=self.sinkhorn_iterations,
+                eps=self.eps,
+            )
+            coulomb, sr, lr = self._edge_kernel_sums(
+                values_ud,
+                cross_distance[edge_position],
+                ordered_pair_factor=1.0,
+            )
+            pair_coulomb = pair_coulomb + coulomb
+            pair_sr = pair_sr + sr
+            pair_lr = pair_lr + lr
+        return pair_coulomb, pair_sr, pair_lr
 
     def _build_pair_mass(
         self,
@@ -520,6 +912,137 @@ class SpinResolvedPairDensityTransport(nn.Module):
         pair_mass[0, :, 1, :] = pair_ud
         pair_mass[1, :, 0, :] = pair_ud.transpose(0, 1)
         return pair_mass
+
+    def forward_sparse_energy(
+        self,
+        features_up: torch.Tensor,
+        features_down: torch.Tensor,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        grid_positions: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        chunk_size: int = 512,
+    ) -> SparseSpinPairEnergyResult:
+        """Evaluate the pair XC energy with sparse screened transport.
+
+        The screened pair distribution is normalized on edge lists.  The
+        independent Hartree reference is still the full-grid quantity, evaluated
+        in chunks so memory scales as ``O(chunk_size * N)`` rather than
+        ``O(N^2)``.
+        """
+
+        _validate_inputs(rho_up, rho_down, quadrature_weights)
+        h_spin = self._spin_features(features_up, features_down)
+        gate, nonuniform_measure = nonuniformity_gate(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            scale=self.uniform_gate_scale,
+            eps=self.eps,
+        )
+        lambda_eff = self._lambda_eff(h_spin, gate)
+        spin_masses = spin_channel_masses(rho_up, rho_down, quadrature_weights)
+        rho_spin = torch.stack([rho_up, rho_down], dim=0)
+        hole_charge_targets = hole_charge_targets_from_spin_masses(spin_masses)
+        same_edges = _chunked_support_edges(
+            grid_positions=grid_positions,
+            cutoff=self.pair_cutoff,
+            max_neighbors=self.max_pair_neighbors,
+            include_diagonal=False,
+            chunk_size=chunk_size,
+        )
+        cross_edges = _chunked_support_edges(
+            grid_positions=grid_positions,
+            cutoff=self.pair_cutoff,
+            max_neighbors=self.max_pair_neighbors,
+            include_diagonal=True,
+            chunk_size=chunk_size,
+        )
+        pair_coulomb, pair_sr, pair_lr = self._sparse_pair_kernel_sums(
+            spin_masses=spin_masses,
+            rho_spin=rho_spin,
+            h_spin=h_spin,
+            nonuniform_gate_values=gate,
+            lambda_eff=lambda_eff,
+            same_edges=same_edges,
+            cross_edges=cross_edges,
+            include_neural=True,
+            include_cusp=True,
+        )
+        baseline_pair_coulomb, _baseline_pair_sr, _baseline_pair_lr = self._sparse_pair_kernel_sums(
+            spin_masses=spin_masses,
+            rho_spin=rho_spin,
+            h_spin=h_spin,
+            nonuniform_gate_values=gate,
+            lambda_eff=torch.zeros_like(lambda_eff),
+            same_edges=same_edges,
+            cross_edges=cross_edges,
+            include_neural=False,
+            include_cusp=False,
+        )
+        total_masses = spin_masses.sum(dim=0)
+        independent_coulomb = _chunked_independent_energy(
+            total_masses=total_masses,
+            grid_positions=grid_positions,
+            coulomb_softening=self.coulomb_softening,
+            range_separation_omega=self.range_separation_omega,
+            kernel_kind="coulomb",
+            chunk_size=chunk_size,
+        )
+        independent_sr = _chunked_independent_energy(
+            total_masses=total_masses,
+            grid_positions=grid_positions,
+            coulomb_softening=self.coulomb_softening,
+            range_separation_omega=self.range_separation_omega,
+            kernel_kind="sr",
+            chunk_size=chunk_size,
+        )
+        independent_lr = _chunked_independent_energy(
+            total_masses=total_masses,
+            grid_positions=grid_positions,
+            coulomb_softening=self.coulomb_softening,
+            range_separation_omega=self.range_separation_omega,
+            kernel_kind="lr",
+            chunk_size=chunk_size,
+        )
+        pair_energy = pair_coulomb - independent_coulomb
+        baseline_energy = baseline_pair_coulomb - independent_coulomb
+        sr_energy = pair_sr - independent_sr
+        lr_energy = pair_lr - independent_lr
+
+        total_electrons = spin_masses.sum()
+        density_weight = torch.clamp((rho_up + rho_down) * quadrature_weights, min=0.0)
+        if density_weight.sum() > self.eps:
+            mean_nonuniformity = torch.sum(density_weight * nonuniform_measure) / density_weight.sum()
+        else:
+            mean_nonuniformity = torch.zeros((), dtype=rho_up.dtype, device=rho_up.device)
+        uniform_limit_weight = torch.exp(-self.uniform_gate_scale * mean_nonuniformity)
+        one_electron_weight = torch.exp(-25.0 * (total_electrons - 1.0).pow(2))
+        return SparseSpinPairEnergyResult(
+            pair_xc_energy=pair_energy,
+            baseline_pair_xc_energy=baseline_energy,
+            residual_pair_xc_energy=pair_energy - baseline_energy,
+            sr_pair_xc_energy=sr_energy,
+            lr_pair_xc_energy=lr_energy,
+            electron_counts=spin_masses.sum(dim=-1),
+            hole_charge_targets=hole_charge_targets,
+            nonuniform_gate=gate,
+            uniform_limit_weight=uniform_limit_weight,
+            one_electron_weight=one_electron_weight,
+            lambda_eff=lambda_eff,
+            pair_residual_scale=torch.clamp(self.pair_residual_scale, min=0.0, max=1.0),
+            cusp_residual_scale=torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0),
+            n_grid=int(rho_up.shape[0]),
+            n_same_spin_edges=int(same_edges[0].numel()),
+            n_opposite_spin_edges=int(cross_edges[0].numel()),
+        )
 
     def forward(
         self,

@@ -28,7 +28,11 @@ from .features import (
     preprocess_2026_correlation_features,
     preprocess_2026_exchange_features,
 )
-from .pair_density import SpinPairDensityResult, SpinResolvedPairDensityTransport
+from .pair_density import (
+    SparseSpinPairEnergyResult,
+    SpinPairDensityResult,
+    SpinResolvedPairDensityTransport,
+)
 from .xc_hole import NormalizedResidualHoleAttention
 
 
@@ -505,12 +509,22 @@ class ACHAXCHoleFunctionalCore(nn.Module):
         use_opposite_spin_ueg_prior: bool = True,
         pair_cutoff: float | None = None,
         max_pair_neighbors: int | None = None,
+        use_sparse_pair_transport: bool = False,
+        sparse_pair_chunk_size: int = 512,
         use_uniform_limit_correction: bool = True,
         use_dispersion: bool = True,
     ) -> None:
         super().__init__()
+        if use_sparse_pair_transport and pair_cutoff is None and max_pair_neighbors is None:
+            raise ValueError(
+                "sparse pair transport requires pair_cutoff or max_pair_neighbors"
+            )
+        if sparse_pair_chunk_size <= 0:
+            raise ValueError("sparse_pair_chunk_size must be positive")
         self.use_uniform_limit_correction = use_uniform_limit_correction
         self.use_dispersion = use_dispersion
+        self.use_sparse_pair_transport = use_sparse_pair_transport
+        self.sparse_pair_chunk_size = sparse_pair_chunk_size
         self.pair_transport = SpinResolvedPairDensityTransport(
             in_dim=7,
             hidden_dim=hidden_dim,
@@ -560,6 +574,39 @@ class ACHAXCHoleFunctionalCore(nn.Module):
             quadrature_weights=quadrature_weights,
         )
 
+    def sparse_pair_energy(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        grid_positions: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+    ) -> SparseSpinPairEnergyResult:
+        features_up, features_down = preprocess_constrained_enhancement_features(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+        )
+        return self.pair_transport.forward_sparse_energy(
+            features_up=features_up,
+            features_down=features_down,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=grid_positions,
+            quadrature_weights=quadrature_weights,
+            chunk_size=self.sparse_pair_chunk_size,
+        )
+
     def forward(
         self,
         rho_up: torch.Tensor,
@@ -575,6 +622,43 @@ class ACHAXCHoleFunctionalCore(nn.Module):
         hf_exchange_energy: torch.Tensor | float | None = None,
     ) -> XCResult:
         del hf_exchange_energy
+        if self.use_sparse_pair_transport:
+            sparse_result = self.sparse_pair_energy(
+                rho_up=rho_up,
+                rho_down=rho_down,
+                grad_rho_up=grad_rho_up,
+                grad_rho_down=grad_rho_down,
+                tau_up=tau_up,
+                tau_down=tau_down,
+                grid_positions=grid_positions,
+                quadrature_weights=quadrature_weights,
+            )
+            total = sparse_result.pair_xc_energy
+            semilocal = total
+            if self.use_uniform_limit_correction:
+                lda_xc_density = spin_lda_xc_energy_density(rho_up, rho_down)
+                lda_total = torch.sum(lda_xc_density * quadrature_weights)
+                correction_weight = sparse_result.uniform_limit_weight * (
+                    1.0 - sparse_result.one_electron_weight
+                )
+                total = total + correction_weight * (lda_total - total)
+                semilocal = lda_total
+            dispersion_energy = None
+            if self.dispersion is not None and atomic_numbers is not None and atom_positions is not None:
+                dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
+                total = total + dispersion_energy
+            weight_sum = torch.clamp(quadrature_weights.sum(), min=torch.finfo(rho_up.dtype).eps)
+            energy_density = torch.ones_like(rho_up) * (total / weight_sum)
+            return XCResult(
+                energy_density=energy_density,
+                epsilon_xc=None,
+                semilocal_xc_energy=semilocal,
+                hf_exchange_energy=None,
+                dispersion_energy=dispersion_energy,
+                total_xc_energy=total,
+                hole_residual_energy=sparse_result.residual_pair_xc_energy,
+            )
+
         pair_result = self.pair_density(
             rho_up=rho_up,
             rho_down=rho_down,

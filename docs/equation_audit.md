@@ -165,8 +165,10 @@ for every positive-density source grid point, up to floating-point precision.
 | Same-spin uniform-gas exchange-hole shape | `ueg_same_spin_exchange_factor` | Uses exact Fermi-hole factor `1-[3j1(k_F u)/(k_F u)]^2`. |
 | No-QMC opposite-spin cusp prior | `ueg_opposite_spin_cusp_prior_factor` | Analytic positive prior with `dg/du|_0=g(0)` before Sinkhorn normalization; not a fitted QMC pair-distribution model. |
 | Fractional-spin hole-charge target | `hole_charge_targets_from_spin_masses` | Makes the integer-spin theorem's domain explicit; for `0<N_sigma<1`, same-spin target is `-N_sigma`. |
+| Sparse screened pair transport | `forward_sparse_energy` | Edge-list Sinkhorn with chunked independent Hartree subtraction; complete support matches dense scalar pair energy. |
 | Self-consistent grid derivative | `grid_functional_derivatives` | Computes full-grid nonlocal autograd derivatives for `rho`, `grad rho`, and `tau`. |
 | Generalized-KS AO matrix | `assemble_gks_xc_matrix` | Implements the meta-GGA AO matrix from `v_rho`, `v_grad_rho`, and `v_tau`. |
+| PySCF generalized-KS SCF callback | `make_acha_uks` | Supplies `J+V_xc` to PySCF UKS while PySCF handles damping, DIIS, density updates, and convergence. |
 
 ## Physics Constraints Checked
 

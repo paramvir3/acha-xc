@@ -24,12 +24,14 @@ on held-out post-SCF and self-consistent benchmarks.
   kernel used by the pair-density energy.
 - Short-range and long-range Coulomb channels for nonlocal correlation and
   dispersion-sensitive behavior.
-- Optional screened pair support through a distance cutoff or neighbor cap.
+- Optional sparse screened pair transport through a distance cutoff or neighbor
+  cap for large frozen-density grids.
 - Attention-based nonlocal context, with dense and atom-centered variants
   available for ablations.
 - Full-grid autograd derivatives for self-consistent generalized-KS work:
   `v_rho`, `v_grad_rho`, and `v_tau`.
-- Generalized-KS AO matrix assembly utility for PySCF-style integrations.
+- PySCF generalized-KS adapter with full-grid ACHA derivatives, AO matrix
+  assembly, and PySCF-managed damping/DIIS SCF iterations.
 - Frozen-density reaction-energy training, validation, and evaluation scripts.
 
 The current Python namespace is `attn_dft`. The intended stable package name is
@@ -173,10 +175,18 @@ PYTHONPATH=src python scripts/train_acha.py \
   --validation-dataset work/tae25/acha_tae25_valid.pt \
   --output acha-xc-hole-v2-tae25.pt \
   --architecture acha-hole-v2 \
+  --pair-cutoff 8.0 \
+  --max-pair-neighbors 128 \
+  --use-sparse-pair-transport \
   --epochs 1000 \
   --batch-size 16 \
   --loss weighted
 ```
+
+For small diagnostic grids, omit `--use-sparse-pair-transport` to retain the
+full dense pair tensor and inspect the resolved XC hole. For production-scale
+molecular grids, use the sparse path with a cutoff and/or neighbor cap; the
+checkpoint stores these choices and evaluation reconstructs them automatically.
 
 Evaluate a checkpoint:
 
@@ -219,6 +229,10 @@ model = ACHAXCHoleFunctionalCore(
     range_separation_omega=ckpt.get("range_separation_omega", 0.3),
     coulomb_softening=ckpt.get("hole_coulomb_softening", 0.25),
     pair_distance_gamma=ckpt.get("hole_distance_gamma", 0.02),
+    pair_cutoff=ckpt.get("pair_cutoff"),
+    max_pair_neighbors=ckpt.get("max_pair_neighbors"),
+    use_sparse_pair_transport=ckpt.get("use_sparse_pair_transport", False),
+    sparse_pair_chunk_size=ckpt.get("sparse_pair_chunk_size", 512),
     use_dispersion=ckpt.get("use_dispersion", True),
 )
 model.load_state_dict(ckpt["state_dict"])
@@ -244,38 +258,41 @@ total_energy = record["base_energy"] + out.total_xc_energy
 
 ## PySCF Use
 
-For immediate PySCF-based use, run a stable parent SCF calculation, export the
-grid densities with `scripts/build_pyscf_frozen_density_dataset.py`, and evaluate
-the trained checkpoint on the resulting records.
+For frozen-density use, run a stable parent SCF calculation, export grid
+densities with `scripts/build_pyscf_frozen_density_dataset.py`, and evaluate the
+trained checkpoint on the resulting records.
 
-For self-consistent use, the SCF loop must also receive the functional
-derivative. The repository exposes the grid-level derivative core:
+For self-consistent use, create a PySCF UKS object with the ACHA generalized-KS
+callback:
 
 ```python
-from attn_dft import grid_functional_derivatives
+from pyscf import gto
+from attn_dft import make_acha_uks
 
-derivs = grid_functional_derivatives(
-    model,
-    rho_up=record["rho_up"],
-    rho_down=record["rho_down"],
-    grad_rho_up=record["grad_rho_up"],
-    grad_rho_down=record["grad_rho_down"],
-    tau_up=record["tau_up"],
-    tau_down=record["tau_down"],
-    grid_positions=record["grid_positions"],
-    quadrature_weights=record["quadrature_weights"],
-    atom_positions=record.get("atom_positions"),
-    atomic_numbers=record.get("atomic_numbers"),
-    hf_exchange_energy=record.get("hf_exchange_energy"),
+mol = gto.M(
+    atom="H 0 0 0; H 0 0 1.4",
+    unit="Bohr",
+    basis="sto-3g",
+    spin=0,
+    verbose=4,
 )
+
+mf = make_acha_uks(
+    mol,
+    model,
+    grid_level=3,
+    conv_tol=1.0e-8,
+    max_cycle=50,
+    damping=0.2,
+    diis=True,
+)
+energy = mf.kernel()
 ```
 
-These derivatives must be assembled into the generalized-KS AO matrix in the
-PySCF numerical-integration path. The low-level matrix assembly is available as
-`assemble_spin_gks_xc_matrices`; the equation is given in
-`docs/prx_methods.tex`. A production SCF adapter should evaluate the full grid
-context at each SCF step; splitting the grid into independent blocks changes the
-nonlocal functional.
+The adapter evaluates the full molecular grid at each SCF step. Splitting the
+grid into independent blocks would change the nonlocal functional derivative.
+PySCF still controls the SCF loop, Coulomb build, damping, DIIS, and convergence
+checks.
 
 ## Benchmark Discipline
 

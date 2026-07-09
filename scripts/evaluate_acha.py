@@ -52,6 +52,8 @@ def model_from_checkpoint(checkpoint: dict) -> ACHAFunctionalCore:
             use_opposite_spin_ueg_prior=checkpoint.get("use_opposite_spin_ueg_prior", True),
             pair_cutoff=checkpoint.get("pair_cutoff"),
             max_pair_neighbors=checkpoint.get("max_pair_neighbors"),
+            use_sparse_pair_transport=checkpoint.get("use_sparse_pair_transport", False),
+            sparse_pair_chunk_size=checkpoint.get("sparse_pair_chunk_size", 512),
             use_uniform_limit_correction=checkpoint.get("use_uniform_limit_correction", True),
             use_dispersion=checkpoint["use_dispersion"],
         )

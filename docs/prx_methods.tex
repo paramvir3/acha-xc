@@ -682,8 +682,59 @@ blocks use identical row and column targets and are explicitly symmetrized
 after scaling, which preserves both marginals and Eq.~\eqref{eq:v2_pair_symmetry}.
 For large molecular grids the implementation can restrict the score support by
 a pair cutoff or by a maximum neighbor count before Sinkhorn scaling. This is a
-screened-support path toward scalable training; a true sparse-memory transport
-backend remains the preferred production implementation.
+screened-support path toward scalable training. The sparse-memory backend uses
+directed edge sets
+\begin{equation}
+  \mathcal E^{\sigma\sigma'}
+  =
+  \left\{
+  (i,j):
+  d_{ij}\le R_{\mathrm{cut}}
+  \ \mathrm{or}\
+  j\in\mathcal N_k(i)
+  \right\},
+  \label{eq:sparse_edge_set}
+\end{equation}
+with the diagonal removed for same-spin blocks. On this support the same
+Sinkhorn diagonal scaling is applied only to stored edges,
+\begin{equation}
+  \Gamma_{ij}^{\sigma\sigma'}
+  =
+  a_i^{\sigma\sigma'}
+  S_{ij}^{\sigma\sigma'}
+  b_j^{\sigma\sigma'},
+  \qquad
+  (i,j)\in\mathcal E^{\sigma\sigma'},
+  \label{eq:sparse_sinkhorn}
+\end{equation}
+and the row and column marginal equations are enforced over the edge set. The
+sparse scalar pair energy is
+\begin{align}
+  E_{\mathrm{pair},\theta}^{\mathrm{sparse}}
+  =
+  &\frac12
+  \sum_{\sigma}
+  \sum_{(i,j)\in\mathcal E^{\sigma\sigma}}
+  \Gamma_{ij}^{\sigma\sigma}
+  K(d_{ij})
+  +
+  \sum_{(i,j)\in\mathcal E^{\uparrow\downarrow}}
+  \Gamma_{ij}^{\uparrow\downarrow}
+  K(d_{ij})
+  \nonumber\\
+  &-
+  \frac12
+  \sum_{ij}
+  m_i m_j K(d_{ij}),
+  \label{eq:sparse_pair_energy}
+\end{align}
+where \(m_i=m_i^\uparrow+m_i^\downarrow\). The final independent Hartree
+reference in Eq.~\eqref{eq:sparse_pair_energy} is evaluated in coordinate
+chunks, so memory scales as \(O(BN+\abs{\mathcal E})\) for chunk size \(B\)
+rather than \(O(N^2)\). When the edge set is complete, this scalar energy
+matches the dense pair-energy expression; when the edge set is screened, the
+backend returns the scalar energy and diagnostics, not the dense
+\([2,N,2,N]\) hole tensor.
 
 Finally, the code enforces the uniform-gas energy limit with a Perdew-Zunger
 1981 LSDA exchange-correlation calibration. Let
@@ -1867,10 +1918,36 @@ Kohn-Sham XC matrix
 where the factor \(1/2\) follows the usual convention
 \(\tau^\sigma=\frac12\sum_p f_{p\sigma}\abs{\nabla\psi_{p\sigma}}^2\). This
 matrix expression is the route from the current full-grid autograd derivative
-to a self-consistent PySCF/GauXC implementation. The repository implements this
-AO assembly as a standalone numerical kernel; complete SCF convergence still
-requires integration with the host code's density-matrix update, damping, and
-DIIS machinery.
+to a self-consistent PySCF/GauXC implementation. In the PySCF UKS adapter the
+spin Fock matrices are
+\begin{equation}
+  F_{\mu\nu}^{\sigma}
+  =
+  h_{\mu\nu}^{\mathrm{core}}
+  +
+  J_{\mu\nu}[D^\uparrow+D^\downarrow]
+  +
+  V_{\mu\nu}^{\sigma,\mathrm{xc}}[D^\uparrow,D^\downarrow],
+  \label{eq:pyscf_acha_fock}
+\end{equation}
+and the electronic energy passed back to the host SCF loop is
+\begin{equation}
+  E_{\mathrm{elec}}
+  =
+  \sum_{\sigma}
+  \operatorname{Tr}\left[D^\sigma h^{\mathrm{core}}\right]
+  +
+  \frac12
+  \operatorname{Tr}\left[(D^\uparrow+D^\downarrow)J\right]
+  +
+  E_{\mathrm{xc},\theta}[D^\uparrow,D^\downarrow].
+  \label{eq:pyscf_acha_energy}
+\end{equation}
+PySCF retains control of the density-matrix update, initial guesses, damping,
+DIIS extrapolation, convergence checks, and Coulomb build. The adapter removes
+zero-weight grid points before differentiation because they do not contribute
+to Eq.~\eqref{eq:xc_variation} but would make the finite-grid division by
+\(w_i\) ill-defined.
 
 \section{Verification Methodology}
 \label{sec:verification}
@@ -1896,8 +1973,11 @@ verify B3LYP component assembly, reaction-energy losses, and the \(R^{-6}\)
 asymptotic tail of the dispersion correction. The v2 tests verify integer-spin
 pair-density marginals, the explicit fractional-spin charge target in
 Eq.~\eqref{eq:v2_fractional_spin_charge}, the analytic opposite-spin cusp-prior
-slope, exact baseline initialization, and the generalized-KS AO matrix in
-Eq.~\eqref{eq:gks_matrix} against a direct tensor calculation.
+slope, exact baseline initialization, dense/sparse agreement for complete edge
+support, screened sparse edge counts, and the generalized-KS AO matrix in
+Eq.~\eqref{eq:gks_matrix} against a direct tensor calculation. The PySCF
+interface test runs a real one-electron UKS SCF calculation with the ACHA
+generalized-KS callback and PySCF damping/DIIS enabled.
 
 \section{Limitations}
 \label{sec:limitations}
@@ -1911,10 +1991,11 @@ enforcing nonnegative pair density, spin-block marginals, pair symmetry,
 same-spin diagonal exclusion, integer-spin finite-grid hole normalization,
 one-electron self-interaction cancellation, an analytic no-QMC opposite-spin
 cusp prior, and an LSDA uniform-gas energy limit. The v2 learned opposite-spin
-cusp residual is still not an exact post-Sinkhorn continuum cusp. Both
-hole-based implementations can use screened support, but the returned pair
-objects remain dense; a true sparse-memory transport backend is still needed
-for large molecular grids. The constrained-enhancement model matches Skala's scalar prefactor and
+cusp residual is still not an exact post-Sinkhorn continuum cusp. The sparse v2
+backend avoids dense pair tensors for scalar training and evaluation, but it is
+not a resolved-hole diagnostic path and it still computes the independent
+Hartree reference with chunked \(O(N^2)\) work. A compiled neighbor-list or
+treecode/FMM backend would be needed for very large grids. The constrained-enhancement model matches Skala's scalar prefactor and
 bounded-enhancement principle, but deliberately replaces Skala's message
 passing with attention/AttF nonlocal context. The dense 2025 attention layer
 implements the paper's Eq.~(3), but not the paper's additional per-atom

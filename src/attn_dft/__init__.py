@@ -34,6 +34,7 @@ from .model import (
     Paper2026B3LYPAttFFunctionalCore,
 )
 from .pair_density import (
+    SparseSpinPairEnergyResult,
     SpinPairDensityResult,
     SpinResolvedPairDensityTransport,
     block_marginal_error,
@@ -44,7 +45,13 @@ from .pair_density import (
     ueg_opposite_spin_cusp_prior_factor,
     ueg_same_spin_exchange_factor,
 )
-from .pyscf_interface import assemble_gks_xc_matrix, assemble_spin_gks_xc_matrices
+from .pyscf_interface import (
+    assemble_gks_xc_matrix,
+    assemble_spin_gks_xc_matrices,
+    evaluate_acha_xc_on_pyscf_grid,
+    make_acha_uks,
+    pyscf_mgga_grid_inputs,
+)
 from .skala_data import (
     TAE25Molecule,
     atom_record_id,
@@ -87,6 +94,7 @@ __all__ = [
     "Paper2025ADFunctionalCore",
     "Paper2026B3LYPAttFFunctionalCore",
     "ReactionMetrics",
+    "SparseSpinPairEnergyResult",
     "SpinPairDensityResult",
     "SpinResolvedPairDensityTransport",
     "TAE25Molecule",
@@ -95,6 +103,7 @@ __all__ = [
     "atomization_reaction",
     "assemble_gks_xc_matrix",
     "assemble_spin_gks_xc_matrices",
+    "evaluate_acha_xc_on_pyscf_grid",
     "block_marginal_error",
     "constrained_enhancement_energy_density",
     "evaluate_reactions",
@@ -108,7 +117,9 @@ __all__ = [
     "metrics_from_predictions",
     "molecule_record_id",
     "molecule_total_energy",
+    "make_acha_uks",
     "paper2025_postprocess",
+    "pyscf_mgga_grid_inputs",
     "preprocess_constrained_enhancement_features",
     "preprocess_2025_features",
     "preprocess_2026_correlation_features",
