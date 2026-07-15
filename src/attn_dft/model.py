@@ -33,6 +33,7 @@ from .pair_density import (
     SpinPairDensityResult,
     SpinResolvedPairDensityTransport,
 )
+from .low_rank import LowRankCouplingConstantTransport
 from .xc_hole import NormalizedResidualHoleAttention
 
 
@@ -691,6 +692,104 @@ class ACHAXCHoleFunctionalCore(nn.Module):
             dispersion_energy=dispersion_energy,
             total_xc_energy=total,
             hole_residual_energy=pair_result.residual_pair_xc_energy,
+        )
+
+
+class ACHALowRankFunctionalCore(nn.Module):
+    """ACHA-XC v3: coupling-constant low-rank pair transport.
+
+    The model returns ``E_pair - E_H`` as its XC energy.  When a physical
+    Hartree energy is supplied by an electronic-structure host, that same
+    Hartree definition is used in the subtraction.  This is essential for the
+    one-electron cancellation to remain valid in a self-consistent calculation.
+    """
+
+    uses_external_hartree = True
+
+    def __init__(
+        self,
+        hidden_dim: int = 128,
+        rank: int = 24,
+        num_layers: int = 2,
+        n_coupling_nodes: int = 3,
+        sinkhorn_iterations: int = 300,
+        marginal_tolerance: float = 2.0e-6,
+        integer_spin_tolerance: float = 1.0e-2,
+        coulomb_chunk_size: int = 512,
+        use_dispersion: bool = False,
+    ) -> None:
+        super().__init__()
+        self.use_dispersion = use_dispersion
+        self.transport = LowRankCouplingConstantTransport(
+            in_dim=7,
+            hidden_dim=hidden_dim,
+            rank=rank,
+            num_layers=num_layers,
+            n_coupling_nodes=n_coupling_nodes,
+            sinkhorn_iterations=sinkhorn_iterations,
+            marginal_tolerance=marginal_tolerance,
+            integer_spin_tolerance=integer_spin_tolerance,
+            coulomb_chunk_size=coulomb_chunk_size,
+        )
+        self.dispersion = LearnedDampedDispersion() if use_dispersion else None
+
+    def forward(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        grid_positions: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        atom_positions: torch.Tensor | None = None,
+        atomic_numbers: torch.Tensor | None = None,
+        hf_exchange_energy: torch.Tensor | float | None = None,
+        hartree_energy: torch.Tensor | float | None = None,
+    ) -> XCResult:
+        del hf_exchange_energy
+        features_up, features_down = preprocess_constrained_enhancement_features(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+        )
+        result = self.transport(
+            features_up=features_up,
+            features_down=features_down,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grid_positions=grid_positions,
+            quadrature_weights=quadrature_weights,
+            atom_positions=atom_positions,
+        )
+        if hartree_energy is None:
+            hartree = result.hartree_energy
+        else:
+            hartree = torch.as_tensor(
+                hartree_energy,
+                dtype=result.pair_interaction_energy.dtype,
+                device=result.pair_interaction_energy.device,
+            )
+        total = result.pair_interaction_energy - hartree
+        dispersion_energy = None
+        if self.dispersion is not None and atom_positions is not None and atomic_numbers is not None:
+            dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
+            total = total + dispersion_energy
+        weight_sum = torch.sum(quadrature_weights)
+        energy_density = torch.ones_like(rho_up) * (total / weight_sum)
+        return XCResult(
+            energy_density=energy_density,
+            epsilon_xc=None,
+            semilocal_xc_energy=total,
+            hf_exchange_energy=None,
+            dispersion_energy=dispersion_energy,
+            total_xc_energy=total,
+            pair_interaction_energy=result.pair_interaction_energy,
+            hartree_energy=hartree,
         )
 
 

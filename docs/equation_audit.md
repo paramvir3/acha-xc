@@ -2,6 +2,29 @@
 
 Audit date: 2026-07-05.
 
+## v3 Corrective Audit
+
+The recommended path is now `ACHALowRankFunctionalCore`, not dense v2
+transport. Its checked statements are deliberately narrower:
+
+- Pair marginals are enforced per coupling-constant quadrature node in fixed
+  integer-spin sectors and checked after Sinkhorn iteration.
+- Fractional-spin and fractional-electron ensembles are rejected; no incorrect
+  finite-grid pair count is silently interpreted as an ensemble theorem.
+- The direct grid operator uses physical off-diagonal `1/r` values and a
+  volume-equivalent uniform-sphere self-cell average. This has exact discrete
+  coordinate scaling, but is not claimed to be an exact continuum Becke-cell
+  integral.
+- In PySCF, v3 uses `E_xc = E_pair - E_H` and `V_xc = V_pair - J`, so the
+  Hartree subtraction is the host physical Coulomb matrix.
+- The correct cusp condition is `g'_lambda(0) = lambda g_lambda(0)`. The code
+  tests the averaged slope `sum_q w_q lambda_q g_lambda_q(0)` and does not
+  claim that low-rank transport alone proves the post-normalization continuum
+  cusp.
+- Low-rank transport and latent attention avoid dense pair storage. The direct
+  Coulomb contraction remains `O(N_grid^2)` time; a validated RI/FMM backend is
+  still required for a speed claim against production semilocal implementations.
+
 ## Source Basis
 
 - `235_Distance_weighted_self_att.pdf`
@@ -103,7 +126,7 @@ for every positive-density source grid point, up to floating-point precision.
    constrained-enhancement energy only. The nonlocal residual-hole contribution
    is returned separately as `hole_residual_energy`.
 
-5. Updated the README and PRX-style methods file to make ACHA, not the older
+5. Updated the README and methods manuscript to make ACHA, not the older
    constrained-only core, the main documented method and PySCF checkpoint path.
 
 6. Added tests for weighted residual-hole normalization, zero residual-hole

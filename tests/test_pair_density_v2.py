@@ -278,6 +278,41 @@ class PairDensityV2Tests(unittest.TestCase):
         self.assertLess(sparse.n_same_spin_edges, n_grid * (n_grid - 1))
         self.assertLess(sparse.n_opposite_spin_edges, n_grid * n_grid)
 
+    def test_infeasible_screened_cross_support_is_rejected(self):
+        dtype = torch.float64
+        weights = torch.ones(4, dtype=dtype) / 4.0
+        rho_up = torch.tensor([3.6, 3.6, 0.4, 0.4], dtype=dtype)
+        rho_down = torch.tensor([0.4, 0.4, 3.6, 3.6], dtype=dtype)
+        gradient = torch.zeros(4, 3, dtype=dtype)
+        tau = torch.ones(4, dtype=dtype)
+        positions = torch.tensor(
+            [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [10.0, 0.0, 0.0], [10.01, 0.0, 0.0]],
+            dtype=dtype,
+        )
+        x_up, x_down = preprocess_constrained_enhancement_features(
+            rho_up, rho_down, gradient, gradient, tau, tau
+        )
+        transport = SpinResolvedPairDensityTransport(
+            in_dim=7,
+            hidden_dim=8,
+            num_layers=1,
+            sinkhorn_iterations=200,
+            pair_cutoff=0.1,
+        ).double()
+        with self.assertRaises(RuntimeError):
+            transport(
+                features_up=x_up,
+                features_down=x_down,
+                rho_up=rho_up,
+                rho_down=rho_down,
+                grad_rho_up=gradient,
+                grad_rho_down=gradient,
+                tau_up=tau,
+                tau_down=tau,
+                grid_positions=positions,
+                quadrature_weights=weights,
+            )
+
     def test_one_electron_pair_energy_cancels_hartree_self_energy(self):
         n_grid = 5
         weights = torch.linspace(0.6, 1.2, n_grid)

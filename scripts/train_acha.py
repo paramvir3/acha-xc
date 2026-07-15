@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore
+from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore, ACHALowRankFunctionalCore
 from attn_dft.training import (
     evaluate_reactions,
     split_reactions,
@@ -33,6 +33,18 @@ def _loss_name(value: str) -> str:
 
 
 def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
+    if args.architecture == "acha-lowrank-v3":
+        return ACHALowRankFunctionalCore(
+            hidden_dim=args.hidden_dim,
+            rank=args.low_rank_rank,
+            num_layers=args.num_layers,
+            n_coupling_nodes=args.n_coupling_nodes,
+            sinkhorn_iterations=args.sinkhorn_iterations,
+            marginal_tolerance=args.marginal_tolerance,
+            integer_spin_tolerance=args.integer_spin_tolerance,
+            coulomb_chunk_size=args.sparse_pair_chunk_size,
+            use_dispersion=not args.no_dispersion,
+        )
     if args.architecture == "acha-hole-v2":
         return ACHAXCHoleFunctionalCore(
             hidden_dim=args.hidden_dim,
@@ -71,7 +83,13 @@ def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
 def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoch: int) -> dict:
     return {
         "state_dict": model.state_dict(),
-        "model": "ACHAXCHoleFunctionalCore" if args.architecture == "acha-hole-v2" else "ACHAFunctionalCore",
+        "model": (
+            "ACHALowRankFunctionalCore"
+            if args.architecture == "acha-lowrank-v3"
+            else "ACHAXCHoleFunctionalCore"
+            if args.architecture == "acha-hole-v2"
+            else "ACHAFunctionalCore"
+        ),
         "architecture": args.architecture,
         "epoch": epoch,
         "hidden_dim": args.hidden_dim,
@@ -97,6 +115,10 @@ def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoc
         "use_sparse_pair_transport": args.use_sparse_pair_transport,
         "sparse_pair_chunk_size": args.sparse_pair_chunk_size,
         "use_uniform_limit_correction": not args.no_uniform_limit_correction,
+        "low_rank_rank": args.low_rank_rank,
+        "n_coupling_nodes": args.n_coupling_nodes,
+        "marginal_tolerance": args.marginal_tolerance,
+        "integer_spin_tolerance": args.integer_spin_tolerance,
     }
 
 
@@ -105,6 +127,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", required=True, type=Path)
     parser.add_argument("--validation-dataset", default=None, type=Path)
     parser.add_argument("--output", default=Path("acha_dft.pt"), type=Path)
+    parser.add_argument("--init-checkpoint", default=None, type=Path)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", default=17, type=int)
     parser.add_argument("--epochs", default=1000, type=int)
@@ -124,7 +147,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--architecture",
         default="acha-v1",
-        choices=["acha-v1", "acha-hole-v2"],
+        choices=["acha-v1", "acha-hole-v2", "acha-lowrank-v3"],
     )
     parser.add_argument(
         "--nonlocal-mode",
@@ -151,6 +174,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--use-sparse-pair-transport", action="store_true")
     parser.add_argument("--sparse-pair-chunk-size", default=512, type=int)
     parser.add_argument("--no-uniform-limit-correction", action="store_true")
+    parser.add_argument("--low-rank-rank", default=24, type=int)
+    parser.add_argument("--n-coupling-nodes", default=3, choices=[1, 2, 3, 4], type=int)
+    parser.add_argument("--marginal-tolerance", default=2.0e-6, type=float)
+    parser.add_argument("--integer-spin-tolerance", default=1.0e-2, type=float)
     return parser.parse_args()
 
 
@@ -181,6 +208,14 @@ def main() -> None:
     if not train_reactions:
         raise ValueError("training split is empty")
     model = build_model(args).to(device)
+    if args.init_checkpoint is not None:
+        checkpoint = torch.load(args.init_checkpoint, map_location="cpu")
+        if checkpoint.get("architecture") not in {None, args.architecture}:
+            raise ValueError(
+                f"checkpoint architecture {checkpoint.get('architecture')!r} does not match "
+                f"requested {args.architecture!r}"
+            )
+        model.load_state_dict(checkpoint["state_dict"])
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     print("epoch,split,loss,mae_hartree,mae_kcal_mol,rmse_hartree,n_reactions")
     for epoch in range(1, args.epochs + 1):

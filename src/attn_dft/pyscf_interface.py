@@ -146,7 +146,10 @@ def pyscf_mgga_grid_inputs(
     ni = numint if numint is not None else pyscf_numint
     coords = np.asarray(grids.coords)
     weights = np.asarray(grids.weights)
-    positive_weight = weights > DEFAULT_EPS
+    # Zero-weight Becke points carry no quadrature cell and must be removed.
+    # Positive tail weights are retained: discarding them changes N and breaks
+    # the integer-sector pair-marginal constraint.
+    positive_weight = weights > 0.0
     if not np.any(positive_weight):
         raise ValueError("PySCF grid has no positive quadrature weights")
     coords = coords[positive_weight]
@@ -258,6 +261,10 @@ def make_acha_uks(
         device = model_device if device is None else torch.device(device)
     model.eval()
     mf = dft.UKS(mol)
+    if getattr(model, "uses_external_hartree", False):
+        # Preserve the specified spin sector in the first UKS density rather
+        # than beginning from PySCF's spin-averaged MINAO guess.
+        mf.init_guess = "huckel"
     mf.grids.level = grid_level
     mf.conv_tol = conv_tol
     mf.max_cycle = max_cycle
@@ -278,19 +285,59 @@ def make_acha_uks(
         dm_spin = _as_spin_density_matrix(dm_current)
         if getattr(mf.grids, "coords", None) is None or getattr(mf.grids, "weights", None) is None:
             mf.grids.build(with_non0tab=True)
-        exc, vxc, _derivatives = evaluate_acha_xc_on_pyscf_grid(
-            mol=mol_current,
-            grids=mf.grids,
-            dm=dm_spin,
-            model=model,
-            numint=mf._numint,
-            dtype=dtype,
-            device=device,
-        )
         dm_total = dm_spin[0] + dm_spin[1]
         vj = mf.get_j(mol_current, dm_total, hermi=hermi)
         ecoul = 0.5 * np.einsum("ij,ji->", dm_total, vj).real
-        veff = vxc + vj.reshape(1, vj.shape[0], vj.shape[1])
+        if getattr(model, "uses_external_hartree", False):
+            # For E_xc = E_pair - E_H, differentiate E_pair on the grid and
+            # subtract the host's exact Coulomb matrix from V_xc.  Therefore
+            # J + V_xc = dE_pair/dD and the one-electron cancellation is with
+            # the same J that PySCF uses in its total energy.
+            grid = pyscf_mgga_grid_inputs(
+                mol=mol_current,
+                grids=mf.grids,
+                dm=dm_spin,
+                numint=mf._numint,
+                dtype=dtype,
+                device=device,
+            )
+            derivatives = grid_functional_derivatives(
+                model,
+                rho_up=grid["rho_up"],
+                rho_down=grid["rho_down"],
+                grad_rho_up=grid["grad_rho_up"],
+                grad_rho_down=grid["grad_rho_down"],
+                tau_up=grid["tau_up"],
+                tau_down=grid["tau_down"],
+                grid_positions=grid["grid_positions"],
+                quadrature_weights=grid["quadrature_weights"],
+                atom_positions=torch.as_tensor(mol_current.atom_coords().copy(), dtype=dtype, device=device),
+                atomic_numbers=torch.as_tensor(mol_current.atom_charges().copy(), dtype=torch.long, device=device),
+                energy_component="pair_interaction_energy",
+            )
+            v_pair_up, v_pair_down = assemble_spin_gks_xc_matrices(
+                ao=grid["ao"],
+                quadrature_weights=grid["quadrature_weights"],
+                derivatives=derivatives,
+            )
+            v_pair = np.stack(
+                [v_pair_up.detach().cpu().numpy(), v_pair_down.detach().cpu().numpy()],
+                axis=0,
+            )
+            vxc = v_pair - vj.reshape(1, vj.shape[0], vj.shape[1])
+            exc = float(derivatives.differentiated_energy.detach().cpu()) - float(ecoul)
+            veff = v_pair
+        else:
+            exc, vxc, _derivatives = evaluate_acha_xc_on_pyscf_grid(
+                mol=mol_current,
+                grids=mf.grids,
+                dm=dm_spin,
+                model=model,
+                numint=mf._numint,
+                dtype=dtype,
+                device=device,
+            )
+            veff = vxc + vj.reshape(1, vj.shape[0], vj.shape[1])
         return lib.tag_array(veff, ecoul=float(ecoul), exc=float(exc), vj=vj, vk=None)
 
     mf.get_veff = get_veff

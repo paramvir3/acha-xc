@@ -23,6 +23,7 @@ class GridFunctionalDerivatives:
     """
 
     total_xc_energy: torch.Tensor
+    differentiated_energy: torch.Tensor
     v_rho_up: torch.Tensor
     v_rho_down: torch.Tensor
     v_grad_rho_up: torch.Tensor
@@ -62,6 +63,7 @@ def grid_functional_derivatives(
     atomic_numbers: torch.Tensor | None = None,
     hf_exchange_energy: torch.Tensor | float | None = None,
     create_graph: bool = False,
+    energy_component: str = "total_xc_energy",
     eps: float = DEFAULT_EPS,
 ) -> GridFunctionalDerivatives:
     """Differentiate a full-grid ACHA-XC energy with respect to MGGA variables.
@@ -72,7 +74,7 @@ def grid_functional_derivatives(
     pair-density terms.
     """
 
-    if torch.any(quadrature_weights <= eps):
+    if torch.any(quadrature_weights <= 0.0):
         raise ValueError("functional derivatives require strictly positive quadrature weights")
     rho_up_var = _clone_with_grad(rho_up)
     rho_down_var = _clone_with_grad(rho_down)
@@ -102,16 +104,24 @@ def grid_functional_derivatives(
         tau_up_var,
         tau_down_var,
     )
+    energy = getattr(output, energy_component, None)
+    if energy is None or not torch.is_tensor(energy):
+        raise ValueError(f"model output does not provide tensor energy component {energy_component!r}")
     gradients = torch.autograd.grad(
-        output.total_xc_energy,
+        energy,
         variables,
         create_graph=create_graph,
         retain_graph=create_graph,
-        allow_unused=False,
+        allow_unused=True,
     )
-    weight_1d = torch.clamp(weights, min=eps)
+    gradients = tuple(
+        torch.zeros_like(variable) if gradient is None else gradient
+        for variable, gradient in zip(variables, gradients)
+    )
+    weight_1d = torch.clamp(weights, min=torch.finfo(weights.dtype).tiny)
     return GridFunctionalDerivatives(
         total_xc_energy=output.total_xc_energy,
+        differentiated_energy=energy,
         v_rho_up=gradients[0] / weight_1d,
         v_rho_down=gradients[1] / weight_1d,
         v_grad_rho_up=gradients[2] / weight_1d.unsqueeze(-1),

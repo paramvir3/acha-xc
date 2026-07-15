@@ -170,6 +170,59 @@ class NonlocalIntegralAttention(nn.Module):
         return self.out_proj(torch.matmul(weights, v))
 
 
+class MeasurePreservingLatentAttention(nn.Module):
+    """Linear-cost global transformer attention on a quadrature measure.
+
+    Grid values are first compressed into a fixed number of learned latent
+    tokens with weights proportional to ``w_i rho_i``.  The denominator is part
+    of the attention normalization, so duplicating or refining a quadrature
+    cell leaves the continuum limit unchanged.  A second cross-attention pass
+    broadcasts the global latent context back to the grid in ``O(NL)`` work.
+    """
+
+    def __init__(self, dim: int, n_latents: int = 16) -> None:
+        super().__init__()
+        if n_latents <= 0:
+            raise ValueError("n_latents must be positive")
+        self.dim = dim
+        self.n_latents = n_latents
+        self.latents = nn.Parameter(torch.randn(n_latents, dim) / math.sqrt(dim))
+        self.latent_q = nn.Linear(dim, dim, bias=False)
+        self.grid_k = nn.Linear(dim, dim, bias=False)
+        self.grid_v = nn.Linear(dim, dim, bias=False)
+        self.grid_q = nn.Linear(dim, dim, bias=False)
+        self.latent_k = nn.Linear(dim, dim, bias=False)
+        self.latent_v = nn.Linear(dim, dim, bias=False)
+        self.out = nn.Sequential(nn.Linear(dim, dim), nn.SiLU(), nn.Linear(dim, dim))
+        self.norm = nn.LayerNorm(dim)
+
+    def forward(
+        self,
+        h: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        rho: torch.Tensor,
+    ) -> torch.Tensor:
+        if h.ndim != 2:
+            raise ValueError("h must have shape [n_grid, dim]")
+        if quadrature_weights.shape != h.shape[:1] or rho.shape != h.shape[:1]:
+            raise ValueError("rho and quadrature_weights must have shape [n_grid]")
+        measure = quadrature_weights * torch.clamp(rho, min=0.0)
+        if torch.sum(measure) <= 0.0:
+            return torch.zeros_like(h)
+        query = self.latent_q(self.latents)
+        key = self.grid_k(h)
+        value = self.grid_v(h)
+        logits = query @ key.transpose(0, 1) / math.sqrt(self.dim)
+        log_measure = torch.log(torch.clamp(measure, min=torch.finfo(h.dtype).tiny))
+        gather = torch.softmax(logits + log_measure.unsqueeze(0), dim=-1) @ value
+        gather = self.norm(gather + self.latents)
+        broadcast = torch.softmax(
+            self.grid_q(h) @ self.latent_k(gather).transpose(0, 1) / math.sqrt(self.dim),
+            dim=-1,
+        ) @ self.latent_v(gather)
+        return self.out(broadcast)
+
+
 class RadialMLP(nn.Module):
     """Radial weights g(d) used in the factorized atom-centered block."""
 

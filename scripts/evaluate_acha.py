@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore
+from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore, ACHALowRankFunctionalCore
 from attn_dft.training import evaluate_reactions, validate_reaction_dataset
 
 
@@ -38,6 +38,20 @@ def _device(name: str) -> torch.device:
 
 
 def model_from_checkpoint(checkpoint: dict) -> ACHAFunctionalCore:
+    if checkpoint.get("architecture") == "acha-lowrank-v3" or checkpoint.get("model") == "ACHALowRankFunctionalCore":
+        model = ACHALowRankFunctionalCore(
+            hidden_dim=checkpoint["hidden_dim"],
+            rank=checkpoint.get("low_rank_rank", 24),
+            num_layers=checkpoint["num_layers"],
+            n_coupling_nodes=checkpoint.get("n_coupling_nodes", 3),
+            sinkhorn_iterations=checkpoint.get("sinkhorn_iterations", 300),
+            marginal_tolerance=checkpoint.get("marginal_tolerance", 2.0e-6),
+            integer_spin_tolerance=checkpoint.get("integer_spin_tolerance", 1.0e-2),
+            coulomb_chunk_size=checkpoint.get("sparse_pair_chunk_size", 512),
+            use_dispersion=checkpoint.get("use_dispersion", False),
+        )
+        model.load_state_dict(checkpoint["state_dict"])
+        return model
     if checkpoint.get("architecture") == "acha-hole-v2" or checkpoint.get("model") == "ACHAXCHoleFunctionalCore":
         model = ACHAXCHoleFunctionalCore(
             hidden_dim=checkpoint["hidden_dim"],

@@ -3,10 +3,9 @@
 **Adiabatic-Connection Hole Attention Exchange-Correlation Functional**
 
 ACHA-XC is a research codebase for neural exchange-correlation functionals built
-around an explicit adiabatic-connection hole representation. The main model,
-**ACHA-XC-Hole v2**, learns a nonlocal spin-resolved pair density and derives
-the exchange-correlation hole from that pair density instead of predicting an
-unconstrained energy correction.
+around an explicit adiabatic-connection hole representation. The recommended
+research model is **ACHA-XC v3**, which uses coupling-constant quadrature and
+positive low-rank pair transport rather than a dense grid-pair tensor.
 
 The project is not yet a trained production functional. Accuracy claims should
 be made only after training on comparable high-level reference data and testing
@@ -14,25 +13,17 @@ on held-out post-SCF and self-consistent benchmarks.
 
 ## Key Features
 
-- Hole-first architecture using a positive spin-resolved ordered pair density.
-- Exact finite-grid pair-density block marginals and integer-spin XC-hole
-  charge, with explicit fractional-spin charge targets.
-- Same-spin on-top exclusion and analytic uniform-electron-gas Fermi exchange
-  baseline.
-- No-QMC analytic opposite-spin cusp prior for the initial pair shape.
-- One-electron self-interaction cancellation with the same softened Coulomb
-  kernel used by the pair-density energy.
-- Short-range and long-range Coulomb channels for nonlocal correlation and
-  dispersion-sensitive behavior.
-- Optional sparse screened pair transport through a distance cutoff or neighbor
-  cap for large frozen-density grids.
-- Attention-based nonlocal context, with dense and atom-centered variants
-  available for ablations.
-- Full-grid autograd derivatives for self-consistent generalized-KS work:
-  `v_rho`, `v_grad_rho`, and `v_tau`.
-- PySCF generalized-KS adapter with full-grid ACHA derivatives, AO matrix
-  assembly, and PySCF-managed damping/DIIS SCF iterations.
-- Frozen-density reaction-energy training, validation, and evaluation scripts.
+- Positive low-rank spin-pair transport with checked integer-spin marginals.
+- Coupling-constant quadrature and the correct averaged opposite-spin cusp
+  target Σq `wq lambda_q g_lambda_q(0)`.
+- Physical `1/r` Coulomb quadrature with a cell-integrated diagonal, not an
+  adjustable softening length.
+- A measure-preserving latent transformer with `O(N_grid N_latent)` global
+  attention, rather than dense grid attention.
+- A PySCF path that uses `V_xc = V_pair - J`; hydrogen therefore cancels the
+  same physical Coulomb matrix that PySCF adds.
+- Three local-data stages: analytic-condition pretraining, frozen-density
+  SKALA/TAE25 fitting, and optional self-consistent observable supervision.
 
 The current Python namespace is `attn_dft`. The intended stable package name is
 `acha_xc` once the API is frozen.
@@ -45,19 +36,25 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-The tests cover the attention equations, pair-density constraints, one-electron
-self-interaction cancellation, uniform-gas limits, spin-swap invariance,
-reaction losses, training utilities, and finite-difference checks of the
-grid-level functional derivative.
+The tests cover physical Coulomb scaling, checked transport marginals,
+fractional-spin rejection, coupling-constant cusp slopes, one-electron
+self-interaction cancellation in PySCF, reaction losses, and finite-difference
+grid derivatives.
 
 ## Minimal Forward Pass
 
 ```python
 import torch
-from attn_dft import ACHAXCHoleFunctionalCore
+from attn_dft import ACHALowRankFunctionalCore
 
 n = 12
-model = ACHAXCHoleFunctionalCore(
+weights = torch.ones(n) / n
+rho_up = torch.rand(n, requires_grad=True) + 0.2
+rho_down = torch.rand(n) + 0.2
+# v3 represents fixed integer spin sectors; this example has N_up=2, N_down=1.
+rho_up = 2.0 * rho_up / torch.sum(weights * rho_up)
+rho_down = rho_down / torch.sum(weights * rho_down)
+model = ACHALowRankFunctionalCore(
     hidden_dim=32,
     num_layers=1,
     sinkhorn_iterations=120,
@@ -65,14 +62,14 @@ model = ACHAXCHoleFunctionalCore(
 )
 
 out = model(
-    rho_up=torch.rand(n, requires_grad=True) + 0.2,
-    rho_down=torch.rand(n) + 0.2,
+    rho_up=rho_up,
+    rho_down=rho_down,
     grad_rho_up=torch.randn(n, 3) * 0.05,
     grad_rho_down=torch.randn(n, 3) * 0.05,
     tau_up=torch.rand(n) + 0.1,
     tau_down=torch.rand(n) + 0.1,
     grid_positions=torch.randn(n, 3),
-    quadrature_weights=torch.ones(n) / n,
+    quadrature_weights=weights,
 )
 out.total_xc_energy.backward()
 ```
@@ -86,6 +83,7 @@ dataset = {
     "molecules": {
         "mol_id": {
             "base_energy": torch.tensor(...),       # non-XC total-energy terms, Eh
+            "hartree_energy": torch.tensor(...),    # parent physical E_H, Eh
             "rho_up": torch.tensor([N]),
             "rho_down": torch.tensor([N]),
             "grad_rho_up": torch.tensor([N, 3]),
@@ -141,7 +139,8 @@ PYTHONPATH=src python scripts/prepare_tae25_reactions.py \
   --reactions work/tae25/valid_reactions.json
 ```
 
-Generate frozen-density tensors:
+Generate frozen-density tensors. The builder removes only zero-weight Becke
+cells and stores the parent physical Hartree energy for v3:
 
 ```bash
 python -m pip install pyscf
@@ -167,33 +166,54 @@ only; the training labels are the high-level reference reaction energies.
 
 ## Training
 
+No additional public or private dataset is required. Analytic pretraining is
+generated in-process; the chemistry labels in the next stage come only from the
+local SKALA/TAE25 archives and PySCF densities built above.
+
+Stage 1, analytic conditions:
+
+```bash
+PYTHONPATH=src python scripts/pretrain_exact_conditions.py \
+  --output acha-xc-0.1.pt \
+  --epochs 200 \
+  --hidden-dim 64 \
+  --rank 12
+```
+
+Stage 2, frozen-density SKALA/TAE25 energy fitting:
+
 Recommended first run:
 
 ```bash
 PYTHONPATH=src python scripts/train_acha.py \
   --dataset work/tae25/acha_tae25_train.pt \
   --validation-dataset work/tae25/acha_tae25_valid.pt \
-  --output acha-xc-hole-v2-tae25.pt \
-  --architecture acha-hole-v2 \
-  --pair-cutoff 8.0 \
-  --max-pair-neighbors 128 \
-  --use-sparse-pair-transport \
+  --output acha-xc-tae25.pt \
+  --init-checkpoint acha-xc-0.1.pt \
+  --architecture acha-lowrank-v3 \
+  --low-rank-rank 12 \
+  --n-coupling-nodes 3 \
   --epochs 1000 \
-  --batch-size 16 \
+  --batch-size 1 \
   --loss weighted
 ```
 
-For small diagnostic grids, omit `--use-sparse-pair-transport` to retain the
-full dense pair tensor and inspect the resolved XC hole. For production-scale
-molecular grids, use the sparse path with a cutoff and/or neighbor cap; the
-checkpoint stores these choices and evaluation reconstructs them automatically.
+The current exact Coulomb contraction is streamed and low-memory, but remains
+quadratic in wall time. Use this stage for correctness and controlled ablations;
+do not make a speed comparison with Skala until a validated RI/FMM Coulomb
+backend is added.
+
+Stage 3 accepts self-consistent energy, density, and force targets through
+`SelfConsistentTargets`. TAE25 supplies energy labels only, so density/force
+terms are enabled only when those reference observables exist locally. The code
+does not fabricate them from energy-only labels.
 
 Evaluate a checkpoint:
 
 ```bash
 PYTHONPATH=src python scripts/evaluate_acha.py \
   --dataset work/tae25/acha_tae25_valid.pt \
-  --checkpoint acha-xc-hole-v2-tae25.pt \
+  --checkpoint acha-xc-tae25.pt \
   --loss weighted
 ```
 
@@ -219,21 +239,16 @@ PYTHONPATH=src python scripts/train_acha.py \
 
 ```python
 import torch
-from attn_dft import ACHAXCHoleFunctionalCore
+from attn_dft import ACHALowRankFunctionalCore
 
-ckpt = torch.load("acha-xc-hole-v2-tae25.pt", map_location="cpu")
-model = ACHAXCHoleFunctionalCore(
+ckpt = torch.load("acha-xc-tae25.pt", map_location="cpu")
+model = ACHALowRankFunctionalCore(
     hidden_dim=ckpt["hidden_dim"],
     num_layers=ckpt["num_layers"],
-    sinkhorn_iterations=ckpt.get("sinkhorn_iterations", 120),
-    range_separation_omega=ckpt.get("range_separation_omega", 0.3),
-    coulomb_softening=ckpt.get("hole_coulomb_softening", 0.25),
-    pair_distance_gamma=ckpt.get("hole_distance_gamma", 0.02),
-    pair_cutoff=ckpt.get("pair_cutoff"),
-    max_pair_neighbors=ckpt.get("max_pair_neighbors"),
-    use_sparse_pair_transport=ckpt.get("use_sparse_pair_transport", False),
-    sparse_pair_chunk_size=ckpt.get("sparse_pair_chunk_size", 512),
-    use_dispersion=ckpt.get("use_dispersion", True),
+    rank=ckpt.get("low_rank_rank", 24),
+    n_coupling_nodes=ckpt.get("n_coupling_nodes", 3),
+    sinkhorn_iterations=ckpt.get("sinkhorn_iterations", 300),
+    use_dispersion=ckpt.get("use_dispersion", False),
 )
 model.load_state_dict(ckpt["state_dict"])
 model.eval()
@@ -250,7 +265,7 @@ with torch.no_grad():
         quadrature_weights=record["quadrature_weights"],
         atom_positions=record.get("atom_positions"),
         atomic_numbers=record.get("atomic_numbers"),
-        hf_exchange_energy=record.get("hf_exchange_energy"),
+        hartree_energy=record.get("hartree_energy"),
     )
 
 total_energy = record["base_energy"] + out.total_xc_energy

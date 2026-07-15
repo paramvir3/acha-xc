@@ -196,7 +196,7 @@ The exact adiabatic-connection expression for the XC energy can be written as
   =
   \frac{1}{2}
   \int d\mathbf r\,\rho(\mathbf r)
-  \int d\mathbf r',\
+  \int d\mathbf r'\,
   \frac{
   \bar h_{\mathrm{xc}}(\mathbf r,\mathbf r')
   }
@@ -690,7 +690,7 @@ directed edge sets
   \left\{
   (i,j):
   d_{ij}\le R_{\mathrm{cut}}
-  \\mathrm{or}\\
+  \ \mathrm{or}\
   j\in\mathcal N_k(i)
   \right\},
   \label{eq:sparse_edge_set}
@@ -785,6 +785,122 @@ The reported v2 XC energy is
 Therefore a uniform many-electron density recovers the LSDA uniform-gas
 exchange-correlation limit, while the exact one-electron cancellation in
 Eq.~\eqref{eq:v2_one_electron} is not overwritten.
+
+\subsection{ACHA-XC v3: Coupling-Constant Low-Rank Transport}
+\label{sec:v3_low_rank}
+
+The dense pair tensor in v2 is retained only as a diagnostic model.  The v3
+model represents the coupling-constant average by quadrature,
+\begin{equation}
+ \bar P^{\sigma\sigma'}(\mathbf r,\mathbf r')
+ = \sum_{q=1}^{Q}w_q P_{\lambda_q}^{\sigma\sigma'}(\mathbf r,\mathbf r'),
+ \qquad \sum_qw_q=1,\quad 0\le\lambda_q\le1.
+ \label{eq:v3_ac_quadrature}
+\end{equation}
+At every quadrature node and spin block, the pair mass obeys
+\begin{equation}
+ \sum_j\Gamma_{q,i\sigma,j\sigma'}
+ =m_{i\sigma}(N_{\sigma'}-\delta_{\sigma\sigma'}).
+ \label{eq:v3_pair_marginal}
+\end{equation}
+V3 is deliberately restricted to fixed integer spin sectors. Fractional-charge
+and fractional-spin ensembles are rejected rather than assigned an incorrect
+pair count.
+
+For rank \(R\), a transformer generates positive factors
+\(\Phi_{q,i\sigma p}>0\) and the implicit transport kernel is
+\begin{align}
+ K_q^{\sigma\sigma'}(i,j)
+ &=\sum_{p=1}^{R}\Phi_{q,i\sigma p}\Phi_{q,j\sigma' p},
+ \qquad \sigma\ne\sigma',\\
+ K_q^{\sigma\sigma}(i,j)
+ &=(1-\delta_{ij})\sum_{p=1}^{R}\Phi_{q,i\sigma p}\Phi_{q,j\sigma p}.
+ \label{eq:v3_low_rank_kernel}
+\end{align}
+The same-spin diagonal is zero by construction. Diagonal scaling gives
+\begin{equation}
+ \Gamma_q^{\sigma\sigma'}=
+ \operatorname{diag}(\mathbf a_q^{\sigma\sigma'})K_q^{\sigma\sigma'}
+ \operatorname{diag}(\mathbf b_q^{\sigma\sigma'}),
+ \label{eq:v3_sinkhorn}
+\end{equation}
+and code checks both marginal residuals after iteration. Kernel-vector products
+cost \(O(NR)\), so transport requires no dense \(N^2\) score or pair tensor.
+
+The continuum XC energy remains
+\begin{equation}
+ E_{\rm xc}=\frac12\sum_{\sigma\sigma'}\iint
+ \frac{\bar P^{\sigma\sigma'}(\mathbf r,\mathbf r')-
+ n_\sigma(\mathbf r)n_{\sigma'}(\mathbf r')}
+ {|\mathbf r-\mathbf r'|}\,d\mathbf r d\mathbf r'.
+ \label{eq:v3_xc_energy}
+\end{equation}
+No softened interaction is used in v3. Off-diagonal quadrature entries use
+\(1/d_{ij}\); the diagonal is the exact uniform-sphere cell average,
+\begin{equation}
+ K_{ii}=\frac{6}{5R_i},\qquad
+ R_i=\left(\frac{3w_i}{4\pi}\right)^{1/3}.
+ \label{eq:v3_cell_coulomb}
+\end{equation}
+This discrete operator has exact uniform coordinate scaling. The direct
+contraction is low-memory but remains quadratic in wall time; a validated RI or
+FMM backend is required before claiming semilocal-like runtime.
+
+When an electronic-structure host supplies the physical Hartree energy, v3 uses
+\begin{equation}
+ E_{\rm xc}=E_{\rm pair}-E_{\rm H},
+ \qquad V_{\rm xc}=V_{\rm pair}-J.
+ \label{eq:v3_host_coulomb}
+\end{equation}
+Hence \(J+V_{\rm xc}=V_{\rm pair}\), and a one-electron state cancels the
+same Coulomb matrix used by the host.
+
+The opposite-spin Kato condition applies at each coupling strength:
+\begin{equation}
+ \left.\frac{\partial g_{\lambda}^{\uparrow\downarrow}(u)}{\partial u}
+ \right|_{u=0}=\lambda g_{\lambda}^{\uparrow\downarrow}(0).
+ \label{eq:v3_kato}
+\end{equation}
+Therefore the averaged slope is
+\begin{equation}
+ \left.\frac{\partial\bar g^{\uparrow\downarrow}(u)}{\partial u}\right|_{u=0}
+ =\sum_qw_q\lambda_qg_{\lambda_q}^{\uparrow\downarrow}(0),
+ \label{eq:v3_average_cusp}
+\end{equation}
+not generally \(\bar g^{\uparrow\downarrow}(0)\). V3 evaluates and tests
+this correct no-data target. A finite-rank kernel does not yet prove a
+continuum post-transport cusp; that requires a future local radial extension.
+
+The nonlocal encoder is measure-preserving latent attention,
+\begin{equation}
+ \mathbf z_A=
+ \frac{\sum_iw_in_i\exp[\mathbf q_A\cdot\mathbf k_i+\phi_{Ai}]\mathbf v_i}
+ {\sum_iw_in_i\exp[\mathbf q_A\cdot\mathbf k_i+\phi_{Ai}]},
+ \label{eq:v3_measure_attention}
+\end{equation}
+followed by grid-to-latent cross attention. This is transformer attention, not
+iterative grid message passing, and costs \(O(NL)\) for \(L\) latents.
+
+\subsection{Staged Optimization}
+\label{sec:v3_training}
+
+First, analytic one-electron, spin-swap, and uniform-gas cases are generated
+in-process and fit with
+\begin{equation}
+ \mathcal L_{\rm cond}=(E_{\rm xc}^{\theta}-E_{\rm xc}^{\rm target})^2+
+ \lambda_{\rm spin}(E_{\rm xc}^{\theta}[n_\uparrow,n_\downarrow]-
+ E_{\rm xc}^{\theta}[n_\downarrow,n_\uparrow])^2.
+ \label{eq:v3_condition_loss}
+\end{equation}
+Second, the frozen-density reaction loss uses only local TAE25/SKALA records.
+Third, when reference observables exist, the supervised self-consistent loss is
+\begin{equation}
+ \mathcal L_{\rm SCF}=w_E|E-E^{\rm ref}|^2+w_n\|n-n^{\rm ref}\|_2^2+
+ w_F\|\mathbf F-\mathbf F^{\rm ref}\|_2^2.
+ \label{eq:v3_scf_loss}
+\end{equation}
+Energy-only TAE25 labels determine only the first term; density and force
+labels are never fabricated from them.
 
 \section{Numerical Stabilization}
 \label{sec:stabilization}
@@ -933,7 +1049,7 @@ The dense 2025-style model uses the four-dimensional descriptor
   &=
   \log_\epsilon
   \left(
-  [\rho_i]_{\epsilon}^{1/3}
+  [\rho_i]_\epsilon^{1/3}
   \right),
   \label{eq:x2025_1}
   \\
@@ -1010,7 +1126,7 @@ The 2026 exchange model uses per-spin inputs
   &=
   \log_\epsilon
   \left(
-  [\rho_i^{\sigma}]_\epsilon^{1/3}
+  [\rho_i^\sigma]_\epsilon^{1/3}
   \right),
   \label{eq:x2026_x1}
   \\
@@ -1028,7 +1144,7 @@ The 2026 exchange model uses per-spin inputs
   &=
   \log_\epsilon
   \left(
-  \tau_i^{\sigma}+\epsilon
+  \tau_i^\sigma+\epsilon
   \right).
   \label{eq:x2026_x3}
 \end{align}
@@ -1630,15 +1746,15 @@ term:
 Here
 \begin{align}
   R_{AB}
-  =
+  &=
   \norm{\mathbf R_A-\mathbf R_B},
   \\
   C_{6,AB}
-  =
+  &=
   \sqrt{C_{6,A}C_{6,B}},
   \\
   R_{0,AB}
-  =
+  &=
   R_{0,A}+R_{0,B}.
   \label{eq:dispersion_mixing}
 \end{align}
@@ -1983,28 +2099,19 @@ generalized-KS callback and PySCF damping/DIIS enabled.
 \label{sec:limitations}
 
 This implementation is a trainable functional core, not a trained production
-functional. Claims of chemical accuracy or superiority to Skala require
-large-scale training and held-out self-consistent benchmarks. ACHA-XC v1
-enforces a zero-charge residual-hole constraint, but it does not enforce the
-full physical pair-density structure. ACHA-XC-Hole v2 improves this by
-enforcing nonnegative pair density, spin-block marginals, pair symmetry,
-same-spin diagonal exclusion, integer-spin finite-grid hole normalization,
-one-electron self-interaction cancellation, an analytic no-QMC opposite-spin
-cusp prior, and an LSDA uniform-gas energy limit. The v2 learned opposite-spin
-cusp residual is still not an exact post-Sinkhorn continuum cusp. The sparse v2
-backend avoids dense pair tensors for scalar training and evaluation, but it is
-not a resolved-hole diagnostic path and it still computes the independent
-Hartree reference with chunked \(O(N^2)\) work. A compiled neighbor-list or
-treecode/FMM backend would be needed for very large grids. The constrained-enhancement model matches Skala's scalar prefactor and
-bounded-enhancement principle, but deliberately replaces Skala's message
-passing with attention/AttF nonlocal context. The dense 2025 attention layer
-implements the paper's Eq.~(3), but not the paper's additional per-atom
-window-normalization speedup. The AttF block is a scalar-output specialization
-of the equivariant tensor-product idea: it uses spherical-harmonic channels and
-invariant contractions suitable for scalar XC energy densities, but it is not
-the full Skala message-passing architecture with \(\ell_{\max}=3\), multiple
-nonlocal layers, and symmetric contraction. The dispersion correction is
-deliberately minimal and should be tuned or replaced before final noncovalent
-benchmark claims are made.
+functional. Claims of chemical accuracy require large-scale training and
+held-out self-consistent benchmarks. V3 enforces fixed-integer-spin pair
+marginals and one-electron cancellation against the host Coulomb matrix, but it
+does not implement a fractional-spin ensemble functional. Its finite-rank
+transport also does not itself prove the continuum post-normalization
+opposite-spin cusp; the implemented coupling-constant cusp is a correct
+pre-transport target and regression test. The direct physical Coulomb
+contraction avoids an adjustable softening length and dense pair storage, but
+its wall time remains \(O(N^2)\). A validated RI or FMM implementation is
+required for large-grid runtime claims. The older v1/v2 models remain available
+for ablation and backward compatibility, but v2's softened pair interaction is
+not used by the recommended v3 path. The dispersion module is deliberately
+minimal and should be replaced by a response-constrained nonlocal correlation
+model before final noncovalent benchmark claims are made.
 
 \end{document}

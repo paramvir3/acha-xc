@@ -58,10 +58,8 @@ def validate_reaction_dataset(dataset: dict[str, Any]) -> None:
         for field in ("grad_rho_up", "grad_rho_down", "grid_positions"):
             if record[field].shape != (n_grid, 3):
                 raise ValueError(f"molecule {mol_id!r} field {field!r} must have shape [N, 3]")
-        if torch.any(record["quadrature_weights"] < 0.0):
-            raise ValueError(f"molecule {mol_id!r} has negative quadrature weights")
-        if float(record["quadrature_weights"].sum()) <= 0.0:
-            raise ValueError(f"molecule {mol_id!r} has no positive quadrature weight")
+        if torch.any(record["quadrature_weights"] <= 0.0):
+            raise ValueError(f"molecule {mol_id!r} has non-positive quadrature weights")
     molecule_ids = set(dataset["molecules"])
     for index, reaction in enumerate(dataset["reactions"]):
         if "stoich" not in reaction or not isinstance(reaction["stoich"], dict):
@@ -111,6 +109,8 @@ def molecule_total_energy(
     }
     if "hf_exchange_energy" in record and record["hf_exchange_energy"] is not None:
         kwargs["hf_exchange_energy"] = _float_tensor(record["hf_exchange_energy"], device, dtype)
+    if getattr(model, "uses_external_hartree", False) and record.get("hartree_energy") is not None:
+        kwargs["hartree_energy"] = _float_tensor(record["hartree_energy"], device, dtype)
     output = model(**kwargs)
     base_energy = _float_tensor(record["base_energy"], device, dtype)
     return base_energy + output.total_xc_energy

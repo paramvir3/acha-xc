@@ -29,9 +29,17 @@ from .losses import reaction_energy_loss, skala_weighted_reaction_energy_loss
 from .model import (
     ACHAFunctionalCore,
     ACHAXCHoleFunctionalCore,
+    ACHALowRankFunctionalCore,
     ConstrainedAttentionFunctionalCore,
     Paper2025ADFunctionalCore,
     Paper2026B3LYPAttFFunctionalCore,
+)
+from .coulomb import PhysicalCoulombOperator, cell_averaged_coulomb_diagonal, physical_coulomb_kernel
+from .low_rank import (
+    LowRankCouplingConstantTransport,
+    LowRankPairResult,
+    coupling_constant_cusp_prior,
+    gauss_legendre_coupling_constants,
 )
 from .pair_density import (
     SparseSpinPairEnergyResult,
@@ -42,6 +50,7 @@ from .pair_density import (
     hole_charge_targets_from_spin_masses,
     spin_channel_masses,
     total_hole_charge,
+    ueg_opposite_spin_coupling_average_prior_factor,
     ueg_opposite_spin_cusp_prior_factor,
     ueg_same_spin_exchange_factor,
 )
@@ -74,12 +83,23 @@ from .training import (
     train_reaction_epoch,
     validate_reaction_dataset,
 )
+from .stages import (
+    AnalyticConditionCase,
+    SelfConsistentTargets,
+    exact_condition_loss,
+    make_analytic_condition_cases,
+    self_consistent_supervision_loss,
+    self_consistent_target_from_record,
+    train_exact_condition_epoch,
+)
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 from .xc_hole import HoleResidualResult, NormalizedResidualHoleAttention, weighted_normalize_rows
 
 __all__ = [
     "ACHAFunctionalCore",
+    "AnalyticConditionCase",
     "ACHAXCHoleFunctionalCore",
+    "ACHALowRankFunctionalCore",
     "AtomCenteredFactorizedAttentionBlock",
     "B3LYPCoefficients",
     "ConstrainedAttentionFunctionalCore",
@@ -88,12 +108,16 @@ __all__ = [
     "GridFunctionalDerivatives",
     "HARTREE_TO_KCAL_PER_MOL",
     "HoleResidualResult",
+    "LowRankCouplingConstantTransport",
+    "LowRankPairResult",
+    "PhysicalCoulombOperator",
     "LearnedDampedDispersion",
     "NonlocalIntegralAttention",
     "NormalizedResidualHoleAttention",
     "Paper2025ADFunctionalCore",
     "Paper2026B3LYPAttFFunctionalCore",
     "ReactionMetrics",
+    "SelfConsistentTargets",
     "SparseSpinPairEnergyResult",
     "SpinPairDensityResult",
     "SpinResolvedPairDensityTransport",
@@ -106,8 +130,12 @@ __all__ = [
     "evaluate_acha_xc_on_pyscf_grid",
     "block_marginal_error",
     "constrained_enhancement_energy_density",
+    "cell_averaged_coulomb_diagonal",
+    "coupling_constant_cusp_prior",
     "evaluate_reactions",
+    "exact_condition_loss",
     "grid_functional_derivatives",
+    "gauss_legendre_coupling_constants",
     "integrate_xc_energy",
     "iter_tae25_records",
     "hole_charge",
@@ -115,10 +143,12 @@ __all__ = [
     "lda_correlation_per_particle_pz81",
     "lda_exchange_per_particle",
     "metrics_from_predictions",
+    "make_analytic_condition_cases",
     "molecule_record_id",
     "molecule_total_energy",
     "make_acha_uks",
     "paper2025_postprocess",
+    "physical_coulomb_kernel",
     "pyscf_mgga_grid_inputs",
     "preprocess_constrained_enhancement_features",
     "preprocess_2025_features",
@@ -134,9 +164,13 @@ __all__ = [
     "spin_channel_masses",
     "spin_lda_xc_energy_density",
     "spin_lda_exchange_energy_density",
+    "self_consistent_supervision_loss",
+    "self_consistent_target_from_record",
     "total_hole_charge",
     "train_reaction_epoch",
+    "train_exact_condition_epoch",
     "ueg_opposite_spin_cusp_prior_factor",
+    "ueg_opposite_spin_coupling_average_prior_factor",
     "ueg_same_spin_exchange_factor",
     "validate_reaction_dataset",
     "weighted_normalize_rows",

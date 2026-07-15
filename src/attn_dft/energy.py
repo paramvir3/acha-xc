@@ -31,6 +31,8 @@ class XCResult:
     dispersion_energy: torch.Tensor | None
     total_xc_energy: torch.Tensor
     hole_residual_energy: torch.Tensor | None = None
+    pair_interaction_energy: torch.Tensor | None = None
+    hartree_energy: torch.Tensor | None = None
 
 
 def lda_exchange_per_particle(rho: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.Tensor:
