@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from attn_dft import ACHAXCHoleFunctionalCore, grid_functional_derivatives
+from attn_dft import ACHARadialHoleFunctional, grid_functional_derivatives
 
 
 def _positions(n_grid: int) -> torch.Tensor:
@@ -32,10 +32,10 @@ class VxcDerivativeTests(unittest.TestCase):
         }
 
     def test_v2_grid_derivatives_are_finite_and_have_shapes(self):
-        model = ACHAXCHoleFunctionalCore(
-            hidden_dim=8,
+        model = ACHARadialHoleFunctional(
+            hidden_dim=16,
             num_layers=1,
-            sinkhorn_iterations=180,
+            nonlocal_mode="local",
             use_dispersion=False,
         ).to(torch.float64)
         inputs = self._inputs()
@@ -55,10 +55,10 @@ class VxcDerivativeTests(unittest.TestCase):
             self.assertTrue(torch.isfinite(value).all())
 
     def test_v_rho_matches_central_finite_difference(self):
-        model = ACHAXCHoleFunctionalCore(
-            hidden_dim=8,
+        model = ACHARadialHoleFunctional(
+            hidden_dim=16,
             num_layers=1,
-            sinkhorn_iterations=220,
+            nonlocal_mode="local",
             use_dispersion=False,
         ).to(torch.float64)
         inputs = self._inputs()
@@ -78,10 +78,10 @@ class VxcDerivativeTests(unittest.TestCase):
         self.assertLess(float((finite_difference - autograd_derivative).abs()), 3.0e-4)
 
     def test_zero_weight_derivatives_are_rejected(self):
-        model = ACHAXCHoleFunctionalCore(
-            hidden_dim=8,
+        model = ACHARadialHoleFunctional(
+            hidden_dim=16,
             num_layers=1,
-            sinkhorn_iterations=80,
+            nonlocal_mode="local",
             use_dispersion=False,
         ).to(torch.float64)
         inputs = self._inputs()

@@ -114,6 +114,53 @@ LIEB_OXFORD_FACTOR = 2.273
 _CHANNELS = ("uu", "dd", "ud", "du")
 
 
+def gauss_legendre_coupling_constants(
+    n_nodes: int,
+    *,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    r"""Gauss-Legendre quadrature nodes and weights on ``[0, 1]``.
+
+    Used for the adiabatic-connection average
+    ``\bar P = \int_0^1 P_\lambda d\lambda \approx \sum_q w_q P_{\lambda_q}``
+    and, here, for the coupling-averaged cusp target of
+    :func:`coupling_averaged_cusp_ratio`.
+    """
+
+    if n_nodes == 1:
+        nodes = torch.tensor([0.5], dtype=dtype, device=device)
+        weights = torch.tensor([1.0], dtype=dtype, device=device)
+    elif n_nodes == 2:
+        nodes = torch.tensor(
+            [0.2113248654051871, 0.7886751345948129], dtype=dtype, device=device
+        )
+        weights = torch.tensor([0.5, 0.5], dtype=dtype, device=device)
+    elif n_nodes == 3:
+        nodes = torch.tensor(
+            [0.1127016653792583, 0.5, 0.8872983346207417], dtype=dtype, device=device
+        )
+        weights = torch.tensor(
+            [0.2777777777777778, 0.4444444444444444, 0.2777777777777778],
+            dtype=dtype,
+            device=device,
+        )
+    elif n_nodes == 4:
+        nodes = torch.tensor(
+            [0.0694318442029737, 0.3300094782075719, 0.6699905217924281, 0.9305681557970262],
+            dtype=dtype,
+            device=device,
+        )
+        weights = torch.tensor(
+            [0.1739274225687269, 0.3260725774312731, 0.3260725774312731, 0.1739274225687269],
+            dtype=dtype,
+            device=device,
+        )
+    else:
+        raise ValueError("n_nodes must be one of 1, 2, 3, or 4")
+    return nodes, weights
+
+
 def fermi_hole_shape_factor(x: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.Tensor:
     """Return ``f(x) = 3 j_1(x)/x`` with a stable small-``x`` series."""
 
@@ -165,7 +212,7 @@ def make_radial_hole_basis(
     gaussian_range: tuple[float, float] = (0.15, 12.0),
     shell_range: tuple[float, float] = (0.15, 8.0),
     slater_range: tuple[float, float] = (0.6, 6.0),
-    dtype: torch.dtype = torch.float64,
+    dtype: torch.dtype | None = None,
 ) -> RadialHoleBasis:
     r"""Build the default unit-charge radial basis.
 
@@ -190,6 +237,8 @@ def make_radial_hole_basis(
 
     if min(n_gaussian, n_shell, n_slater) < 1:
         raise ValueError("each basis family needs at least one exponent")
+    if dtype is None:
+        dtype = torch.get_default_dtype()
 
     def geometric(bounds: tuple[float, float], count: int) -> torch.Tensor:
         low, high = bounds
@@ -484,11 +533,22 @@ class LocalRadialHoleTransport(nn.Module):
     ) -> None:
         super().__init__()
         from .attention import ResidualMLP  # local import avoids an import cycle
-        from .low_rank import gauss_legendre_coupling_constants
 
         if max_log_scale < 0.0 or deviation_scale < 0.0:
             raise ValueError("bounding scales must be non-negative")
         basis = basis if basis is not None else make_radial_hole_basis()
+        # Register the basis in the module's own floating dtype.  Hard-coding
+        # float64 here leaves a module whose parameters are float32 and whose
+        # buffers are float64, which fails on the first contraction; and
+        # nn.Module.float()/.double() then cannot repair it consistently.
+        parameter_dtype = torch.get_default_dtype()
+        basis = RadialHoleBasis(
+            energy_moment=basis.energy_moment.to(parameter_dtype),
+            on_top=basis.on_top.to(parameter_dtype),
+            on_top_slope=basis.on_top_slope.to(parameter_dtype),
+            kinds=basis.kinds,
+            exponents=basis.exponents.to(parameter_dtype),
+        )
         self.gate_scale = gate_scale
         self.max_log_scale = max_log_scale
         self.deviation_scale = deviation_scale
@@ -501,7 +561,9 @@ class LocalRadialHoleTransport(nn.Module):
         self.register_buffer("basis_on_top", basis.on_top)
         self.register_buffer("basis_on_top_slope", basis.on_top_slope)
         self.register_buffer("basis_exponents", basis.exponents)
-        nodes, weights = gauss_legendre_coupling_constants(n_coupling_nodes)
+        nodes, weights = gauss_legendre_coupling_constants(
+            n_coupling_nodes, dtype=parameter_dtype
+        )
         self.register_buffer("lambda_nodes", nodes)
         self.register_buffer("lambda_weights", weights)
 
