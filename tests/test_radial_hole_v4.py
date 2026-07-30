@@ -73,7 +73,10 @@ class RadialBasisTests(unittest.TestCase):
         tabulated moments and the asymptotic form of the Fermi hole.
         """
 
-        basis = make_radial_hole_basis()
+        # Request float64 explicitly: the basis otherwise follows the global
+        # default dtype so that a module's buffers match its parameters, and
+        # these analytic moments are checked to 1e-9.
+        basis = make_radial_hole_basis(dtype=torch.float64)
         x = torch.linspace(1.0e-9, cutoff, n_points, dtype=torch.float64)
         values = basis.evaluate(x)
         charge = 4.0 * math.pi * torch.trapz(x.pow(2).unsqueeze(-1) * values, x, dim=0)
@@ -259,6 +262,40 @@ class ExactConditionTests(unittest.TestCase):
         self.assertLess(float((below - at).abs().max()), 1.0e-5 * float(lda.abs().max()))
         derivative = (above - below) / (2.0 * eps * lda)
         self.assertLess(float((derivative - 1.0).abs().max()), 1.0e-4)
+
+
+class DtypeTests(unittest.TestCase):
+    def test_module_dtype_is_internally_consistent(self):
+        """Buffers must follow the module dtype, not a hard-coded float64.
+
+        The radial-basis moments are registered buffers.  If they are built in
+        float64 while the parameters follow a float32 default, the first
+        contraction fails and neither ``.float()`` nor ``.double()`` can repair
+        the mismatch afterwards.
+        """
+
+        original = torch.get_default_dtype()
+        try:
+            for dtype in (torch.float32, torch.float64):
+                torch.set_default_dtype(dtype)
+                model = ACHARadialHoleFunctional(
+                    hidden_dim=8, num_layers=1, nonlocal_mode="local", use_dispersion=False
+                )
+                self.assertEqual(next(model.parameters()).dtype, dtype)
+                self.assertEqual(model.transport.basis_energy_moment.dtype, dtype)
+                self.assertEqual(model.transport.lambda_nodes.dtype, dtype)
+                n = 16
+                out = model(
+                    rho_up=torch.rand(n) + 0.2, rho_down=torch.rand(n) + 0.2,
+                    grad_rho_up=torch.randn(n, 3) * 0.05,
+                    grad_rho_down=torch.randn(n, 3) * 0.05,
+                    tau_up=torch.rand(n) + 0.1, tau_down=torch.rand(n) + 0.1,
+                    grid_positions=torch.randn(n, 3),
+                    quadrature_weights=torch.rand(n) * 0.1 + 0.05,
+                )
+                self.assertTrue(torch.isfinite(out.total_xc_energy))
+        finally:
+            torch.set_default_dtype(original)
 
 
 class VacuumBehaviourTests(unittest.TestCase):

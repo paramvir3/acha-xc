@@ -11,8 +11,7 @@ except ImportError:
     PYSCF_AVAILABLE = False
 
 from attn_dft import (
-    ACHALowRankFunctionalCore,
-    ACHAXCHoleFunctionalCore,
+    ACHARadialHoleFunctional,
     assemble_gks_xc_matrix,
     make_acha_uks,
 )
@@ -82,14 +81,10 @@ class PySCFInterfaceTests(unittest.TestCase):
             spin=1,
             verbose=0,
         )
-        model = ACHAXCHoleFunctionalCore(
-            hidden_dim=4,
+        model = ACHARadialHoleFunctional(
+            hidden_dim=8,
             num_layers=1,
-            sinkhorn_iterations=40,
-            pair_cutoff=1.0e6,
-            use_sparse_pair_transport=True,
-            sparse_pair_chunk_size=64,
-            use_uniform_limit_correction=False,
+            nonlocal_mode="local",
             use_dispersion=False,
         ).double()
         mf = make_acha_uks(
@@ -97,7 +92,7 @@ class PySCFInterfaceTests(unittest.TestCase):
             model,
             grid_level=0,
             conv_tol=1.0e-6,
-            max_cycle=12,
+            max_cycle=20,
             damping=0.2,
             diis=True,
         )
@@ -106,42 +101,6 @@ class PySCFInterfaceTests(unittest.TestCase):
         energy = mf.kernel()
         self.assertTrue(mf.converged)
         self.assertTrue(np.isfinite(energy))
-
-    @unittest.skipUnless(PYSCF_AVAILABLE, "PySCF is not installed")
-    def test_low_rank_pair_path_cancels_physical_pyscf_hartree_for_hydrogen(self):
-        mol = gto.M(
-            atom="H 0 0 0",
-            unit="Bohr",
-            basis="sto-3g",
-            charge=0,
-            spin=1,
-            verbose=0,
-        )
-        model = ACHALowRankFunctionalCore(
-            hidden_dim=4,
-            rank=2,
-            num_layers=1,
-            n_coupling_nodes=1,
-            sinkhorn_iterations=100,
-            coulomb_chunk_size=64,
-        ).double()
-        mf = make_acha_uks(
-            mol,
-            model,
-            grid_level=0,
-            conv_tol=1.0e-6,
-            max_cycle=12,
-            damping=0.2,
-            diis=True,
-        )
-        mf.grids.atom_grid = (6, 14)
-        mf.grids.prune = None
-        energy = mf.kernel()
-        hcore = mf.get_hcore()
-        dm = mf.make_rdm1()
-        one_electron = np.einsum("ij,ji->", dm[0] + dm[1], hcore).real
-        self.assertTrue(mf.converged)
-        self.assertLess(abs(energy - one_electron), 1.0e-7)
 
 
 if __name__ == "__main__":

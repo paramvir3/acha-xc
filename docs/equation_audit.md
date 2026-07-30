@@ -4,8 +4,10 @@ Audit date: 2026-07-31 (v4 revision).
 
 ## v4 Corrective Audit
 
-The recommended path is now `ACHARadialHoleFunctional` (v4). The grid-pair
-models v1--v3 are retained for ablation only.
+The recommended path is now `ACHARadialHoleFunctional` (v4). The grid-pair models v1--v3 have been **removed** from the package;
+the shipped code is v4 only. They remain in the version-control history,
+and the measured failures below are retained as the justification for the
+present design.
 
 ### What changed and why
 

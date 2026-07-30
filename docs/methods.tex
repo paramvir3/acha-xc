@@ -2700,6 +2700,11 @@ dispersion module, which remains minimal.
 
 \subsection{Earlier generations}
 
+The v1--v3 implementations have been \emph{removed} from the package; the
+shipped code is v4 only. They remain in the version-control history, and the
+no-go results of Sec.~\ref{sec:v3_nogo} are retained here because they are the
+justification for the present design rather than a description of shipped code.
+
 Sections~\ref{sec:v3_nogo} record measured failures of the grid-pair route:
 v3 has no uniform-gas limit for any parameter value
 (Eq.~\eqref{eq:v3_fermi_amaldi}), is size inconsistent by
@@ -2715,8 +2720,8 @@ accuracy at \(N_\sigma=3.2,10.8,25.6,50.0\)), so the default \(R=24\) suffices
 for roughly three electrons. Its \(O(N_g^2)\) contraction also makes training
 on molecular grids impractical: \(6.2\,\mathrm{s}\) for \(2\times10^5\) points
 in v4, against an extrapolated \(\sim\!1.4\,\mathrm{h}\) per energy-and-gradient
-evaluation in v3. v1--v3 are retained for ablation and backward compatibility
-only.
+evaluation in v3. v1--v3 have been removed from the package and survive only in the
+version-control history.
 
 A defect corrected in this revision affected every generation: the same-spin
 transport kernel is defined with a vanishing diagonal

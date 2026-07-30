@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from attn_dft import ACHAFunctionalCore
+from attn_dft import ACHARadialHoleFunctional
 from attn_dft.training import (
     evaluate_reactions,
     reaction_batch_predictions,
@@ -60,12 +60,11 @@ class TrainingUtilitiesTests(unittest.TestCase):
     def test_reaction_prediction_and_training_step_are_finite(self):
         torch.manual_seed(41)
         dataset = self._dataset()
-        model = ACHAFunctionalCore(
-            hidden_dim=8,
+        model = ACHARadialHoleFunctional(
+            hidden_dim=16,
             num_layers=1,
             nonlocal_mode="local",
             use_dispersion=False,
-            hole_hidden_dim=8,
         )
         predictions, references = reaction_batch_predictions(
             model,

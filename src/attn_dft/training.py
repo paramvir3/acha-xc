@@ -9,7 +9,7 @@ from typing import Any
 import torch
 
 from .constants import HARTREE_TO_KCAL_PER_MOL
-from .model import ACHAFunctionalCore
+from .model import ACHARadialHoleFunctional
 
 REQUIRED_MOLECULE_FIELDS = (
     "base_energy",
@@ -89,7 +89,7 @@ def _long_tensor(value: Any, device: torch.device) -> torch.Tensor:
 
 
 def molecule_total_energy(
-    model: ACHAFunctionalCore,
+    model: ACHARadialHoleFunctional,
     record: dict[str, Any],
 ) -> torch.Tensor:
     """Evaluate ``E_base + E_xc`` for one frozen-density molecular record."""
@@ -109,15 +109,13 @@ def molecule_total_energy(
     }
     if "hf_exchange_energy" in record and record["hf_exchange_energy"] is not None:
         kwargs["hf_exchange_energy"] = _float_tensor(record["hf_exchange_energy"], device, dtype)
-    if getattr(model, "uses_external_hartree", False) and record.get("hartree_energy") is not None:
-        kwargs["hartree_energy"] = _float_tensor(record["hartree_energy"], device, dtype)
     output = model(**kwargs)
     base_energy = _float_tensor(record["base_energy"], device, dtype)
     return base_energy + output.total_xc_energy
 
 
 def reaction_prediction(
-    model: ACHAFunctionalCore,
+    model: ACHARadialHoleFunctional,
     molecules: dict[str, dict[str, Any]],
     reaction: dict[str, Any],
     cache: dict[str, torch.Tensor] | None = None,
@@ -136,7 +134,7 @@ def reaction_prediction(
 
 
 def reaction_batch_predictions(
-    model: ACHAFunctionalCore,
+    model: ACHARadialHoleFunctional,
     dataset: dict[str, Any],
     reactions: list[dict[str, Any]],
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -200,7 +198,7 @@ def metrics_from_predictions(
 
 
 def train_reaction_epoch(
-    model: ACHAFunctionalCore,
+    model: ACHARadialHoleFunctional,
     dataset: dict[str, Any],
     reactions: list[dict[str, Any]],
     optimizer: torch.optim.Optimizer,
@@ -250,7 +248,7 @@ def train_reaction_epoch(
 
 @torch.no_grad()
 def evaluate_reactions(
-    model: ACHAFunctionalCore,
+    model: ACHARadialHoleFunctional,
     dataset: dict[str, Any],
     reactions: list[dict[str, Any]],
     batch_size: int = 16,

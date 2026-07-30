@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHAFunctionalCore
+from attn_dft import ACHARadialHoleFunctional
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,7 +47,7 @@ def make_molecule(index: int, n_grid: int, generator: torch.Generator) -> dict:
 
 
 @torch.no_grad()
-def molecule_total(model: ACHAFunctionalCore, record: dict) -> torch.Tensor:
+def molecule_total(model: ACHARadialHoleFunctional, record: dict) -> torch.Tensor:
     out = model(
         rho_up=record["rho_up"],
         rho_down=record["rho_down"],
@@ -73,15 +73,22 @@ def main() -> None:
         f"mol_{index}": make_molecule(index, args.n_grid, generator)
         for index in range(args.n_molecules)
     }
-    teacher = ACHAFunctionalCore(
+    # A randomized teacher: the heads are zero-initialized so the model starts
+    # exactly at its LSDA anchor, which would make every reaction energy zero.
+    teacher = ACHARadialHoleFunctional(
         hidden_dim=8,
         num_layers=1,
         nonlocal_mode="local",
         use_dispersion=False,
-        hole_hidden_dim=8,
     )
     with torch.no_grad():
-        teacher.hole.amplitude[-1].bias.fill_(0.25)
+        for head in (
+            teacher.transport.same_spin_head,
+            teacher.transport.opposite_spin_head,
+            teacher.transport.scale_head,
+        ):
+            head.weight.normal_(0.0, 0.5, generator=generator)
+            head.bias.normal_(0.0, 0.5, generator=generator)
     molecular_totals = {
         mol_id: molecule_total(teacher, record)
         for mol_id, record in molecules.items()
