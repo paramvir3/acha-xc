@@ -15,3 +15,9 @@ build/
 *.zip
 work/
 outputs/
+
+# LaTeX build artefacts
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*Notes.bib

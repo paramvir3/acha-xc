@@ -1,0 +1,413 @@
+r"""Staged objectives for constraint, frozen-density, and SCF supervision.
+
+Stage 1 rewrite
+---------------
+The previous analytic stage built two cases on **eight collinear points**
+spanning 2.4 bohr:
+
+* a "one electron" case whose target was evaluated with the same grid Coulomb
+  operator the model uses, so the loss was identically zero and produced no
+  gradient at all;
+* a "uniform gas" case that was in fact a two-electron 1-D chain fitted to a
+  thermodynamic-limit LSDA number;
+* both passing ``grad_rho = 0`` while ``rho`` varied over the grid, which is not
+  a density.
+
+This module replaces them with genuine three-dimensional cases carrying
+analytically known targets, and separates conditions that must be **fitted**
+from conditions that the v4 architecture satisfies **exactly** and should
+therefore only be **verified**.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from typing import Any
+
+import torch
+
+from .constants import PI
+from .energy import spin_lda_xc_energy_density
+
+#: Octahedral angular quadrature: exact for spherical harmonics through l = 3.
+_OCTAHEDRON = (
+    (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0),
+    (0.0, 1.0, 0.0), (0.0, -1.0, 0.0),
+    (0.0, 0.0, 1.0), (0.0, 0.0, -1.0),
+)
+
+
+@dataclass(frozen=True)
+class AnalyticConditionCase:
+    """An analytic density case with a known exact XC energy.
+
+    ``role`` is ``"fit"`` for conditions the architecture does not satisfy by
+    construction, and ``"verify"`` for conditions it does.  Training on a
+    condition that is exact by construction wastes capacity and can only inject
+    noise, so those are asserted rather than optimized.
+    """
+
+    kind: str
+    inputs: dict[str, torch.Tensor]
+    target_xc_energy: torch.Tensor
+    role: str = "fit"
+    weight: float = 1.0
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SelfConsistentTargets:
+    """Optional reference observables for final self-consistent fitting.
+
+    The public TAE25 labels provide only ``energy``.  Density and force fields
+    are optional because they cannot be inferred from an energy-only dataset.
+    """
+
+    energy: torch.Tensor
+    density: torch.Tensor | None = None
+    forces: torch.Tensor | None = None
+
+
+def _radial_quadrature(
+    n_radial: int,
+    scale: float,
+    dtype: torch.dtype,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    r"""Gauss-Legendre radial grid under ``r = a t/(1-t)``, ``t \in (0,1)``.
+
+    The Jacobian is ``dr = a/(1-t)^2 dt``, so the spherical volume weight of
+    shell ``i`` is ``4 pi r_i^2 a/(1-t_i)^2 g_i``.  For exponential densities
+    this converges geometrically in ``n_radial``.
+    """
+
+    # Gauss-Legendre nodes on (0, 1) via the Golub-Welsch tridiagonal problem.
+    index = torch.arange(1, n_radial, dtype=torch.float64)
+    off = index / torch.sqrt(4.0 * index.pow(2) - 1.0)
+    companion = torch.diag(off, 1) + torch.diag(off, -1)
+    nodes, vectors = torch.linalg.eigh(companion)
+    weights = 2.0 * vectors[0, :].pow(2)
+    t = (0.5 * (nodes + 1.0)).to(dtype=dtype, device=device)
+    gl = (0.5 * weights).to(dtype=dtype, device=device)
+    radius = scale * t / (1.0 - t)
+    jacobian = scale / (1.0 - t).pow(2)
+    return radius, 4.0 * PI * radius.pow(2) * jacobian * gl
+
+
+def _spherical_grid(
+    radius: torch.Tensor,
+    shell_weight: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Combine a radial grid with the octahedral angular rule."""
+
+    directions = torch.tensor(_OCTAHEDRON, dtype=radius.dtype, device=radius.device)
+    positions = (radius.view(-1, 1, 1) * directions.view(1, -1, 3)).reshape(-1, 3)
+    weights = (shell_weight.view(-1, 1) / len(_OCTAHEDRON)).expand(-1, len(_OCTAHEDRON))
+    return positions, weights.reshape(-1)
+
+
+def hydrogenic_one_electron_density(
+    atomic_number: float,
+    n_radial: int = 48,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> dict[str, torch.Tensor]:
+    r"""Exact hydrogenic 1s one-electron density on a spherical quadrature.
+
+    .. math::
+
+        n(r) = \frac{Z^3}{\pi}e^{-2Zr},\qquad
+        |\nabla n| = 2Z n,\qquad
+        \tau = \tau_W = \frac{|\nabla n|^2}{8n},
+
+    so the iso-orbital indicator is ``alpha = 0`` exactly -- the correct
+    signature of a single-orbital region.  Unlike the previous stage-1 case the
+    gradient and kinetic energy density are *consistent* with the density.
+    """
+
+    device = torch.device(device)
+    z = float(atomic_number)
+    if z <= 0.0:
+        raise ValueError("atomic_number must be positive")
+    radius, shell_weight = _radial_quadrature(n_radial, 1.0 / z, dtype, device)
+    positions, weights = _spherical_grid(radius, shell_weight)
+    r = torch.linalg.norm(positions, dim=-1)
+    rho = (z**3 / PI) * torch.exp(-2.0 * z * r)
+    unit = positions / torch.clamp(r.unsqueeze(-1), min=1.0e-30)
+    grad = -2.0 * z * rho.unsqueeze(-1) * unit
+    tau = grad.pow(2).sum(-1) / (8.0 * torch.clamp(rho, min=1.0e-300))
+    zero = torch.zeros_like(grad)
+    return {
+        "rho_up": rho,
+        "rho_down": torch.zeros_like(rho),
+        "grad_rho_up": grad,
+        "grad_rho_down": zero,
+        "tau_up": tau,
+        "tau_down": torch.zeros_like(tau),
+        "grid_positions": positions,
+        "quadrature_weights": weights,
+    }
+
+
+def uniform_gas_cell(
+    rho_up: float,
+    rho_down: float,
+    n_side: int = 5,
+    box: float = 4.0,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> dict[str, torch.Tensor]:
+    """A genuinely uniform three-dimensional cell: ``s = 0`` and ``alpha = 1``."""
+
+    device = torch.device(device)
+    axis = torch.arange(n_side, dtype=dtype, device=device) * (box / n_side)
+    positions = torch.stack(torch.meshgrid(axis, axis, axis, indexing="ij"), dim=-1).reshape(-1, 3)
+    n_grid = positions.shape[0]
+    weights = torch.full((n_grid,), (box / n_side) ** 3, dtype=dtype, device=device)
+    up = torch.full((n_grid,), float(rho_up), dtype=dtype, device=device)
+    down = torch.full((n_grid,), float(rho_down), dtype=dtype, device=device)
+    prefactor = 0.3 * (6.0 * PI**2) ** (2.0 / 3.0)
+    return {
+        "rho_up": up,
+        "rho_down": down,
+        "grad_rho_up": torch.zeros(n_grid, 3, dtype=dtype, device=device),
+        "grad_rho_down": torch.zeros(n_grid, 3, dtype=dtype, device=device),
+        "tau_up": prefactor * up.pow(5.0 / 3.0),
+        "tau_down": prefactor * down.pow(5.0 / 3.0),
+        "grid_positions": positions,
+        "quadrature_weights": weights,
+    }
+
+
+def make_analytic_condition_cases(
+    atomic_numbers: tuple[float, ...] = (1.0, 2.0, 4.0),
+    fractional_spins: tuple[float, ...] = (0.0, 0.25, 0.5),
+    uniform_cells: tuple[tuple[float, float], ...] = ((0.0625, 0.0625), (0.05, 0.01)),
+    n_radial: int = 48,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> tuple[AnalyticConditionCase, ...]:
+    r"""Build analytic cases with exactly known XC energies.
+
+    ``one_electron``
+        Hydrogenic 1s densities.  A one-electron system has no correlation and
+        its exchange cancels its self-repulsion exactly, so
+
+        .. math:: E_{\rm xc}[n_{1s}^{Z}] = -E_{\rm H}[n_{1s}^{Z}] = -\tfrac{5}{16}Z .
+
+        Sweeping ``Z`` simultaneously enforces the self-interaction condition
+        and uniform coordinate scaling, because
+        :math:`n^{Z}(\mathbf r)=Z^3n^{1}(Z\mathbf r)` and the target is linear
+        in ``Z``.  Role: **fit** -- a hole that is local in ``u`` cannot satisfy
+        this by construction.
+
+    ``fractional_spin``
+        The same one-electron density split as ``((1-x)n, x n)``.  The exact
+        functional is independent of ``x``: this is the fractional-spin
+        constancy condition whose violation *is* static-correlation error.
+        Role: **fit**, implemented as a variance penalty against ``x = 0``.
+
+    ``uniform_gas``
+        Genuinely uniform 3-D cells with ``s = 0``, ``alpha = 1``.  Role:
+        **verify** -- v4 satisfies the LSDA limit by construction, so fitting it
+        would only inject noise.
+    """
+
+    cases: list[AnalyticConditionCase] = []
+    for z in atomic_numbers:
+        inputs = hydrogenic_one_electron_density(z, n_radial=n_radial, dtype=dtype, device=device)
+        cases.append(
+            AnalyticConditionCase(
+                kind="one_electron",
+                inputs=inputs,
+                target_xc_energy=torch.tensor(-5.0 * z / 16.0, dtype=dtype, device=device),
+                role="fit",
+                metadata={"atomic_number": z, "exact": "-5Z/16 = -E_H[n_1s]"},
+            )
+        )
+    base = hydrogenic_one_electron_density(1.0, n_radial=n_radial, dtype=dtype, device=device)
+    for fraction in fractional_spins:
+        inputs = dict(base)
+        total = base["rho_up"]
+        inputs["rho_up"] = (1.0 - fraction) * total
+        inputs["rho_down"] = fraction * total
+        inputs["grad_rho_up"] = (1.0 - fraction) * base["grad_rho_up"]
+        inputs["grad_rho_down"] = fraction * base["grad_rho_up"]
+        inputs["tau_up"] = (1.0 - fraction) * base["tau_up"]
+        inputs["tau_down"] = fraction * base["tau_up"]
+        cases.append(
+            AnalyticConditionCase(
+                kind="fractional_spin",
+                inputs=inputs,
+                target_xc_energy=torch.tensor(-5.0 / 16.0, dtype=dtype, device=device),
+                role="fit",
+                metadata={"fraction": fraction, "exact": "independent of the spin fraction"},
+            )
+        )
+    for up, down in uniform_cells:
+        inputs = uniform_gas_cell(up, down, dtype=dtype, device=device)
+        target = torch.sum(
+            spin_lda_xc_energy_density(inputs["rho_up"], inputs["rho_down"])
+            * inputs["quadrature_weights"]
+        )
+        cases.append(
+            AnalyticConditionCase(
+                kind="uniform_gas",
+                inputs=inputs,
+                target_xc_energy=target.detach(),
+                role="verify",
+                metadata={"rho_up": up, "rho_down": down, "exact": "LSDA (Slater + PZ81)"},
+            )
+        )
+    return tuple(cases)
+
+
+def _spin_swapped(inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    swapped = dict(inputs)
+    swapped["rho_up"], swapped["rho_down"] = inputs["rho_down"], inputs["rho_up"]
+    swapped["grad_rho_up"], swapped["grad_rho_down"] = (
+        inputs["grad_rho_down"],
+        inputs["grad_rho_up"],
+    )
+    swapped["tau_up"], swapped["tau_down"] = inputs["tau_down"], inputs["tau_up"]
+    return swapped
+
+
+def exact_condition_loss(
+    model: torch.nn.Module,
+    cases: tuple[AnalyticConditionCase, ...],
+    spin_swap_weight: float = 1.0,
+    include_verify_cases: bool = False,
+) -> torch.Tensor:
+    """Fit the conditions the architecture does not satisfy by construction.
+
+    ``verify``-role cases are excluded by default; use
+    :func:`verify_exact_conditions` to assert them instead.
+    """
+
+    losses: list[torch.Tensor] = []
+    for case in cases:
+        if case.role != "fit" and not include_verify_cases:
+            continue
+        energy = model(**case.inputs).total_xc_energy
+        losses.append(case.weight * (energy - case.target_xc_energy).pow(2))
+        if spin_swap_weight > 0.0:
+            swapped = model(**_spin_swapped(case.inputs)).total_xc_energy
+            losses.append(spin_swap_weight * (energy - swapped).pow(2))
+    if not losses:
+        raise ValueError("no fittable analytic conditions were supplied")
+    return torch.stack(losses).mean()
+
+
+@torch.no_grad()
+def verify_exact_conditions(
+    model: torch.nn.Module,
+    cases: tuple[AnalyticConditionCase, ...],
+) -> dict[str, float]:
+    """Return the absolute residual of every analytic condition, in Hartree.
+
+    Conditions the architecture enforces exactly should return values at the
+    level of floating-point round-off; the rest are honest training diagnostics.
+    """
+
+    residuals: dict[str, float] = {}
+    counters: dict[str, int] = {}
+    for case in cases:
+        energy = model(**case.inputs).total_xc_energy
+        index = counters.get(case.kind, 0)
+        counters[case.kind] = index + 1
+        residuals[f"{case.kind}[{index}]"] = float((energy - case.target_xc_energy).abs())
+        swapped = model(**_spin_swapped(case.inputs)).total_xc_energy
+        residuals[f"{case.kind}[{index}].spin_swap"] = float((energy - swapped).abs())
+    return residuals
+
+
+@torch.no_grad()
+def size_consistency_error(
+    model: torch.nn.Module,
+    fragment_a: dict[str, torch.Tensor],
+    fragment_b: dict[str, torch.Tensor],
+    separation: float = 1000.0,
+) -> float:
+    r"""Return ``E_xc(A + B) - E_xc(A) - E_xc(B)`` at large separation.
+
+    Any functional benchmarked on atomization energies must return zero here.
+    A grid-pair transport whose marginals use the *global* electron count does
+    not: an electron on ``A`` is forced to pair with electrons on ``B``, and the
+    error saturates at a finite value instead of decaying.
+    """
+
+    shifted = dict(fragment_b)
+    offset = torch.zeros(3, dtype=fragment_b["grid_positions"].dtype)
+    offset[0] = separation
+    shifted["grid_positions"] = fragment_b["grid_positions"] + offset
+    if "atom_positions" in fragment_b and fragment_b["atom_positions"] is not None:
+        shifted["atom_positions"] = fragment_b["atom_positions"] + offset
+    combined = {}
+    for key in fragment_a:
+        if key == "atom_positions" and fragment_a.get(key) is None:
+            combined[key] = None
+            continue
+        combined[key] = torch.cat([fragment_a[key], shifted[key]], dim=0)
+    total = model(**combined).total_xc_energy
+    return float(total - model(**fragment_a).total_xc_energy - model(**shifted).total_xc_energy)
+
+
+def train_exact_condition_epoch(
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    cases: tuple[AnalyticConditionCase, ...],
+    grad_clip: float | None = 1.0,
+) -> float:
+    """Run one analytic exact-condition pretraining update."""
+
+    model.train()
+    loss = exact_condition_loss(model, cases)
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    if grad_clip is not None:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    optimizer.step()
+    return float(loss.detach().cpu())
+
+
+def self_consistent_supervision_loss(
+    prediction: dict[str, torch.Tensor],
+    target: SelfConsistentTargets,
+    *,
+    density_weight: float = 1.0,
+    force_weight: float = 1.0,
+) -> torch.Tensor:
+    """Combine energy, density, and force losses from a differentiable SCF host.
+
+    This objective intentionally does not invent density or force labels.  A
+    caller may provide energy-only SKALA/TAE25 supervision now and add the
+    optional observables when a differentiable KS host or reference data is
+    available.
+    """
+
+    if "energy" not in prediction:
+        raise ValueError("self-consistent prediction must contain an energy tensor")
+    loss = (prediction["energy"] - target.energy).pow(2)
+    if target.density is not None:
+        if "density" not in prediction:
+            raise ValueError("density target was supplied but prediction has no density")
+        loss = loss + density_weight * torch.mean((prediction["density"] - target.density).pow(2))
+    if target.forces is not None:
+        if "forces" not in prediction:
+            raise ValueError("force target was supplied but prediction has no forces")
+        loss = loss + force_weight * torch.mean((prediction["forces"] - target.forces).pow(2))
+    return loss
+
+
+def self_consistent_target_from_record(record: dict[str, Any]) -> SelfConsistentTargets:
+    """Read optional SCF observables from a local training record."""
+
+    if "reference_energy" not in record:
+        raise ValueError("self-consistent record requires reference_energy")
+    return SelfConsistentTargets(
+        energy=torch.as_tensor(record["reference_energy"]),
+        density=None if record.get("reference_density") is None else torch.as_tensor(record["reference_density"]),
+        forces=None if record.get("reference_forces") is None else torch.as_tensor(record["reference_forces"]),
+    )

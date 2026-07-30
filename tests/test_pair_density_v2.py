@@ -166,9 +166,20 @@ class PairDensityV2Tests(unittest.TestCase):
             grid_positions=_positions(n_grid),
             quadrature_weights=weights,
         )
-        self.assertEqual(float(result.pair_residual_scale), 0.0)
-        self.assertEqual(float(result.cusp_residual_scale), 0.0)
-        self.assertLess(float((result.pair_mass - result.baseline_pair_mass).abs().max()), 1.0e-7)
+        # The residual gates are shifted sigmoids, not clamped parameters
+        # initialized at a boundary.  They start numerically at the analytic
+        # baseline, and -- unlike `clamp(x, min=0)` at x = 0 -- they keep a
+        # strictly positive gradient, so the neural residual branch can never be
+        # frozen off by a single negative update.
+        transport = _transport()
+        self.assertLess(float(result.pair_residual_scale), 3.0e-3)
+        self.assertLess(float(result.cusp_residual_scale), 3.0e-3)
+        self.assertGreater(float(result.pair_residual_scale), 0.0)
+        self.assertLess(float((result.pair_mass - result.baseline_pair_mass).abs().max()), 1.0e-4)
+        for logit in (transport.pair_residual_logit, transport.cusp_residual_logit):
+            probe = torch.sigmoid(logit)
+            (grad,) = torch.autograd.grad(probe, logit)
+            self.assertGreater(float(grad), 0.0)
 
     def test_sparse_pair_energy_matches_dense_full_support(self):
         torch.manual_seed(29)
@@ -277,6 +288,41 @@ class PairDensityV2Tests(unittest.TestCase):
         self.assertTrue(torch.isfinite(out.total_xc_energy))
         self.assertLess(sparse.n_same_spin_edges, n_grid * (n_grid - 1))
         self.assertLess(sparse.n_opposite_spin_edges, n_grid * n_grid)
+
+    def test_infeasible_screened_cross_support_is_rejected(self):
+        dtype = torch.float64
+        weights = torch.ones(4, dtype=dtype) / 4.0
+        rho_up = torch.tensor([3.6, 3.6, 0.4, 0.4], dtype=dtype)
+        rho_down = torch.tensor([0.4, 0.4, 3.6, 3.6], dtype=dtype)
+        gradient = torch.zeros(4, 3, dtype=dtype)
+        tau = torch.ones(4, dtype=dtype)
+        positions = torch.tensor(
+            [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [10.0, 0.0, 0.0], [10.01, 0.0, 0.0]],
+            dtype=dtype,
+        )
+        x_up, x_down = preprocess_constrained_enhancement_features(
+            rho_up, rho_down, gradient, gradient, tau, tau
+        )
+        transport = SpinResolvedPairDensityTransport(
+            in_dim=7,
+            hidden_dim=8,
+            num_layers=1,
+            sinkhorn_iterations=200,
+            pair_cutoff=0.1,
+        ).double()
+        with self.assertRaises(RuntimeError):
+            transport(
+                features_up=x_up,
+                features_down=x_down,
+                rho_up=rho_up,
+                rho_down=rho_down,
+                grad_rho_up=gradient,
+                grad_rho_down=gradient,
+                tau_up=tau,
+                tau_down=tau,
+                grid_positions=positions,
+                quadrature_weights=weights,
+            )
 
     def test_one_electron_pair_energy_cancels_hartree_self_energy(self):
         n_grid = 5

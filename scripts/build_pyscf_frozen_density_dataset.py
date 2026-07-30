@@ -47,7 +47,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--basis", default="def2-qzvp")
     parser.add_argument("--grid-level", default=5, type=int)
     parser.add_argument("--limit", default=None, type=int)
-    parser.add_argument("--dtype", default="float32", choices=["float32", "float64"])
+    # float64 is the default: v2/v3 cancel E_pair against E_H and v4 solves
+    # small linear systems pointwise; float32 noise exceeds chemical accuracy.
+    parser.add_argument("--dtype", default="float64", choices=["float64", "float32"])
     parser.add_argument("--max-memory", default=4000, type=int)
     parser.add_argument("--scf-conv-tol", default=1.0e-9, type=float)
     parser.add_argument("--scf-max-cycle", default=100, type=int)
@@ -116,6 +118,13 @@ def run_parent_pyscf(
     numint = mf._numint
     coords = mf.grids.coords
     weights = mf.grids.weights
+    positive_weight = weights > 0.0
+    if not np.any(positive_weight):
+        raise RuntimeError("PySCF grid has no positive quadrature weights")
+    # Remove only exactly zero Becke cells. Positive tail weights are retained
+    # because they contribute to electron number and pair-density marginals.
+    coords = coords[positive_weight]
+    weights = weights[positive_weight]
     ao = numint.eval_ao(mol, coords, deriv=1)
     rho_up = numint.eval_rho(mol, ao, dm[0], xctype="MGGA", hermi=1)
     rho_down = numint.eval_rho(mol, ao, dm[1], xctype="MGGA", hermi=1)
@@ -142,6 +151,7 @@ def run_parent_pyscf(
 
     return {
         "base_energy": torch.tensor(base_energy, dtype=dtype),
+        "hartree_energy": torch.tensor(e_hartree, dtype=dtype),
         "rho_up": torch.as_tensor(rho_up[0].copy(), dtype=dtype),
         "rho_down": torch.as_tensor(rho_down[0].copy(), dtype=dtype),
         "grad_rho_up": torch.as_tensor(rho_up[1:4].T.copy(), dtype=dtype),
@@ -153,6 +163,9 @@ def run_parent_pyscf(
         "hf_exchange_energy": torch.tensor(hf_exchange_energy, dtype=dtype),
         "atom_positions": torch.as_tensor(mol.atom_coords().copy(), dtype=dtype),
         "atomic_numbers": torch.as_tensor(mol.atom_charges().copy(), dtype=torch.long),
+        "charge": int(charge),
+        "multiplicity": int(multiplicity),
+        "basis": args.basis,
         "metadata": {
             "parent_total_energy": float(mf.e_tot),
             "parent_xc_energy": parent_xc_energy,

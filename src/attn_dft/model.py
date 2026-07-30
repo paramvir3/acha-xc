@@ -33,6 +33,12 @@ from .pair_density import (
     SpinPairDensityResult,
     SpinResolvedPairDensityTransport,
 )
+from .low_rank import LowRankCouplingConstantTransport
+from .radial_hole import (
+    LocalRadialHoleTransport,
+    RadialHoleBasis,
+    make_radial_hole_basis,
+)
 from .xc_hole import NormalizedResidualHoleAttention
 
 
@@ -59,8 +65,10 @@ class _EnhancementBranch(nn.Module):
         hidden_dim: int,
         nonlocal_block: nn.Module | None,
         num_layers: int = 2,
+        max_enhancement: float = 2.273,
     ) -> None:
         super().__init__()
+        self.max_enhancement = max_enhancement
         self.encoder = ResidualMLP(
             in_dim=in_dim,
             hidden_dim=hidden_dim,
@@ -101,7 +109,11 @@ class _EnhancementBranch(nn.Module):
             else:
                 h = h + self.nonlocal_block(h, grid_positions)
         logits = self.decoder(h).squeeze(-1)
-        return 2.0 / (1.0 + torch.exp(-logits / 2.0))
+        # Bounded enhancement factor.  The bound is the local Lieb-Oxford
+        # constant 2.273 rather than the arbitrary 2.0 used previously: the
+        # tighter value is not an exact condition, and using the true bound
+        # turns a numerical convenience into an enforced exact constraint.
+        return self.max_enhancement / (1.0 + torch.exp(-logits / 2.0))
 
 
 class Paper2025ADFunctionalCore(nn.Module):
@@ -647,10 +659,12 @@ class ACHAXCHoleFunctionalCore(nn.Module):
             if self.dispersion is not None and atomic_numbers is not None and atom_positions is not None:
                 dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
                 total = total + dispersion_energy
-            weight_sum = torch.clamp(quadrature_weights.sum(), min=torch.finfo(rho_up.dtype).eps)
-            energy_density = torch.ones_like(rho_up) * (total / weight_sum)
+            # The screened backend returns a scalar energy only.  Previously a
+            # uniform smear `E/sum(w)` was reported here, which is not an energy
+            # density anywhere -- it is nonzero in vacuum and would mislead any
+            # consumer that integrates or plots it.
             return XCResult(
-                energy_density=energy_density,
+                energy_density=None,
                 epsilon_xc=None,
                 semilocal_xc_energy=semilocal,
                 hf_exchange_energy=None,
@@ -691,6 +705,257 @@ class ACHAXCHoleFunctionalCore(nn.Module):
             dispersion_energy=dispersion_energy,
             total_xc_energy=total,
             hole_residual_energy=pair_result.residual_pair_xc_energy,
+        )
+
+
+class ACHALowRankFunctionalCore(nn.Module):
+    r"""ACHA-XC v3: coupling-constant low-rank pair transport.  **Legacy.**
+
+    The model returns ``E_pair - E_H`` as its XC energy.  When a physical
+    Hartree energy is supplied by an electronic-structure host, that same
+    Hartree definition is used in the subtraction, which makes the one-electron
+    self-interaction cancel against the host's own Coulomb matrix exactly.  That
+    property is genuinely elegant and is why the class is retained.
+
+    It is nevertheless **not** the recommended model, and must not be used for
+    production benchmarking.  Three defects are structural, not trainable:
+
+    #. **Size inconsistency.**  The Sinkhorn row target
+       ``m_{i sigma}(N_{sigma'} - delta)`` uses the *global* electron count, so
+       an electron on fragment ``A`` is forced to pair with electrons on a
+       distant fragment ``B``.  Measured on two fragments at 50/500/5000 bohr:
+       ``+629/+644/+646`` kcal/mol, saturating rather than decaying.
+    #. **No uniform-gas limit, for any parameter value.**  For a uniform density
+       every feature is identical at every grid point, so ``Phi_i`` is the same
+       vector everywhere, the kernel is exactly rank one, Sinkhorn returns the
+       uncorrelated product and ``E_xc = -E_H/N`` -- the Fermi-Amaldi value --
+       independent of ``theta``.  Measured at ``r_s = 1.24``: ``-1.873`` Ha
+       against the LSDA ``-3.394`` Ha, identical across random seeds.
+    #. **Hartree quadrature cancellation.**  ``E_pair`` and ``E_H`` are both
+       ``O(10-100)`` Ha and are differenced to obtain an ``O(1)`` Ha ``E_xc``.
+       A Becke grid cannot deliver that: for H2O the grid Hartree energy is off
+       by ``-7.7`` kcal/mol even on an unpruned level-4 grid (105k points), and
+       by ``+40`` to ``+5949`` kcal/mol with PySCF's default pruning.
+
+    Use :class:`ACHARadialHoleFunctional` (v4) instead: it satisfies all three
+    conditions exactly and costs ``O(N K)`` rather than ``O(N^2)``.
+    """
+
+    uses_external_hartree = True
+
+    def __init__(
+        self,
+        hidden_dim: int = 128,
+        rank: int = 24,
+        num_layers: int = 2,
+        n_coupling_nodes: int = 3,
+        sinkhorn_iterations: int = 300,
+        marginal_tolerance: float = 2.0e-6,
+        integer_spin_tolerance: float = 1.0e-2,
+        coulomb_chunk_size: int = 512,
+        use_dispersion: bool = False,
+    ) -> None:
+        super().__init__()
+        self.use_dispersion = use_dispersion
+        self.transport = LowRankCouplingConstantTransport(
+            in_dim=7,
+            hidden_dim=hidden_dim,
+            rank=rank,
+            num_layers=num_layers,
+            n_coupling_nodes=n_coupling_nodes,
+            sinkhorn_iterations=sinkhorn_iterations,
+            marginal_tolerance=marginal_tolerance,
+            integer_spin_tolerance=integer_spin_tolerance,
+            coulomb_chunk_size=coulomb_chunk_size,
+        )
+        self.dispersion = LearnedDampedDispersion() if use_dispersion else None
+
+    def forward(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        grid_positions: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        atom_positions: torch.Tensor | None = None,
+        atomic_numbers: torch.Tensor | None = None,
+        hf_exchange_energy: torch.Tensor | float | None = None,
+        hartree_energy: torch.Tensor | float | None = None,
+    ) -> XCResult:
+        del hf_exchange_energy
+        features_up, features_down = preprocess_constrained_enhancement_features(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+        )
+        result = self.transport(
+            features_up=features_up,
+            features_down=features_down,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grid_positions=grid_positions,
+            quadrature_weights=quadrature_weights,
+            atom_positions=atom_positions,
+        )
+        if hartree_energy is None:
+            hartree = result.hartree_energy
+        else:
+            hartree = torch.as_tensor(
+                hartree_energy,
+                dtype=result.pair_interaction_energy.dtype,
+                device=result.pair_interaction_energy.device,
+            )
+        total = result.pair_interaction_energy - hartree
+        dispersion_energy = None
+        if self.dispersion is not None and atom_positions is not None and atomic_numbers is not None:
+            dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
+            total = total + dispersion_energy
+        # v3 has no pointwise energy density: its energy is a grid-pair
+        # contraction.  Reporting a uniform smear would be actively misleading.
+        return XCResult(
+            energy_density=None,
+            epsilon_xc=None,
+            semilocal_xc_energy=total,
+            hf_exchange_energy=None,
+            dispersion_energy=dispersion_energy,
+            total_xc_energy=total,
+            pair_interaction_energy=result.pair_interaction_energy,
+            hartree_energy=hartree,
+        )
+
+
+class ACHARadialHoleFunctional(nn.Module):
+    r"""ACHA-XC v4: the recommended model.
+
+    The learned object is the coupling-constant-averaged exchange-correlation
+    hole in **relative coordinates**, :math:`\bar h^{\sigma\sigma'}(\mathbf r,u)`,
+    expanded in a fixed unit-charge radial basis with per-point coefficients
+    supplied by the attention stack.  Compared with the grid-pair transport of
+    v2/v3 this changes the complexity class and repairs three exact conditions:
+
+    ======================================  ============  ============
+    property                                v3            v4
+    ======================================  ============  ============
+    hole normalization                      exact         exact
+    same-spin Pauli on-top                  exact         exact
+    opposite-spin cusp                      diagnostic    enforced
+    uniform-gas limit                       **violated**  exact
+    size consistency                        **violated**  exact
+    Lieb-Oxford bound                       not imposed   enforced
+    exchange uniform scaling                broken        exact
+    cost                                    ``O(N^2)``    ``O(N K)``
+    Hartree-cancellation quadrature error   fatal         absent
+    ======================================  ============  ============
+
+    The one property v3 has exactly and v4 does not is the one-electron
+    self-interaction cancellation ``E_xc = -E_H``: a hole that is local in
+    ``u`` cannot reproduce ``\bar h(\mathbf r,u) = -n(\mathbf r+\mathbf u)``
+    for an arbitrary one-electron density.  In v4 the one-electron limit is a
+    *trained* condition, driven by the iso-orbital indicator ``alpha``, and is
+    reported honestly by :mod:`attn_dft.stages`.
+    """
+
+    uses_external_hartree = False
+
+    def __init__(
+        self,
+        hidden_dim: int = 128,
+        num_layers: int = 3,
+        nonlocal_mode: str = "attf",
+        attention_cutoff: float = 4.0,
+        n_coupling_nodes: int = 3,
+        gate_scale: float = 4.0,
+        max_log_scale: float = 0.5,
+        deviation_scale: float = 0.35,
+        basis: RadialHoleBasis | None = None,
+        enforce_lieb_oxford: bool = True,
+        exchange_only: bool = False,
+        use_dispersion: bool = True,
+    ) -> None:
+        super().__init__()
+        if nonlocal_mode not in {"attf", "local"}:
+            raise ValueError(
+                "v4 supports 'attf' (strictly local, size consistent) or 'local'. "
+                "Grid-global softmax attention is not size consistent and is not "
+                "offered here."
+            )
+        self.nonlocal_mode = nonlocal_mode
+        self.use_dispersion = use_dispersion
+        nonlocal_block = (
+            AtomCenteredFactorizedAttentionBlock(
+                embedding_dim=hidden_dim,
+                latent_dim=max(8, hidden_dim // 2),
+                cutoff=attention_cutoff,
+            )
+            if nonlocal_mode == "attf"
+            else None
+        )
+        self.transport = LocalRadialHoleTransport(
+            hidden_dim=hidden_dim,
+            num_layers=num_layers,
+            basis=basis if basis is not None else make_radial_hole_basis(),
+            gate_scale=gate_scale,
+            max_log_scale=max_log_scale,
+            deviation_scale=deviation_scale,
+            n_coupling_nodes=n_coupling_nodes,
+            nonlocal_block=nonlocal_block,
+            enforce_lieb_oxford=enforce_lieb_oxford,
+            exchange_only=exchange_only,
+        )
+        self.dispersion = LearnedDampedDispersion() if use_dispersion else None
+
+    def hole(self, **kwargs):
+        """Return the full :class:`~attn_dft.radial_hole.RadialHoleResult`."""
+
+        return self.transport(**kwargs)
+
+    def forward(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        grid_positions: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        atom_positions: torch.Tensor | None = None,
+        atomic_numbers: torch.Tensor | None = None,
+        hf_exchange_energy: torch.Tensor | float | None = None,
+    ) -> XCResult:
+        del hf_exchange_energy
+        use_nonlocal = self.transport.nonlocal_block is not None and atom_positions is not None
+        result = self.transport(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            quadrature_weights=quadrature_weights,
+            grid_positions=grid_positions if use_nonlocal else None,
+            atom_positions=atom_positions if use_nonlocal else None,
+        )
+        total = result.xc_energy
+        dispersion_energy = None
+        if self.dispersion is not None and atomic_numbers is not None and atom_positions is not None:
+            dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
+            total = total + dispersion_energy
+        rho = torch.clamp(rho_up + rho_down, min=torch.finfo(rho_up.dtype).eps)
+        return XCResult(
+            energy_density=result.xc_energy_density,
+            epsilon_xc=result.xc_energy_density / rho,
+            semilocal_xc_energy=result.xc_energy,
+            hf_exchange_energy=None,
+            dispersion_energy=dispersion_energy,
+            total_xc_energy=total,
+            hole_residual_energy=result.xc_energy - result.baseline_xc_energy,
         )
 
 

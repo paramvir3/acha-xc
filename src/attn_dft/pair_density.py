@@ -11,6 +11,7 @@ from torch import nn
 from .attention import ResidualMLP
 from .constants import DEFAULT_EPS, PI
 from .kernels import pairwise_distances
+from .low_rank import coupling_constant_cusp_prior, gauss_legendre_coupling_constants
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,36 @@ def ueg_opposite_spin_cusp_prior_factor(
     return torch.clamp(factor, min=eps)
 
 
+def ueg_opposite_spin_coupling_average_prior_factor(
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    distances: torch.Tensor,
+    eps: float = DEFAULT_EPS,
+) -> torch.Tensor:
+    """Correct no-QMC prior for a coupling-constant-averaged pair factor.
+
+    The legacy ``ueg_opposite_spin_cusp_prior_factor`` is a full-interaction
+    (lambda=1) shape.  V2 models an averaged pair density, so it must instead
+    use the quadrature average of factors satisfying
+    ``g'_lambda(0)=lambda*g_lambda(0)`` at each coupling strength.
+    """
+
+    nodes, weights = gauss_legendre_coupling_constants(
+        3,
+        dtype=distances.dtype,
+        device=distances.device,
+    )
+    average, _on_top, _slope = coupling_constant_cusp_prior(
+        rho_up=rho_up,
+        rho_down=rho_down,
+        distances=distances,
+        lambda_nodes=nodes,
+        lambda_weights=weights,
+        eps=eps,
+    )
+    return torch.clamp(average, min=eps)
+
+
 def _ueg_same_spin_exchange_factor_edges(
     rho_sigma: torch.Tensor,
     row_index: torch.Tensor,
@@ -178,6 +209,30 @@ def _ueg_opposite_spin_cusp_prior_factor_edges(
     cusp_length = torch.clamp((1.0 - g0) / torch.clamp(g0, min=eps), min=eps)
     factor = 1.0 - (1.0 - g0) * torch.exp(-edge_distances / cusp_length)
     return torch.clamp(factor, min=eps)
+
+
+def _ueg_opposite_spin_coupling_average_prior_factor_edges(
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    row_index: torch.Tensor,
+    col_index: torch.Tensor,
+    edge_distances: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    rho_total = torch.clamp(rho_up + rho_down, min=eps)
+    rs = (3.0 / (4.0 * PI * rho_total)).pow(1.0 / 3.0)
+    rs_pair = 0.5 * (rs[row_index] + rs[col_index])
+    g_star = torch.reciprocal(1.0 + rs_pair)
+    nodes, weights = gauss_legendre_coupling_constants(
+        3,
+        dtype=edge_distances.dtype,
+        device=edge_distances.device,
+    )
+    lam = nodes.unsqueeze(-1)
+    g0 = 1.0 - lam * (1.0 - g_star.unsqueeze(0))
+    beta = lam * g0 / torch.clamp(1.0 - g0, min=eps)
+    values = 1.0 - (1.0 - g0) * torch.exp(-beta * edge_distances.unsqueeze(0))
+    return torch.clamp(torch.sum(weights.unsqueeze(-1) * values, dim=0), min=eps)
 
 
 def nonuniformity_gate(
@@ -286,7 +341,7 @@ def _validate_inputs(
         raise ValueError("spin densities and quadrature weights must have the same shape")
     if torch.any(~torch.isfinite(quadrature_weights)):
         raise ValueError("quadrature_weights must be finite")
-    if torch.any(quadrature_weights <= DEFAULT_EPS):
+    if torch.any(quadrature_weights <= 0.0):
         raise ValueError("v2 pair-density transport requires strictly positive quadrature weights")
     if torch.any(rho_up < 0.0) or torch.any(rho_down < 0.0):
         raise ValueError("spin densities must be non-negative")
@@ -436,6 +491,18 @@ def _edge_rectangular_sinkhorn(
             min=eps,
         )
     values = left[row] * kernel * right[col]
+    row_value = _edge_scatter_sum(values, row, row_target.shape[0])
+    col_value = _edge_scatter_sum(values, col, col_target.shape[0])
+    scale = torch.clamp(torch.maximum(row_target.abs().max(), col_target.abs().max()), min=1.0)
+    marginal_error = torch.maximum(
+        (row_value - row_target).abs().max(),
+        (col_value - col_target).abs().max(),
+    )
+    if marginal_error > 2.0e-5 * scale:
+        raise RuntimeError(
+            "sparse pair-density Sinkhorn transport did not satisfy its marginals; "
+            "the screened support is infeasible or more iterations are required"
+        )
     return row, col, values, edge_position
 
 
@@ -470,6 +537,14 @@ def _rectangular_sinkhorn(
     block = left.unsqueeze(-1) * kernel * right.unsqueeze(0)
     output = torch.zeros_like(scores)
     output[row_active.nonzero(as_tuple=True)[0].unsqueeze(1), col_active.nonzero(as_tuple=True)[0]] = block
+    row_error = (output.sum(dim=-1) - row_target).abs().max()
+    col_error = (output.sum(dim=0) - col_target).abs().max()
+    scale = torch.clamp(torch.maximum(row_target.abs().max(), col_target.abs().max()), min=1.0)
+    if torch.maximum(row_error, col_error) > 2.0e-5 * scale:
+        raise RuntimeError(
+            "pair-density Sinkhorn transport did not satisfy its marginals; "
+            "the screened support is infeasible or more iterations are required"
+        )
     return output
 
 
@@ -562,6 +637,8 @@ class SpinResolvedPairDensityTransport(nn.Module):
         use_opposite_spin_ueg_prior: bool = True,
         pair_cutoff: float | None = None,
         max_pair_neighbors: int | None = None,
+        allow_fractional_spin: bool = True,
+        integer_spin_tolerance: float = 2.0e-4,
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
@@ -581,6 +658,8 @@ class SpinResolvedPairDensityTransport(nn.Module):
             raise ValueError("pair_cutoff must be positive when provided")
         if max_pair_neighbors is not None and max_pair_neighbors <= 0:
             raise ValueError("max_pair_neighbors must be positive when provided")
+        if integer_spin_tolerance <= 0.0:
+            raise ValueError("integer_spin_tolerance must be positive")
         self.hidden_dim = hidden_dim
         self.sinkhorn_iterations = sinkhorn_iterations
         self.range_separation_omega = range_separation_omega
@@ -593,6 +672,8 @@ class SpinResolvedPairDensityTransport(nn.Module):
         self.use_opposite_spin_ueg_prior = use_opposite_spin_ueg_prior
         self.pair_cutoff = pair_cutoff
         self.max_pair_neighbors = max_pair_neighbors
+        self.allow_fractional_spin = allow_fractional_spin
+        self.integer_spin_tolerance = integer_spin_tolerance
         self.eps = eps
         self.encoder = ResidualMLP(
             in_dim=in_dim,
@@ -613,13 +694,47 @@ class SpinResolvedPairDensityTransport(nn.Module):
             nn.SiLU(),
             nn.Linear(hidden_dim, 1),
         )
-        self.pair_residual_scale = nn.Parameter(torch.zeros(()))
-        self.cusp_residual_scale = nn.Parameter(torch.zeros(()))
+        # Residual gates.  These were previously ``clamp(param, 0, 1)`` with the
+        # parameter initialized exactly at the lower boundary.  ``clamp_min``
+        # backward passes gradient only where ``x >= min``, so the first update
+        # that pushed the parameter negative froze the whole neural residual at
+        # zero for the remainder of training, silently.  A shifted sigmoid is
+        # bounded in ``(0, 1)``, starts at ``sigmoid(-6) ~ 2.5e-3`` (numerically
+        # the analytic baseline) and has a strictly positive gradient
+        # everywhere, so the branch can never die.
+        self.pair_residual_logit = nn.Parameter(torch.full((), -6.0))
+        self.cusp_residual_logit = nn.Parameter(torch.full((), -6.0))
+
+    @property
+    def pair_residual_scale(self) -> torch.Tensor:
+        """Bounded, always-differentiable pair-residual gate in ``(0, 1)``."""
+
+        return torch.sigmoid(self.pair_residual_logit)
+
+    @property
+    def cusp_residual_scale(self) -> torch.Tensor:
+        """Bounded, always-differentiable cusp-residual gate in ``(0, 1)``."""
+
+        return torch.sigmoid(self.cusp_residual_logit)
 
     def _spin_features(self, features_up: torch.Tensor, features_down: torch.Tensor) -> torch.Tensor:
         encoded_up = self.encoder(features_up)
         encoded_down = self.encoder(features_down)
         return torch.stack([encoded_up, encoded_down], dim=0)
+
+    def _validate_spin_sector(self, spin_masses: torch.Tensor) -> None:
+        """Reject ensembles that the fixed-particle pair construction cannot represent."""
+
+        if self.allow_fractional_spin:
+            return
+        counts = spin_masses.sum(dim=-1)
+        if torch.any((counts - torch.round(counts)).abs() > self.integer_spin_tolerance):
+            values = ", ".join(f"{float(value):.8g}" for value in counts.detach().cpu())
+            raise ValueError(
+                "v2 pair transport is restricted to fixed integer spin sectors; "
+                f"received N_up,N_down=({values}). Use an explicit ensemble functional "
+                "for fractional-spin calculations."
+            )
 
     def _score_matrix(
         self,
@@ -648,7 +763,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         )
         if self.distance_gamma != 0.0:
             log_factor = log_factor - pair_gate * self.distance_gamma * pair_distances.pow(2)
-        residual_scale = torch.clamp(self.pair_residual_scale, min=0.0, max=1.0)
+        residual_scale = self.pair_residual_scale
         log_factor = residual_scale * log_factor
         return log_factor.reshape(2, n_grid, 2, n_grid), pair_distances
 
@@ -694,14 +809,14 @@ class SpinResolvedPairDensityTransport(nn.Module):
         )
         if self.distance_gamma != 0.0:
             log_factor = log_factor - pair_gate * self.distance_gamma * edge_distances.pow(2)
-        residual_scale = torch.clamp(self.pair_residual_scale, min=0.0, max=1.0)
+        residual_scale = self.pair_residual_scale
         return residual_scale * log_factor
 
     def _lambda_eff(self, h_spin: torch.Tensor, nonuniform_gate_values: torch.Tensor) -> torch.Tensor:
         raw = self.lambda_eff_head(h_spin).squeeze(-1)
         lambda_eff = torch.sigmoid(raw)
         gate = nonuniform_gate_values.unsqueeze(0)
-        scale = torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0)
+        scale = self.cusp_residual_scale
         return scale * gate * lambda_eff
 
     def _edge_kernel_sums(
@@ -793,7 +908,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         if row_target.sum() > self.eps:
             scores_ud = spin_masses[0, cross_row] * spin_masses[1, cross_col]
             if self.use_opposite_spin_ueg_prior:
-                scores_ud = scores_ud * _ueg_opposite_spin_cusp_prior_factor_edges(
+                scores_ud = scores_ud * _ueg_opposite_spin_coupling_average_prior_factor_edges(
                     rho_up=rho_spin[0],
                     rho_down=rho_spin[1],
                     row_index=cross_row,
@@ -890,7 +1005,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         col_target = spin_masses[1] * counts[0]
         base_ud = spin_masses[0].unsqueeze(1) * spin_masses[1].unsqueeze(0)
         if self.use_opposite_spin_ueg_prior:
-            base_ud = base_ud * ueg_opposite_spin_cusp_prior_factor(
+            base_ud = base_ud * ueg_opposite_spin_coupling_average_prior_factor(
                 rho_up=rho_spin[0],
                 rho_down=rho_spin[1],
                 distances=distances,
@@ -949,6 +1064,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         )
         lambda_eff = self._lambda_eff(h_spin, gate)
         spin_masses = spin_channel_masses(rho_up, rho_down, quadrature_weights)
+        self._validate_spin_sector(spin_masses)
         rho_spin = torch.stack([rho_up, rho_down], dim=0)
         hole_charge_targets = hole_charge_targets_from_spin_masses(spin_masses)
         same_edges = _chunked_support_edges(
@@ -1037,8 +1153,8 @@ class SpinResolvedPairDensityTransport(nn.Module):
             uniform_limit_weight=uniform_limit_weight,
             one_electron_weight=one_electron_weight,
             lambda_eff=lambda_eff,
-            pair_residual_scale=torch.clamp(self.pair_residual_scale, min=0.0, max=1.0),
-            cusp_residual_scale=torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0),
+            pair_residual_scale=self.pair_residual_scale,
+            cusp_residual_scale=self.cusp_residual_scale,
             n_grid=int(rho_up.shape[0]),
             n_same_spin_edges=int(same_edges[0].numel()),
             n_opposite_spin_edges=int(cross_edges[0].numel()),
@@ -1073,6 +1189,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         log_factor, _ = self._score_matrix(h_spin, distances, gate)
         lambda_eff = self._lambda_eff(h_spin, gate)
         spin_masses = spin_channel_masses(rho_up, rho_down, quadrature_weights)
+        self._validate_spin_sector(spin_masses)
         hole_charge_targets = hole_charge_targets_from_spin_masses(spin_masses)
         rho_spin = torch.stack([rho_up, rho_down], dim=0)
         pair_mass = self._build_pair_mass(
@@ -1158,6 +1275,6 @@ class SpinResolvedPairDensityTransport(nn.Module):
             uniform_limit_weight=uniform_limit_weight,
             one_electron_weight=one_electron_weight,
             lambda_eff=lambda_eff,
-            pair_residual_scale=torch.clamp(self.pair_residual_scale, min=0.0, max=1.0),
-            cusp_residual_scale=torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0),
+            pair_residual_scale=self.pair_residual_scale,
+            cusp_residual_scale=self.cusp_residual_scale,
         )
