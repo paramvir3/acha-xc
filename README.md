@@ -4,30 +4,93 @@
 
 ACHA-XC is a research codebase for neural exchange-correlation functionals built
 around an explicit adiabatic-connection hole representation. The recommended
-research model is **ACHA-XC v3**, which uses coupling-constant quadrature and
-positive low-rank pair transport rather than a dense grid-pair tensor.
+model is **ACHA-XC v4** (`ACHARadialHoleFunctional`), which represents the
+coupling-constant-averaged XC hole in *relative* coordinates
+`h(r, u)` and expands it in a fixed unit-charge radial basis with
+attention-driven per-point coefficients.
+
+In that representation every exact condition becomes a **pointwise linear
+constraint**, imposed exactly by closed-form projections, and the interaction
+integral over `u` is analytic. There is no pair quadrature, no softened Coulomb
+kernel and no Hartree subtraction.
 
 The project is not yet a trained production functional. Accuracy claims should
 be made only after training on comparable high-level reference data and testing
 on held-out post-SCF and self-consistent benchmarks.
 
+## Exact conditions, measured
+
+Every entry is verified in `tests/test_radial_hole_v4.py` with **randomized
+parameters** — these hold for any `theta`, not just at initialization.
+
+| condition | v4 residual | v3 (legacy) |
+| --- | --- | --- |
+| uniform-gas (LSDA) limit | `<= 9e-16 Eh` | **44.8 % error, for every `theta`** |
+| size consistency at 50–5000 bohr | `<= 9e-16 Eh` | **+646 kcal/mol, saturating** |
+| hole charge `4pi int u^2 h du = -delta` | `<= 2e-13` | exact |
+| same-spin Pauli on-top `h(r,0) = -n_s` | `<= 3e-13` | exact (but see note) |
+| coupling-averaged cusp ratio | `<= 5e-12` | *diagnostic only* |
+| exchange uniform scaling `E_x[n_g] = g E_x[n]` | `<= 1e-16` rel. | broken |
+| spin-label symmetry | `0` | exact |
+| local Lieb–Oxford `F_xc <= 2.273` | enforced | not imposed |
+| cost, 200k grid points (fwd+bwd) | **6.2 s** | `~1.4 h` (extrapolated) |
+
+> Note: v3's Pauli on-top was enforced in the Sinkhorn scaling but **violated in
+> the energy** — `low_rank_bilinear` summed the `i = j` term. Fixed in this
+> revision (`subtract_diagonal=True`).
+
+## Why v4 replaces grid-pair transport
+
+The v2/v3 models put the pair density on the grid-pair index `(i,j)`. Three
+defects follow structurally and cannot be trained away:
+
+1. **Size inconsistency.** The Sinkhorn marginal
+   `sum_j Gamma_{i s, j s'} = m_{i s}(N_{s'} - delta)` uses the *global*
+   electron count, so an electron on fragment A is forced to pair with electrons
+   on a distant fragment B.
+2. **No uniform-gas limit.** For a uniform density every feature is identical at
+   every grid point, so the low-rank kernel is exactly rank one, Sinkhorn returns
+   the uncorrelated product, and `E_xc = -E_H/N` (Fermi–Amaldi) for *every*
+   parameter value.
+3. **Hartree cancellation.** `E_xc = E_pair - E_H` differences two `O(10-100) Eh`
+   quantities. On H2O/def2-SVP the grid Hartree energy is off by `-7.7 kcal/mol`
+   on an unpruned level-4 grid (105k points) and by `+40` to `+5949 kcal/mol`
+   with PySCF's default pruning — while `int n` converges to `1e-7`.
+
+v4 fixes all three by changing the representation, and drops the cost from
+`O(N^2)` to `O(N K)` with `K ~ 12`.
+
+What v4 gives up: the exact one-electron cancellation `E_xc = -E_H`, which a
+hole local in `u` cannot satisfy by construction. It becomes a *trained*
+condition. After analytic pretraining alone:
+
+| Z | LSDA self-interaction error | ACHA-XC v4 | reduction |
+| --- | --- | --- | --- |
+| 1 | 22.14 mEh | 0.639 mEh | 35x |
+| 2 | 59.30 mEh | 1.269 mEh | 47x |
+| 4 | 139.91 mEh | 0.319 mEh | 439x |
+
+...with every constraint in the table above still satisfied to `1e-14 Eh`.
+
 ## Key Features
 
-- Positive low-rank spin-pair transport with checked integer-spin marginals.
-- Coupling-constant quadrature and the correct averaged opposite-spin cusp
-  target Σq `wq lambda_q g_lambda_q(0)`.
-- Physical `1/r` Coulomb quadrature with a cell-integrated diagonal, not an
-  adjustable softening length.
+- Local radial XC hole with **exact pointwise sum rules** by closed-form affine
+  and null-space projection — no Sinkhorn, no iteration, no penalty terms.
+- LSDA anchor built so that `G(s, alpha) = 0` gives `E_xc = E_xc^LSDA`
+  *identically*, for every parameter value.
+- Dimensionless bounded descriptors `(s, alpha, zeta, r_s)` mapped into
+  `[-1, 1]`; the exchange channel never sees `r_s`, which is what makes uniform
+  scaling exact.
+- Coupling-constant quadrature and the correct averaged cusp target
+  `sum_q w_q lambda_q g_q(0)`, imposed as a constraint rather than reported.
 - A measure-preserving latent transformer with `O(N_grid N_latent)` global
-  attention, rather than dense grid attention.
-- A PySCF path that uses `V_xc = V_pair - J`; hydrogen therefore cancels the
-  same physical Coulomb matrix that PySCF adds.
-- Three local-data stages: analytic-condition pretraining, frozen-density
-  SKALA/TAE25 fitting, and optional self-consistent observable supervision.
+  attention, and a strictly local atom-centered block for size consistency.
+- Analytic pretraining on hydrogenic densities with the exact target `-5Z/16`,
+  plus fractional-spin constancy. Conditions the architecture satisfies exactly
+  are *verified*, not fitted.
 
 The current Python namespace is `attn_dft`. The intended stable package name is
 `acha_xc` once the API is frozen.
-
 
 ## Install And Test
 
@@ -45,34 +108,47 @@ grid derivatives.
 
 ```python
 import torch
-from attn_dft import ACHALowRankFunctionalCore
+from attn_dft import ACHARadialHoleFunctional
 
-n = 12
-weights = torch.ones(n) / n
-rho_up = torch.rand(n, requires_grad=True) + 0.2
-rho_down = torch.rand(n) + 0.2
-# v3 represents fixed integer spin sectors; this example has N_up=2, N_down=1.
-rho_up = 2.0 * rho_up / torch.sum(weights * rho_up)
-rho_down = rho_down / torch.sum(weights * rho_down)
-model = ACHALowRankFunctionalCore(
-    hidden_dim=32,
-    num_layers=1,
-    sinkhorn_iterations=120,
-    use_dispersion=False,
+torch.set_default_dtype(torch.float64)   # required: see "Precision" below
+n = 64
+model = ACHARadialHoleFunctional(
+    hidden_dim=128, num_layers=3, nonlocal_mode="attf", use_dispersion=False
 )
 
 out = model(
-    rho_up=rho_up,
-    rho_down=rho_down,
+    rho_up=torch.rand(n) + 0.2,
+    rho_down=torch.rand(n) + 0.2,
     grad_rho_up=torch.randn(n, 3) * 0.05,
     grad_rho_down=torch.randn(n, 3) * 0.05,
     tau_up=torch.rand(n) + 0.1,
     tau_down=torch.rand(n) + 0.1,
     grid_positions=torch.randn(n, 3),
-    quadrature_weights=weights,
+    quadrature_weights=torch.rand(n) * 0.1 + 0.05,
+    atom_positions=torch.zeros(1, 3),
 )
 out.total_xc_energy.backward()
 ```
+
+Inspect the hole itself and its constraint residuals:
+
+```python
+result = model.transport(
+    rho_up=..., rho_down=..., grad_rho_up=..., grad_rho_down=...,
+    tau_up=..., tau_down=..., quadrature_weights=...,
+)
+result.hole_charge          # [N, 4] -> (-1, -1, 0, 0) exactly
+result.same_spin_on_top     # [N, 2] -> -n_sigma exactly
+result.cusp_residual        # [N]    -> 0 exactly
+result.coefficients         # [N, 4, K] radial-basis coefficients
+```
+
+## Precision
+
+Use `float64`. v4 solves small linear systems pointwise, and v2/v3 cancel
+`E_pair` against `E_H`; `float32` noise exceeds chemical accuracy in both cases.
+`train_acha.py`, `evaluate_acha.py` and the dataset builder now default to
+`float64` and expose `--dtype`.
 
 ## Dataset Format
 
@@ -170,14 +246,18 @@ No additional public or private dataset is required. Analytic pretraining is
 generated in-process; the chemistry labels in the next stage come only from the
 local SKALA/TAE25 archives and PySCF densities built above.
 
-Stage 1, analytic conditions:
+Stage 1, analytic conditions. The cases are hydrogenic 1s densities with the
+exact target `E_xc = -5Z/16` and their fractional-spin partitions, on a genuine
+3-D spherical quadrature. The uniform-gas limit, spin symmetry and size
+consistency are *verified*, not fitted — optimizing an identity only injects
+noise.
 
 ```bash
 PYTHONPATH=src python scripts/pretrain_exact_conditions.py \
   --output acha-xc-0.1.pt \
-  --epochs 200 \
-  --hidden-dim 64 \
-  --rank 12
+  --epochs 400 \
+  --hidden-dim 128 \
+  --num-layers 3
 ```
 
 Stage 2, frozen-density SKALA/TAE25 energy fitting:
@@ -190,18 +270,18 @@ PYTHONPATH=src python scripts/train_acha.py \
   --validation-dataset work/tae25/acha_tae25_valid.pt \
   --output acha-xc-tae25.pt \
   --init-checkpoint acha-xc-0.1.pt \
-  --architecture acha-lowrank-v3 \
-  --low-rank-rank 12 \
-  --n-coupling-nodes 3 \
+  --architecture acha-radial-v4 \
+  --hidden-dim 128 \
+  --num-layers 3 \
   --epochs 1000 \
-  --batch-size 1 \
+  --batch-size 8 \
+  --patience 100 \
   --loss weighted
 ```
 
-The current exact Coulomb contraction is streamed and low-memory, but remains
-quadratic in wall time. Use this stage for correctness and controlled ablations;
-do not make a speed comparison with Skala until a validated RI/FMM Coulomb
-backend is added.
+The best-validation checkpoint is written alongside the final one with a
+`.best` suffix; `--patience` enables early stopping. v4 is `O(N_grid)`, so
+molecular grids are tractable: 200k points cost 6.2 s forward+backward.
 
 Stage 3 accepts self-consistent energy, density, and force targets through
 `SelfConsistentTargets`. TAE25 supplies energy labels only, so density/force

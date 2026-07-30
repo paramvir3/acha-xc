@@ -9,7 +9,12 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore, ACHALowRankFunctionalCore
+from attn_dft import (
+    ACHAFunctionalCore,
+    ACHARadialHoleFunctional,
+    ACHAXCHoleFunctionalCore,
+    ACHALowRankFunctionalCore,
+)
 from attn_dft.training import (
     evaluate_reactions,
     split_reactions,
@@ -32,7 +37,21 @@ def _loss_name(value: str) -> str:
     raise argparse.ArgumentTypeError("loss must be one of: weighted, mse, mae")
 
 
-def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
+def build_model(args: argparse.Namespace) -> torch.nn.Module:
+    if args.architecture == "acha-radial-v4":
+        return ACHARadialHoleFunctional(
+            hidden_dim=args.hidden_dim,
+            num_layers=args.num_layers,
+            nonlocal_mode=args.nonlocal_mode if args.nonlocal_mode in {"attf", "local"} else "attf",
+            attention_cutoff=args.attention_cutoff,
+            n_coupling_nodes=args.n_coupling_nodes,
+            gate_scale=args.uniform_gate_scale,
+            max_log_scale=args.max_log_scale,
+            deviation_scale=args.deviation_scale,
+            enforce_lieb_oxford=not args.no_lieb_oxford,
+            exchange_only=args.exchange_only,
+            use_dispersion=not args.no_dispersion,
+        )
     if args.architecture == "acha-lowrank-v3":
         return ACHALowRankFunctionalCore(
             hidden_dim=args.hidden_dim,
@@ -80,17 +99,24 @@ def build_model(args: argparse.Namespace) -> ACHAFunctionalCore:
     )
 
 
-def checkpoint_payload(model: ACHAFunctionalCore, args: argparse.Namespace, epoch: int) -> dict:
+def checkpoint_payload(model: torch.nn.Module, args: argparse.Namespace, epoch: int) -> dict:
     return {
         "state_dict": model.state_dict(),
         "model": (
-            "ACHALowRankFunctionalCore"
+            "ACHARadialHoleFunctional"
+            if args.architecture == "acha-radial-v4"
+            else "ACHALowRankFunctionalCore"
             if args.architecture == "acha-lowrank-v3"
             else "ACHAXCHoleFunctionalCore"
             if args.architecture == "acha-hole-v2"
             else "ACHAFunctionalCore"
         ),
         "architecture": args.architecture,
+        "dtype": args.dtype,
+        "max_log_scale": args.max_log_scale,
+        "deviation_scale": args.deviation_scale,
+        "enforce_lieb_oxford": not args.no_lieb_oxford,
+        "exchange_only": args.exchange_only,
         "epoch": epoch,
         "hidden_dim": args.hidden_dim,
         "num_layers": args.num_layers,
@@ -146,9 +172,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--num-layers", default=3, type=int)
     parser.add_argument(
         "--architecture",
-        default="acha-v1",
-        choices=["acha-v1", "acha-hole-v2", "acha-lowrank-v3"],
+        default="acha-radial-v4",
+        choices=["acha-radial-v4", "acha-v1", "acha-hole-v2", "acha-lowrank-v3"],
     )
+    # v2/v3 subtract two large numbers (E_pair against E_H) and v4 solves small
+    # linear systems pointwise: float32 is not adequate for either.
+    parser.add_argument("--dtype", default="float64", choices=["float64", "float32"])
+    parser.add_argument("--max-log-scale", default=0.5, type=float)
+    parser.add_argument("--deviation-scale", default=0.35, type=float)
+    parser.add_argument("--no-lieb-oxford", action="store_true")
+    parser.add_argument("--exchange-only", action="store_true")
+    parser.add_argument("--patience", default=0, type=int,
+                        help="stop after this many epochs without validation improvement (0 = off)")
     parser.add_argument(
         "--nonlocal-mode",
         default="attf",
@@ -207,7 +242,9 @@ def main() -> None:
             validation_reactions = validation_reactions[: args.limit_validation_reactions]
     if not train_reactions:
         raise ValueError("training split is empty")
-    model = build_model(args).to(device)
+    dtype = torch.float64 if args.dtype == "float64" else torch.float32
+    torch.set_default_dtype(dtype)
+    model = build_model(args).to(device=device, dtype=dtype)
     if args.init_checkpoint is not None:
         checkpoint = torch.load(args.init_checkpoint, map_location="cpu")
         if checkpoint.get("architecture") not in {None, args.architecture}:
@@ -218,6 +255,10 @@ def main() -> None:
         model.load_state_dict(checkpoint["state_dict"])
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     print("epoch,split,loss,mae_hartree,mae_kcal_mol,rmse_hartree,n_reactions")
+    best_metric = float("inf")
+    best_epoch = 0
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    best_path = args.output.with_suffix(args.output.suffix + ".best")
     for epoch in range(1, args.epochs + 1):
         if epoch == args.decay_epoch + 1:
             for group in optimizer.param_groups:
@@ -254,9 +295,21 @@ def main() -> None:
                 f"{validation_metrics.rmse_hartree:.8g},"
                 f"{validation_metrics.n_reactions}"
             )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+            # Model selection.  Saving only the final epoch, as this script
+            # previously did, reports whatever the last stochastic update
+            # happened to produce rather than the best model.
+            if validation_metrics.mae_hartree < best_metric:
+                best_metric = validation_metrics.mae_hartree
+                best_epoch = epoch
+                torch.save(checkpoint_payload(model, args, epoch), best_path)
+            elif args.patience > 0 and epoch - best_epoch >= args.patience:
+                print(f"early_stop,{epoch},best_epoch,{best_epoch}")
+                break
     torch.save(checkpoint_payload(model, args, args.epochs), args.output)
     print(f"saved,{args.output}")
+    if best_epoch:
+        print(f"best,{best_path},epoch,{best_epoch},val_mae_kcal_mol,"
+              f"{best_metric * 627.5094740631:.6g}")
 
 
 if __name__ == "__main__":

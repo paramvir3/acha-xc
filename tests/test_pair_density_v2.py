@@ -166,9 +166,20 @@ class PairDensityV2Tests(unittest.TestCase):
             grid_positions=_positions(n_grid),
             quadrature_weights=weights,
         )
-        self.assertEqual(float(result.pair_residual_scale), 0.0)
-        self.assertEqual(float(result.cusp_residual_scale), 0.0)
-        self.assertLess(float((result.pair_mass - result.baseline_pair_mass).abs().max()), 1.0e-7)
+        # The residual gates are shifted sigmoids, not clamped parameters
+        # initialized at a boundary.  They start numerically at the analytic
+        # baseline, and -- unlike `clamp(x, min=0)` at x = 0 -- they keep a
+        # strictly positive gradient, so the neural residual branch can never be
+        # frozen off by a single negative update.
+        transport = _transport()
+        self.assertLess(float(result.pair_residual_scale), 3.0e-3)
+        self.assertLess(float(result.cusp_residual_scale), 3.0e-3)
+        self.assertGreater(float(result.pair_residual_scale), 0.0)
+        self.assertLess(float((result.pair_mass - result.baseline_pair_mass).abs().max()), 1.0e-4)
+        for logit in (transport.pair_residual_logit, transport.cusp_residual_logit):
+            probe = torch.sigmoid(logit)
+            (grad,) = torch.autograd.grad(probe, logit)
+            self.assertGreater(float(grad), 0.0)
 
     def test_sparse_pair_energy_matches_dense_full_support(self):
         torch.manual_seed(29)

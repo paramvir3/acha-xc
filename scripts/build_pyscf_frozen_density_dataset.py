@@ -47,7 +47,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--basis", default="def2-qzvp")
     parser.add_argument("--grid-level", default=5, type=int)
     parser.add_argument("--limit", default=None, type=int)
-    parser.add_argument("--dtype", default="float32", choices=["float32", "float64"])
+    # float64 is the default: v2/v3 cancel E_pair against E_H and v4 solves
+    # small linear systems pointwise; float32 noise exceeds chemical accuracy.
+    parser.add_argument("--dtype", default="float64", choices=["float64", "float32"])
     parser.add_argument("--max-memory", default=4000, type=int)
     parser.add_argument("--scf-conv-tol", default=1.0e-9, type=float)
     parser.add_argument("--scf-max-cycle", default=100, type=int)

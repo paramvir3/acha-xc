@@ -694,8 +694,28 @@ class SpinResolvedPairDensityTransport(nn.Module):
             nn.SiLU(),
             nn.Linear(hidden_dim, 1),
         )
-        self.pair_residual_scale = nn.Parameter(torch.zeros(()))
-        self.cusp_residual_scale = nn.Parameter(torch.zeros(()))
+        # Residual gates.  These were previously ``clamp(param, 0, 1)`` with the
+        # parameter initialized exactly at the lower boundary.  ``clamp_min``
+        # backward passes gradient only where ``x >= min``, so the first update
+        # that pushed the parameter negative froze the whole neural residual at
+        # zero for the remainder of training, silently.  A shifted sigmoid is
+        # bounded in ``(0, 1)``, starts at ``sigmoid(-6) ~ 2.5e-3`` (numerically
+        # the analytic baseline) and has a strictly positive gradient
+        # everywhere, so the branch can never die.
+        self.pair_residual_logit = nn.Parameter(torch.full((), -6.0))
+        self.cusp_residual_logit = nn.Parameter(torch.full((), -6.0))
+
+    @property
+    def pair_residual_scale(self) -> torch.Tensor:
+        """Bounded, always-differentiable pair-residual gate in ``(0, 1)``."""
+
+        return torch.sigmoid(self.pair_residual_logit)
+
+    @property
+    def cusp_residual_scale(self) -> torch.Tensor:
+        """Bounded, always-differentiable cusp-residual gate in ``(0, 1)``."""
+
+        return torch.sigmoid(self.cusp_residual_logit)
 
     def _spin_features(self, features_up: torch.Tensor, features_down: torch.Tensor) -> torch.Tensor:
         encoded_up = self.encoder(features_up)
@@ -743,7 +763,7 @@ class SpinResolvedPairDensityTransport(nn.Module):
         )
         if self.distance_gamma != 0.0:
             log_factor = log_factor - pair_gate * self.distance_gamma * pair_distances.pow(2)
-        residual_scale = torch.clamp(self.pair_residual_scale, min=0.0, max=1.0)
+        residual_scale = self.pair_residual_scale
         log_factor = residual_scale * log_factor
         return log_factor.reshape(2, n_grid, 2, n_grid), pair_distances
 
@@ -789,14 +809,14 @@ class SpinResolvedPairDensityTransport(nn.Module):
         )
         if self.distance_gamma != 0.0:
             log_factor = log_factor - pair_gate * self.distance_gamma * edge_distances.pow(2)
-        residual_scale = torch.clamp(self.pair_residual_scale, min=0.0, max=1.0)
+        residual_scale = self.pair_residual_scale
         return residual_scale * log_factor
 
     def _lambda_eff(self, h_spin: torch.Tensor, nonuniform_gate_values: torch.Tensor) -> torch.Tensor:
         raw = self.lambda_eff_head(h_spin).squeeze(-1)
         lambda_eff = torch.sigmoid(raw)
         gate = nonuniform_gate_values.unsqueeze(0)
-        scale = torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0)
+        scale = self.cusp_residual_scale
         return scale * gate * lambda_eff
 
     def _edge_kernel_sums(
@@ -1133,8 +1153,8 @@ class SpinResolvedPairDensityTransport(nn.Module):
             uniform_limit_weight=uniform_limit_weight,
             one_electron_weight=one_electron_weight,
             lambda_eff=lambda_eff,
-            pair_residual_scale=torch.clamp(self.pair_residual_scale, min=0.0, max=1.0),
-            cusp_residual_scale=torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0),
+            pair_residual_scale=self.pair_residual_scale,
+            cusp_residual_scale=self.cusp_residual_scale,
             n_grid=int(rho_up.shape[0]),
             n_same_spin_edges=int(same_edges[0].numel()),
             n_opposite_spin_edges=int(cross_edges[0].numel()),
@@ -1255,6 +1275,6 @@ class SpinResolvedPairDensityTransport(nn.Module):
             uniform_limit_weight=uniform_limit_weight,
             one_electron_weight=one_electron_weight,
             lambda_eff=lambda_eff,
-            pair_residual_scale=torch.clamp(self.pair_residual_scale, min=0.0, max=1.0),
-            cusp_residual_scale=torch.clamp(self.cusp_residual_scale, min=0.0, max=1.0),
+            pair_residual_scale=self.pair_residual_scale,
+            cusp_residual_scale=self.cusp_residual_scale,
         )

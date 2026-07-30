@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 from e3nn import o3
 
+from .constants import PI
 from .kernels import (
     exp_cubic_distance_kernel,
     normalized_edge_envelope,
@@ -64,7 +65,22 @@ class ResidualMLP(nn.Module):
 
 
 class DenseDistanceWeightedSelfAttention(nn.Module):
-    """2025 Eq. 3 dense distance-weighted self-attention."""
+    r"""2025 Eq. 3 dense distance-weighted self-attention.  **Baseline only.**
+
+    ``A_ij = D_ij softmax_j(q_i . k_j / T)``, reproduced literally from the 2025
+    paper, including the fact that ``D_ij`` multiplies *after* the softmax and is
+    not renormalized.
+
+    Note the physical consequence: the softmax carries **no quadrature weights**,
+    so each grid point contributes equally regardless of the volume it
+    represents.  Refining the grid therefore changes the operator's value, and
+    the resulting functional has no continuum limit -- it is a functional of the
+    grid as well as of the density.  It is retained as a faithful reproduction
+    baseline.  Use :class:`MeasurePreservingLatentAttention` (which folds
+    ``log(w_i n_i)`` into the logits and is refinement invariant) or the
+    strictly local :class:`AtomCenteredFactorizedAttentionBlock` for models that
+    must be well defined in the continuum.
+    """
 
     def __init__(
         self,
@@ -256,17 +272,50 @@ class AtomCenteredFactorizedAttentionBlock(nn.Module):
         latent_dim: int = 32,
         cutoff: float = 4.0,
         lmax: int = 2,
+        damping_mode: str = "fermi_wavelength",
     ) -> None:
         super().__init__()
         if lmax != 2:
             raise ValueError("This compact implementation currently supports lmax=2")
+        if damping_mode not in {"fermi_wavelength", "legacy_exp_rho", "none"}:
+            raise ValueError(
+                "damping_mode must be 'fermi_wavelength', 'legacy_exp_rho', or 'none'"
+            )
         self.embedding_dim = embedding_dim
         self.latent_dim = latent_dim
         self.cutoff = cutoff
+        self.damping_mode = damping_mode
         self.down = nn.Linear(embedding_dim, latent_dim)
         self.radial = RadialMLP(hidden_dim=max(8, latent_dim), channels=latent_dim)
         self.post = nn.Linear(latent_dim, latent_dim)
         self.up = nn.Linear(latent_dim, embedding_dim)
+        # Trainable reference length for the dimensionless core damping.
+        self.log_reference_length = nn.Parameter(torch.zeros(()))
+
+    def dimensionless_damping(self, invariants: dict[str, torch.Tensor]) -> torch.Tensor:
+        r"""Return a dimensionless core-damping factor in ``(0, 1]``.
+
+        The original 2026 formulation multiplies the nonlocal message by
+        ``exp(-rho)``.  That exponentiates a quantity with units of
+        ``bohr^-3``: it is not scaling covariant, and because molecular ``rho``
+        spans seven orders of magnitude it acts as a hard on/off switch at the
+        nuclei rather than a smooth envelope.
+
+        The replacement damps where the local Fermi wavelength is short compared
+        with a trainable reference length ``L``:
+
+        ``damping = 1 / (1 + (k_F L)^2)``,   ``k_F = (3 pi^2 n)^{1/3}``.
+
+        This is dimensionless, smooth, monotonic in the density, and bounded.
+        """
+
+        if self.damping_mode == "none":
+            return torch.ones_like(invariants["rho"])
+        if self.damping_mode == "legacy_exp_rho":
+            return torch.exp(-invariants["rho"])
+        kf = (3.0 * PI**2 * torch.clamp(invariants["rho"], min=0.0)).pow(1.0 / 3.0)
+        length = torch.exp(self.log_reference_length)
+        return torch.reciprocal(1.0 + (kf * length).pow(2))
 
     def forward(
         self,
@@ -274,8 +323,13 @@ class AtomCenteredFactorizedAttentionBlock(nn.Module):
         grid_positions: torch.Tensor,
         atom_positions: torch.Tensor,
         quadrature_weights: torch.Tensor,
-        rho: torch.Tensor,
+        damping: torch.Tensor | None = None,
+        rho: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        if damping is None:
+            if rho is None:
+                raise ValueError("provide either a dimensionless `damping` or a density `rho`")
+            damping = self.dimensionless_damping({"rho": rho})
         n_grid = h.shape[0]
         if atom_positions.numel() == 0:
             return torch.zeros_like(h)
@@ -334,5 +388,4 @@ class AtomCenteredFactorizedAttentionBlock(nn.Module):
         message = radial * w_tilde.unsqueeze(-1) * s * z
         gathered = torch.zeros(n_grid, self.latent_dim, dtype=h.dtype, device=h.device)
         gathered.scatter_add_(0, grid_index[:, None].expand_as(message), message)
-        delta = self.up(F.silu(self.post(gathered))) * torch.exp(-rho).unsqueeze(-1)
-        return delta
+        return self.up(F.silu(self.post(gathered))) * damping.unsqueeze(-1)

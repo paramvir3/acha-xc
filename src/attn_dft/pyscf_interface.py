@@ -324,7 +324,9 @@ def make_acha_uks(
                 [v_pair_up.detach().cpu().numpy(), v_pair_down.detach().cpu().numpy()],
                 axis=0,
             )
-            vxc = v_pair - vj.reshape(1, vj.shape[0], vj.shape[1])
+            # J + V_xc = V_pair by construction, so the effective potential the
+            # host needs is exactly V_pair and E_xc is E_pair - E_coul.  A
+            # one-electron state then cancels the same J matrix PySCF adds.
             exc = float(derivatives.differentiated_energy.detach().cpu()) - float(ecoul)
             veff = v_pair
         else:

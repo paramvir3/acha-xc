@@ -1,6 +1,49 @@
 # Physics Equation Audit
 
-Audit date: 2026-07-05.
+Audit date: 2026-07-31 (v4 revision).
+
+## v4 Corrective Audit
+
+The recommended path is now `ACHARadialHoleFunctional` (v4). The grid-pair
+models v1--v3 are retained for ablation only.
+
+### What changed and why
+
+| # | Defect found | Where | Fix |
+| --- | --- | --- | --- |
+| 1 | v3 size inconsistent by **+646 kcal/mol**, saturating with distance. Sinkhorn marginals use the *global* electron count. | `low_rank.py:325,341` | Representation changed: v4's hole is a function of `(r, u)` only. Residual `<= 9e-16 Eh`. |
+| 2 | v3 has **no uniform-gas limit for any parameter value**: uniform density -> identical features -> rank-1 kernel -> `E_xc = -E_H/N` (Fermi-Amaldi), 44.8 % off LSDA, seed independent. | structural | v4 anchors to LSDA by construction: `G(s,alpha)=0 => E = E_LSDA` exactly. |
+| 3 | `E_xc = E_pair - E_H` differences two `O(10-100) Eh` grid quantities. H2O grid Hartree error: `-7.7 kcal/mol` (unpruned level 4), `+40..+5949 kcal/mol` (default pruning). | `coulomb.py` + `model.py` | v4 integrates the hole analytically in `u`; no pair quadrature, no Hartree subtraction. |
+| 4 | **Bug**: same-spin `K_ii = 0` enforced in Sinkhorn but the energy contraction summed `i = j`, weighted by `K_ii = 6/(5R_i)`. Broke the claimed Pauli on-top condition. | `coulomb.py:112` | Added `subtract_diagonal`; v3 now passes `True` for same-spin blocks. |
+| 5 | **Bug**: LSDA reference did not vanish in vacuum. Clamping `n` at `eps=1e-7` gives `e_x -> -C eps^(4/3) != 0`; with tail cells of volume `1e10 bohr^3` this integrated to `-154 Eh` for a hydrogen atom instead of `-0.29 Eh`. | `energy.py` | `screened_power` with vacuum floor `1e-30` and a mask that also blocks the divergent backward. Verified: `E_x^LSDA[n_1s] = -0.26804` vs analytic `-0.268053`. |
+| 6 | Residual gates `clamp(x, min=0)` initialized *at* the boundary: the first negative update froze the neural residual at zero permanently (`clamp_min` has zero gradient below the bound). | `pair_density.py:697` | Shifted sigmoid, strictly positive derivative everywhere. |
+| 7 | 300 Sinkhorn iterations unrolled in the autograd graph. | `low_rank.py` | Sweep under `no_grad`, one differentiable refinement -- agrees with the implicit-function derivative at the fixed point. |
+| 8 | Features were logs of *dimensionful* quantities spanning `+-16`, unnormalized; first-layer pre-activation std 5.5, input sensitivity 7x too small; and no exact uniform scaling. | `features.py` | v4 uses bounded dimensionless `(s, alpha, zeta, r_s)` descriptors in `[-1,1]`; the exchange channel never sees `r_s`. |
+| 9 | AttF damping `exp(-rho)` exponentiates a quantity with units `bohr^-3`: not scaling covariant, acts as a hard switch at nuclei. | `attention.py:337` | `1/(1 + (k_F L)^2)` with trainable `L`; literal form kept as a non-default option. |
+| 10 | Stage-1 "exact conditions" were vacuous (one-electron loss identically zero) and wrong (an 8-point 1-D chain fitted to a thermodynamic-limit LSDA number), with `grad_rho = 0` alongside a varying `rho`. | `stages.py` | Hydrogenic 1s on a 3-D spherical quadrature, exact target `-5Z/16`, plus fractional-spin constancy. Conditions that are exact by construction are *verified*, not fitted. |
+| 11 | `float32` defaults in the dataset builder; no dtype flag in the training script. | `scripts/` | `float64` default everywhere, `--dtype` exposed. |
+| 12 | Only the final epoch was saved after 1000 epochs; no model selection. | `train_acha.py` | Best-validation checkpoint (`.best`) and `--patience` early stopping. |
+| 13 | Uniform smear `E/sum(w)` returned as an "energy density" -- nonzero in vacuum. | `model.py` | Returns `None`; `XCResult.energy_density` is now optional. |
+| 14 | `F_theta < 2` bound on the enhancement factor. | `model.py` | Local Lieb-Oxford constant `2.273`; v4 enforces it with a `C^1` cap. |
+| 15 | Manuscript/code mismatches: Eq. (58) `G_i G_j` vs code `sqrt(G_i G_j)`; `zeta` sign differing between `features.py` and `energy.py`; v3 claimed to "test" the cusp when the reported value has no `theta` dependence. | `docs/methods.tex` | All three corrected in the manuscript. |
+
+### v4 exact conditions, as implemented
+
+The hole is `h^{ss'}(r,u) = lambda_s^{-3} sum_k C_k B_k(u/lambda_s)` (times
+`n_s'/n` for `s != s'`), every `B_k` normalized to unit charge. Then:
+
+```text
+hole charge      sum_k C_k                        = -delta_{s s'}
+Pauli on-top     sum_k C_k b_k                    = -ell^3/(6 pi^2)
+cusp ratio       sum_k C_k [b'_k - kappa lam b_k] = kappa n lam^4
+energy           e_xc = 1/2 sum_s (n_s/lam_s)[C^ss.mu + chi_sbar C^{s sbar}.mu]
+```
+
+Constraints are imposed by `C = C_prior + G(s,alpha) * Pi_0[dC_theta]`, where
+`Pi_0 = I - A^T (A A^T)^-1 A` is the null-space projector, so the neural term
+can never break a sum rule. `C_prior` is built so its energy density is exactly
+`e_x^Slater + n eps_c^PZ81`, which is what makes the uniform-gas limit an
+architectural guarantee.
 
 ## v3 Corrective Audit
 

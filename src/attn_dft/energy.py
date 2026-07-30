@@ -24,7 +24,7 @@ class B3LYPCoefficients:
 class XCResult:
     """Energy outputs returned by functional cores."""
 
-    energy_density: torch.Tensor
+    energy_density: torch.Tensor | None
     epsilon_xc: torch.Tensor | None
     semilocal_xc_energy: torch.Tensor
     hf_exchange_energy: torch.Tensor | None
@@ -33,6 +33,36 @@ class XCResult:
     hole_residual_energy: torch.Tensor | None = None
     pair_interaction_energy: torch.Tensor | None = None
     hartree_energy: torch.Tensor | None = None
+
+
+#: Densities at or below this value contribute exactly zero energy density.
+#: Chosen far below any physical density but far above float64 denormals, so
+#: that fractional powers and their gradients stay finite.
+VACUUM_DENSITY_FLOOR = 1.0e-30
+
+
+def screened_power(
+    rho: torch.Tensor,
+    exponent: float,
+    floor: float = VACUUM_DENSITY_FLOOR,
+) -> torch.Tensor:
+    r"""Return ``rho**exponent``, exactly zero in vacuum, with finite gradients.
+
+    Clamping the density from *below* by a stabilizer ``eps`` -- as the earlier
+    implementation did -- makes the exchange energy density tend to
+    ``-C eps^{4/3} \neq 0`` instead of ``0`` as ``n \to 0``.  On a Becke grid the
+    far tail cells have enormous volumes (measured: ``w`` up to ``10^{10}``
+    bohr^3 on an unbounded radial grid), so a floor of ``10^{-7}`` can
+    contribute tens of Hartree of pure artefact.
+
+    The correct behaviour is that a vacuum point contributes nothing.  Masking
+    with :func:`torch.where` also blocks the ``rho^{-2/3} -> inf`` gradient that
+    a bare ``0**(4/3)`` would produce in the backward pass.
+    """
+
+    positive = rho > floor
+    safe = torch.where(positive, rho, torch.full_like(rho, floor))
+    return torch.where(positive, safe.pow(exponent), torch.zeros_like(rho))
 
 
 def lda_exchange_per_particle(rho: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.Tensor:
@@ -47,10 +77,14 @@ def spin_lda_exchange_energy_density(
     rho_down: torch.Tensor,
     eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
-    """Spin-resolved Slater exchange energy density used as a constraint."""
+    r"""Spin-resolved Slater exchange energy density used as a constraint.
 
-    spin_sum = torch.clamp(rho_up, min=eps).pow(4.0 / 3.0)
-    spin_sum = spin_sum + torch.clamp(rho_down, min=eps).pow(4.0 / 3.0)
+    ``e_x = -\frac34(6/\pi)^{1/3}[n_\uparrow^{4/3}+n_\downarrow^{4/3}]``, which
+    vanishes exactly in vacuum -- see :func:`screened_power`.
+    """
+
+    del eps  # the vacuum floor, not the log stabilizer, is what matters here
+    spin_sum = screened_power(rho_up, 4.0 / 3.0) + screened_power(rho_down, 4.0 / 3.0)
     return -0.75 * (6.0 / PI) ** (1.0 / 3.0) * spin_sum
 
 
@@ -96,12 +130,20 @@ def spin_lda_xc_energy_density(
     rho_down: torch.Tensor,
     eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
-    """Spin-LSDA exchange plus PZ81 uniform-gas correlation energy density."""
+    r"""Spin-LSDA exchange plus PZ81 uniform-gas correlation energy density.
 
-    rho = torch.clamp(rho_up + rho_down, min=eps)
-    return spin_lda_exchange_energy_density(rho_up, rho_down, eps=eps) + rho * (
-        lda_correlation_per_particle_pz81(rho_up, rho_down, eps=eps)
+    Both terms vanish exactly in vacuum: the correlation contribution is
+    ``n \varepsilon_c``, so it is multiplied by the *unclamped* density and
+    masked below the vacuum floor.  Using the clamped density here previously
+    left a spurious ``eps \varepsilon_c(r_s[eps])`` in every empty cell.
+    """
+
+    rho = rho_up + rho_down
+    correlation = rho * lda_correlation_per_particle_pz81(rho_up, rho_down, eps=eps)
+    correlation = torch.where(
+        rho > VACUUM_DENSITY_FLOOR, correlation, torch.zeros_like(correlation)
     )
+    return spin_lda_exchange_energy_density(rho_up, rho_down, eps=eps) + correlation
 
 
 def constrained_enhancement_energy_density(

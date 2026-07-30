@@ -47,7 +47,13 @@ def density_features(
     """
 
     rho = torch.clamp(rho_up + rho_down, min=eps)
-    zeta = torch.clamp((rho_down - rho_up) / rho, min=-1.0 + eps, max=1.0 - eps)
+    # Standard convention zeta = (n_up - n_down)/n.  The 2025/2026 sources
+    # print the opposite sign; every consumer here uses functions even in
+    # zeta, so the two agree numerically, but a single convention is kept so
+    # that any future odd-in-zeta term is correct by default.  This now
+    # matches `energy.lda_correlation_per_particle_pz81` and
+    # `radial_hole.semilocal_invariants`.
+    zeta = torch.clamp((rho_up - rho_down) / rho, min=-1.0 + eps, max=1.0 - eps)
     gamma_uu = (grad_rho_up * grad_rho_up).sum(dim=-1)
     gamma_dd = (grad_rho_down * grad_rho_down).sum(dim=-1)
     gamma_ud = (grad_rho_up * grad_rho_down).sum(dim=-1)

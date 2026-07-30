@@ -231,7 +231,17 @@ class LowRankCouplingConstantTransport(nn.Module):
         row_target: torch.Tensor,
         column_target: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Scale an implicit positive kernel and verify both marginals."""
+        r"""Scale an implicit positive kernel and verify both marginals.
+
+        The fixed-point sweep runs under ``torch.no_grad`` and only the final
+        pair of updates is differentiated.  At a converged Sinkhorn fixed point
+        the scalings satisfy ``left = p / K right`` and ``right = q / K^T left``
+        exactly, so the one-step gradient coincides with the implicit-function
+        derivative of the fixed point to first order, while the autograd graph
+        holds two matrix-vector products instead of ``2 * iterations``.
+        Unrolling several hundred iterations is both a memory blow-up and an
+        ill-conditioned path through a converged fixed point.
+        """
 
         tiny = torch.finfo(row_target.dtype).tiny
         total = row_target.sum()
@@ -241,11 +251,15 @@ class LowRankCouplingConstantTransport(nn.Module):
             return zeros_row, zeros_column, torch.zeros((), dtype=row_target.dtype, device=row_target.device)
         if torch.abs(total - column_target.sum()) > self.marginal_tolerance * torch.clamp(total, min=1.0):
             raise ValueError("row and column transport targets have different total mass")
-        left = torch.ones_like(row_target)
-        right = torch.ones_like(column_target)
-        for _ in range(self.sinkhorn_iterations):
-            left = row_target / torch.clamp(matvec_row(right), min=tiny)
-            right = column_target / torch.clamp(matvec_column(left), min=tiny)
+        with torch.no_grad():
+            left = torch.ones_like(row_target)
+            right = torch.ones_like(column_target)
+            for _ in range(self.sinkhorn_iterations):
+                left = row_target / torch.clamp(matvec_row(right), min=tiny)
+                right = column_target / torch.clamp(matvec_column(left), min=tiny)
+        # One differentiable refinement from the converged point.
+        left = row_target / torch.clamp(matvec_row(right.detach()), min=tiny)
+        right = column_target / torch.clamp(matvec_column(left), min=tiny)
         row_value = left * matvec_row(right)
         column_value = right * matvec_column(left)
         scale = torch.clamp(torch.maximum(row_target.abs().max(), column_target.abs().max()), min=1.0)
@@ -333,9 +347,12 @@ class LowRankCouplingConstantTransport(nn.Module):
                     target,
                 )
                 errors.append(error)
+                # The same-spin kernel has a vanishing diagonal (Pauli on-top),
+                # so the i = j term must be removed from the contraction too.
                 pair_energy = pair_energy + 0.5 * coulomb.low_rank_bilinear(
                     left.unsqueeze(-1) * phi_spin,
                     right.unsqueeze(-1) * phi_spin,
+                    subtract_diagonal=True,
                 )
 
             row_target = spin_masses[0] * counts[1]

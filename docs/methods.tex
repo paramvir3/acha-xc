@@ -19,16 +19,30 @@
 
 \begin{abstract}
 This document gives the full mathematical specification of the implemented
-attention-based exchange-correlation functional core. The primary model is
-ACHA-XC. Version~1 combines a bounded constrained-enhancement backbone with a
-normalized attention residual to the coupling-constant-averaged
-exchange-correlation hole. Version~2, ACHA-XC-Hole, instead constructs a
-positive spin-resolved coupling-constant-averaged pair density with exact
-finite-grid pair-density marginals and derives the exchange-correlation hole
-from that pair density.
-The package also contains the 2025 dense distance-weighted self-attention model
-and the 2026 B3LYP-enhancement model as baselines and ablations. All equations
-below correspond directly to the code in the \texttt{attn\_dft} package.
+attention-based exchange-correlation functional core. The recommended model is
+\textbf{ACHA-XC v4}, which represents the coupling-constant-averaged
+exchange-correlation hole in \emph{relative} coordinates and expands it in a
+fixed unit-charge radial basis with attention-driven, per-point coefficients.
+In that representation the hole-charge sum rule, the same-spin Pauli on-top
+condition and the coupling-averaged electron-electron cusp all become pointwise
+\emph{linear} constraints, imposed exactly by closed-form affine and null-space
+projections, and the interaction integral is performed analytically. The model
+therefore satisfies, for every parameter value: the exact uniform-gas (LSDA)
+limit, exact size consistency, exact uniform coordinate scaling of exchange,
+exact spin-label symmetry and the local Lieb--Oxford bound, at $O(N_g)$ cost
+with no pair quadrature and no Hartree cancellation.
+
+The earlier grid-pair generations are retained for ablation and are documented
+here together with two no-go results that motivated the change: the low-rank
+transport of v3 has \emph{no} uniform-gas limit for any parameter value, and it
+is size inconsistent by $\sim\!6.5\times10^{2}\ \mathrm{kcal\,mol^{-1}}$.
+Version~1 combines a bounded constrained-enhancement backbone with a normalized
+attention residual to the hole; version~2 constructs a positive spin-resolved
+pair density with exact finite-grid marginals. The package also contains the
+2025 dense distance-weighted self-attention model and the 2026
+B3LYP-enhancement model as baselines. All equations below correspond directly
+to the code in the \texttt{attn\_dft} package, and every numerical statement
+was measured by running it.
 \end{abstract}
 
 \maketitle
@@ -533,7 +547,7 @@ log-reweighting is
   L_{i\sigma,j\sigma'}
   &=
   \eta_{\mathrm{pair}}
-  G_iG_j
+  \sqrt{G_iG_j}
   \bigg[
   A_{\mathrm{SR}}
   \tanh
@@ -566,9 +580,16 @@ log-reweighting is
   \label{eq:v2_pair_logits}
 \end{align}
 The amplitudes \(A_{\mathrm{SR}}\) and \(A_{\mathrm{LR}}\) are bounded trainable
-scalars. The residual gate \(\eta_{\mathrm{pair}}\) is a trainable scalar
-initialized exactly to zero, so v2 begins from the constrained baseline pair
-transport before training even when the distance-damping term is present. The
+scalars. The residual gate is
+\(\eta_{\mathrm{pair}}=\mathrm{sigmoid}(\zeta_{\mathrm{pair}})\) with
+\(\zeta_{\mathrm{pair}}\) initialized to \(-6\), so v2 begins numerically at the
+constrained baseline pair transport. Earlier revisions used
+\(\eta_{\mathrm{pair}}=\mathrm{clamp}(\zeta_{\mathrm{pair}},0,1)\) with
+\(\zeta_{\mathrm{pair}}\) initialized \emph{exactly at the lower boundary};
+because \(\partial\,\mathrm{clamp}/\partial\zeta\) vanishes below the bound, the
+first update that pushed the parameter negative froze the entire neural
+residual at zero for the remainder of training. The bounded sigmoid has a
+strictly positive derivative everywhere and cannot die. The
 short-range and long-range Coulomb channels are
 defined by
 \begin{equation}
@@ -827,6 +848,16 @@ The same-spin diagonal is zero by construction. Diagonal scaling gives
 and code checks both marginal residuals after iteration. Kernel-vector products
 cost \(O(NR)\), so transport requires no dense \(N^2\) score or pair tensor.
 
+The fixed-point sweep is executed without building an autograd graph, and only
+a single final pair of updates is differentiated. At a converged Sinkhorn fixed
+point the scalings satisfy \(\mathbf a=\mathbf p\oslash K\mathbf b\) and
+\(\mathbf b=\mathbf q\oslash K^{\mathsf T}\mathbf a\) exactly, so this one-step
+gradient agrees with the implicit-function derivative of the fixed point to
+first order while the graph holds two matrix-vector products rather than
+\(2N_{\mathrm{iter}}\). Unrolling several hundred iterations, as earlier
+revisions did, is both a memory blow-up and an ill-conditioned path through a
+converged fixed point.
+
 The continuum XC energy remains
 \begin{equation}
  E_{\rm xc}=\frac12\sum_{\sigma\sigma'}\iint
@@ -867,9 +898,13 @@ Therefore the averaged slope is
  =\sum_qw_q\lambda_qg_{\lambda_q}^{\uparrow\downarrow}(0),
  \label{eq:v3_average_cusp}
 \end{equation}
-not generally \(\bar g^{\uparrow\downarrow}(0)\). V3 evaluates and tests
-this correct no-data target. A finite-rank kernel does not yet prove a
-continuum post-transport cusp; that requires a future local radial extension.
+not generally \(\bar g^{\uparrow\downarrow}(0)\). V3 \emph{reports} this
+quantity, but the reported value is an analytic function of \(r_s\) alone and
+carries no dependence on \(\theta\) or on the transported pair density: it is a
+diagnostic of the prior, not a test of the model, and earlier revisions of this
+note overstated it. The local radial extension of Sec.~\ref{sec:v4} imposes the
+coupling-averaged cusp as an exact pointwise constraint,
+Eq.~\eqref{eq:v4_cusp_rule}.
 
 The nonlocal encoder is measure-preserving latent attention,
 \begin{equation}
@@ -881,7 +916,442 @@ The nonlocal encoder is measure-preserving latent attention,
 followed by grid-to-latent cross attention. This is transformer attention, not
 iterative grid message passing, and costs \(O(NL)\) for \(L\) latents.
 
-\subsection{Staged Optimization}
+\subsection{Why Grid-Pair Transport Fails: Two No-Go Results}
+\label{sec:v3_nogo}
+
+Before presenting the recommended model we record two properties of the
+grid-pair transport of Secs.~\ref{sec:acha_v2_pair_density} and
+\ref{sec:v3_low_rank}. Both are structural: they hold for every parameter
+value and cannot be removed by training.
+
+\paragraph{Proposition 1 (v3 has no uniform-gas limit).}
+Let the spin densities be strictly uniform, so that \(\nabla n_\sigma=0\) and
+\(\tau_\sigma=\tau_\sigma^{\mathrm{unif}}\). Every input descriptor is then the
+same at every grid point, hence \(\mathbf h_i=\mathbf h\) and
+\(\Phi_{q,i\sigma p}=\phi_{\sigma p}\) for all \(i\). The transport kernel of
+Eq.~\eqref{eq:v3_low_rank_kernel} is therefore constant off the diagonal, and
+Sinkhorn scaling of a constant matrix to the marginals
+Eq.~\eqref{eq:v3_pair_marginal} returns the uncorrelated product
+\begin{equation}
+  \Gamma_{i\sigma,j\sigma'}
+  =
+  m_{i\sigma}m_{j\sigma'}
+  \frac{N_{\sigma'}-\delta_{\sigma\sigma'}}{N_{\sigma'}} .
+  \label{eq:v3_uniform_gamma}
+\end{equation}
+Summing the spin blocks in Eq.~\eqref{eq:v3_xc_energy} gives
+\(E_{\mathrm{pair}}=E_{\mathrm H}(N-1)/N\) and hence
+\begin{equation}
+  E_{\mathrm{xc}}^{\mathrm{v3}}[\text{uniform}]
+  =
+  -\frac{E_{\mathrm H}}{N}
+  \qquad\text{for every }\theta,
+  \label{eq:v3_fermi_amaldi}
+\end{equation}
+the Fermi--Amaldi value, not the uniform-gas energy. Measured on a
+\(4^3\,a_0^3\) cell at \(r_s=1.24\) with \(N_\uparrow=N_\downarrow=4\):
+\(-1.873\,E_h\) against the LSDA value \(-3.394\,E_h\), a \(44.8\%\) error that
+is identical for independent random parameter draws, as
+Eq.~\eqref{eq:v3_fermi_amaldi} requires.
+
+\paragraph{Proposition 2 (v3 is not size consistent).}
+The row target in Eq.~\eqref{eq:v3_pair_marginal} contains the \emph{global}
+counts \(N_{\sigma'}\). For two fragments \(A\) and \(B\) at separation
+\(R\to\infty\) the correct target at \(i\in A\) is
+\(m_{i\sigma}(N^A_{\sigma'}-\delta_{\sigma\sigma'})\), whereas the implemented
+target is \(m_{i\sigma}(N^{A\cup B}_{\sigma'}-\delta_{\sigma\sigma'})\). Pair
+mass is therefore transported between the fragments, where the kernel
+\(1/R\to 0\) contributes no energy, and the intra-fragment hole is diluted.
+Measured for \(N^A=(2,2)\), \(N^B=(1,1)\):
+\begin{equation}
+  E_{\mathrm{xc}}(A\cup B)-E_{\mathrm{xc}}(A)-E_{\mathrm{xc}}(B)
+  =
+  +629,\ +644,\ +646\ \mathrm{kcal\,mol^{-1}}
+  \label{eq:v3_size_error}
+\end{equation}
+at \(R=50,500,5000\,a_0\). The error saturates rather than decaying.
+
+\paragraph{A third, numerical obstruction.}
+Equation~\eqref{eq:v3_host_coulomb} obtains \(E_{\mathrm{xc}}\) as the
+difference of two quantities of order \(10\)--\(10^2\,E_h\). Chemical accuracy
+(\(1.6\times10^{-3}\,E_h\)) therefore demands a relative accuracy of
+\(\sim\!3\times10^{-5}\) in the grid quadrature of \(1/|\mathbf r-\mathbf r'|\).
+For \(\mathrm{H_2O}\)/def2-SVP the measured error of the grid Hartree energy
+against the analytic atomic-orbital value is \(-35.1\), \(-17.0\), \(-8.5\),
+\(-7.7\ \mathrm{kcal\,mol^{-1}}\) on unpruned Becke grids of levels 1--4
+(\(1.4\times10^4\) to \(1.1\times10^5\) points), and \(+439\), \(+581\),
+\(+39.8\ \mathrm{kcal\,mol^{-1}}\) on the default pruned grids, while the
+electron count itself converges to \(10^{-7}\). Grid quality measured by
+\(\int n\) is therefore no guide at all to the error that matters.
+
+These three facts motivate changing the representation rather than the
+training.
+
+\section{ACHA-XC v4: Local Coupling-Constant-Averaged Radial Hole}
+\label{sec:v4}
+
+The recommended model represents the same physical object -- the
+coupling-constant-averaged exchange-correlation hole -- but in \emph{relative}
+coordinates. Every exact condition then becomes a pointwise linear constraint
+on a small coefficient vector, and the interaction integral is performed
+analytically.
+
+\subsection{Representation}
+\label{sec:v4_representation}
+
+Let \(u=|\mathbf r'-\mathbf r|\) and let
+\(\bar h^{\sigma\sigma'}(\mathbf r,u)\) denote the spherically averaged
+coupling-constant-averaged hole. With a per-point, per-source-spin length scale
+\(\lambda_\sigma(\mathbf r)\) and \(x=u/\lambda_\sigma\),
+\begin{align}
+  \bar h^{\sigma\sigma}(\mathbf r,u)
+  &=
+  \frac{1}{\lambda_\sigma^3}
+  \sum_{k=0}^{K}C_k^{\sigma\sigma}(\mathbf r)B_k(x),
+  \label{eq:v4_same_spin_hole}
+  \\
+  \bar h^{\sigma\sigma'}(\mathbf r,u)
+  &=
+  \frac{\chi_{\sigma'}(\mathbf r)}{\lambda_\sigma^3}
+  \sum_{k=0}^{K}C_k^{\sigma\sigma'}(\mathbf r)B_k(x),
+  \quad\sigma'\neq\sigma,
+  \label{eq:v4_opposite_spin_hole}
+\end{align}
+with \(\chi_{\sigma'}=n_{\sigma'}/n\). The partner-fraction prefactor in
+Eq.~\eqref{eq:v4_opposite_spin_hole} makes the opposite-spin hole vanish when
+the partner spin channel is empty, while remaining bounded, so the
+coefficients stay of order unity in both the high- and low-density limits.
+
+Every basis function is normalized to unit charge,
+\begin{equation}
+  4\pi\int_0^\infty x^2B_k(x)\,dx=1,
+  \label{eq:v4_unit_charge}
+\end{equation}
+and we define the three moments that all exact conditions need,
+\begin{equation}
+  \mu_k=4\pi\!\int_0^\infty\! xB_k\,dx,
+  \qquad
+  b_k=B_k(0),
+  \qquad
+  b'_k=B'_k(0).
+  \label{eq:v4_moments}
+\end{equation}
+
+\subsection{Radial Basis}
+\label{sec:v4_basis}
+
+The implemented basis has four families, all with analytic moments.
+
+\emph{Fermi element.} With \(f(x)=3j_1(x)/x\),
+\begin{equation}
+  s_F(x)=\frac{f(x)^2}{6\pi^2},
+  \qquad
+  \mu=\frac{3}{2\pi},
+  \qquad
+  b=\frac{1}{6\pi^2},
+  \qquad
+  b'=0 ,
+  \label{eq:v4_fermi_element}
+\end{equation}
+using \(\int_0^\infty j_\ell^2\,dx=\pi/[2(2\ell+1)]\) and
+\(\int_0^\infty j_\ell^2 x^{-1}dx=[2\ell(\ell+1)]^{-1}\). The small-\(x\)
+series \(f=1-x^2/10+x^4/280\) is used below \(x=10^{-3}\); the closed form
+loses all significant digits there.
+
+\emph{Gaussian.} \(\gamma_\beta(x)=(\beta/\pi)^{3/2}e^{-\beta x^2}\), with
+\(\mu=2\sqrt{\beta/\pi}\), \(b=(\beta/\pi)^{3/2}\), \(b'=0\).
+
+\emph{Shell Gaussian.}
+\(\eta_\beta(x)=\tfrac{2\beta^{5/2}}{3\pi^{3/2}}x^2e^{-\beta x^2}\), with
+\(\mu=\tfrac{4}{3\sqrt\pi}\sqrt\beta\) and \(b=b'=0\); it reshapes the hole
+without disturbing the on-top value.
+
+\emph{Slater.} \(\xi_\beta(x)=\tfrac{\beta^3}{8\pi}e^{-\beta x}\), with
+\(\mu=\beta/2\), \(b=\beta^3/(8\pi)\), \(b'=-\beta^4/(8\pi)\); it is the only
+family with a nonzero derivative at the origin and therefore carries the
+electron-electron cusp.
+
+\subsection{Exact Conditions as Pointwise Linear Constraints}
+\label{sec:v4_constraints}
+
+Because of Eq.~\eqref{eq:v4_unit_charge} the hole-charge sum rule is simply a
+sum of coefficients:
+\begin{equation}
+  \sum_k C_k^{\sigma\sigma'}=-\delta_{\sigma\sigma'} .
+  \label{eq:v4_charge_rule}
+\end{equation}
+Choosing \(\lambda_\sigma=\ell_\sigma/k_{F\sigma}\) with
+\(k_{F\sigma}=(6\pi^2n_\sigma)^{1/3}\) gives
+\(n_\sigma\lambda_\sigma^3=\ell_\sigma^3/(6\pi^2)\), so the Pauli on-top
+condition \(\bar h^{\sigma\sigma}(\mathbf r,0)=-n_\sigma(\mathbf r)\) becomes
+\emph{density free},
+\begin{equation}
+  \sum_k C_k^{\sigma\sigma}b_k
+  =
+  -\frac{\ell_\sigma^3}{6\pi^2}.
+  \label{eq:v4_pauli_rule}
+\end{equation}
+For the opposite-spin channel the partner density cancels from the pair factor,
+\(\bar g^{\sigma\sigma'}=1+\sum_kC_kB_k/(n\lambda_\sigma^3)\), so the cusp
+condition
+\(\partial_u\bar g^{\sigma\sigma'}|_{0}=\kappa\,\bar g^{\sigma\sigma'}(0)\) is
+also linear:
+\begin{equation}
+  \sum_k C_k^{\sigma\sigma'}
+  \left[b'_k-\kappa\lambda_\sigma b_k\right]
+  =
+  \kappa\,n\,\lambda_\sigma^{4}.
+  \label{eq:v4_cusp_rule}
+\end{equation}
+Kato's condition holds at each coupling strength,
+\(\partial_ug_\lambda|_0=\lambda g_\lambda(0)\), so the averaged slope is
+\(\sum_qw_q\lambda_qg_{\lambda_q}(0)\) and not \(\bar g(0)\). We impose the
+\emph{ratio}
+\begin{equation}
+  \kappa(r_s)
+  =
+  \frac{\sum_qw_q\lambda_qg_{\lambda_q}(0)}
+       {\sum_qw_qg_{\lambda_q}(0)},
+  \qquad
+  g_\lambda(0)=1-\lambda\!\left[1-\tfrac{1}{1+r_s}\right],
+  \label{eq:v4_kappa}
+\end{equation}
+which keeps Eq.~\eqref{eq:v4_cusp_rule} linear in \(C\) while leaving the
+on-top value \(\bar g(0)\) free to be learned. This is a change of status
+relative to v3: the coupling-averaged cusp is now \emph{enforced}, whereas in
+v3 the reported quantity was an analytic function of \(r_s\) alone with no
+dependence on the model.
+
+\subsection{Energy}
+\label{sec:v4_energy}
+
+Because \(4\pi\int_0^\infty u\,\lambda^{-3}B_k(u/\lambda)\,du=\mu_k/\lambda\),
+\begin{equation}
+  E_{\mathrm{xc}}
+  =
+  \frac12\sum_\sigma\!\int\!d\mathbf r\,
+  \frac{n_\sigma}{\lambda_\sigma}
+  \left[
+  \sum_kC_k^{\sigma\sigma}\mu_k
+  +
+  \chi_{\bar\sigma}\sum_kC_k^{\sigma\bar\sigma}\mu_k
+  \right].
+  \label{eq:v4_energy}
+\end{equation}
+There is no pair quadrature, no softened Coulomb kernel and no Hartree
+subtraction; the cost is \(O(N_gK)\).
+
+As a check, the pure Fermi hole \(C^{\sigma\sigma}=(-1,0,\ldots)\) with
+\(\ell=1\) gives
+\begin{equation}
+  e_{\mathrm x}
+  =
+  -\frac{3}{4\pi}\sum_\sigma n_\sigma k_{F\sigma}
+  =
+  -\frac34\left(\frac6\pi\right)^{1/3}\sum_\sigma n_\sigma^{4/3},
+  \label{eq:v4_slater_recovery}
+\end{equation}
+which is spin-Slater exchange exactly.
+
+\subsection{Constraint-Exact Construction}
+\label{sec:v4_construction}
+
+Collect the constraints of a channel as \(A\mathbf C=\mathbf t\), with \(A\) of
+two rows. Two closed-form, differentiable maps are used:
+\begin{align}
+  \Pi_{\mathrm{aff}}(\mathbf C)
+  &=
+  \mathbf C+A^{\mathsf T}(AA^{\mathsf T})^{-1}(\mathbf t-A\mathbf C),
+  \label{eq:v4_affine_projection}
+  \\
+  \Pi_{0}(\mathbf v)
+  &=
+  \mathbf v-A^{\mathsf T}(AA^{\mathsf T})^{-1}A\mathbf v .
+  \label{eq:v4_null_projection}
+\end{align}
+\(\Pi_{\mathrm{aff}}\) is the minimum-norm correction that makes the
+constraints hold exactly; \(\Pi_0\) removes any component that would change
+them, so \(A\Pi_0(\mathbf v)=0\) identically. Both require only a \(2\times2\)
+solve per grid point.
+
+The coefficients are assembled as
+\begin{equation}
+  \mathbf C^{\sigma\sigma'}
+  =
+  \mathbf C^{\mathrm{prior}}
+  +
+  G(s,\alpha)\,
+  \Pi_0\!\left[\Delta\mathbf C_\theta\right],
+  \label{eq:v4_assembly}
+\end{equation}
+with the inhomogeneity gate
+\begin{equation}
+  G(s,\alpha)=1-\exp\!\left[-c_g\left(s^2+(\alpha-1)^2\right)\right],
+  \qquad G(0,1)=0 .
+  \label{eq:v4_gate}
+\end{equation}
+Since \(\Pi_0\) preserves the constraints,
+Eqs.~\eqref{eq:v4_charge_rule}--\eqref{eq:v4_cusp_rule} hold for every
+\(\theta\).
+
+\subsection{The LSDA Anchor}
+\label{sec:v4_anchor}
+
+The prior is built in three steps. \emph{(i)} Seed the same-spin channels with
+the exact Fermi hole and the opposite-spin channels with zero. \emph{(ii)}
+Apply \(\Pi_{\mathrm{aff}}\). \emph{(iii)} Add one null-space direction
+\(\mathbf d=\Pi_0(\mathbf d_{\mathrm{raw}})\) with the closed-form amplitude
+\begin{equation}
+  a(\mathbf r)
+  =
+  \frac{e^{\mathrm{LSDA}}_{\mathrm{xc}}(\mathbf r)-e[\Pi_{\mathrm{aff}}]}
+       {e[\mathbf d]},
+  \label{eq:v4_anchor_amplitude}
+\end{equation}
+where \(e[\cdot]\) denotes the energy density of Eq.~\eqref{eq:v4_energy}
+evaluated with the indicated coefficients. Step (iii) preserves every
+constraint because \(\mathbf d\) lies in the null space. The result is the
+architectural guarantee
+\begin{equation}
+  G=0
+  \quad\Longrightarrow\quad
+  E_{\mathrm{xc}}^{\mathrm{v4}}=E_{\mathrm{xc}}^{\mathrm{LSDA}}
+  \quad\text{exactly, for every }\theta .
+  \label{eq:v4_lsda_limit}
+\end{equation}
+Measured residual over independent random parameter draws and four uniform
+cells spanning \(r_s\in[0.39,3.9]\) and \(\zeta\in\{0,0.67\}\):
+\(\le 9\times10^{-16}\,E_h\).
+
+\subsection{Descriptors and Exact Uniform Scaling}
+\label{sec:v4_descriptors}
+
+Under the exchange scaling \(n_\gamma(\mathbf r)=\gamma^3n(\gamma\mathbf r)\)
+the quantities \(s\), \(\alpha\) and \(\zeta\) are invariant while
+\(r_s\to r_s/\gamma\). The implementation therefore uses two bounded, purely
+dimensionless descriptor sets,
+\begin{align}
+  \mathbf x^{\mathrm{scal}}
+  &=
+  \left(
+  \tfrac{s^2}{1+s^2},\
+  \tfrac{1-\alpha}{1+\alpha},\
+  \zeta,\
+  \tfrac{s_\uparrow^2}{1+s_\uparrow^2},\
+  \tfrac{s_\downarrow^2}{1+s_\downarrow^2}
+  \right),
+  \label{eq:v4_scaling_features}
+  \\
+  \mathbf x^{\mathrm{corr}}
+  &=
+  \left(\mathbf x^{\mathrm{scal}},\ \tfrac{r_s}{1+r_s}\right).
+  \label{eq:v4_correlation_features}
+\end{align}
+Every entry lies in \([-1,1]\), so no dataset-dependent standardization is
+needed and the first linear layer is well conditioned. This replaces the
+earlier practice of feeding \(\log\rho\), \(\log\gamma\) and \(\log\tau\)
+directly into the network: those are logarithms of \emph{dimensionful}
+quantities that span \(\pm 16\) on a molecular grid, driving the first-layer
+pre-activations to a standard deviation of \(5.5\) and reducing the effective
+input sensitivity by roughly sevenfold relative to standardized inputs.
+
+The same-spin channel and the hole scale \(\ell_\sigma\) depend only on
+\(\mathbf x^{\mathrm{scal}}\); \(r_s\) enters the correlation channel only.
+Since the same-spin constraint rows
+Eqs.~\eqref{eq:v4_charge_rule}--\eqref{eq:v4_pauli_rule} are density free and
+\(n_\sigma/\lambda_\sigma\propto n_\sigma^{4/3}\), the exchange-only limit
+obeys
+\begin{equation}
+  E_{\mathrm x}[n_\gamma]=\gamma E_{\mathrm x}[n]
+  \label{eq:v4_uniform_scaling}
+\end{equation}
+exactly. Measured relative error for \(\gamma=1.3,2.0,3.7\): \(\le10^{-16}\).
+
+\subsection{Size Consistency and the Lieb--Oxford Bound}
+\label{sec:v4_size_lo}
+
+Every ingredient of Eqs.~\eqref{eq:v4_same_spin_hole}--\eqref{eq:v4_energy} is
+a function of \(\mathbf r\) and \(u\) alone; no global electron count appears.
+Together with a strictly local nonlocal block -- either none, or the
+atom-centered factorized block of Sec.~\ref{sec:attf}, whose messages are
+confined to \(d_{ia}\le r_c\) -- this makes size consistency exact. Measured
+error at \(R=50\) and \(5000\,a_0\): \(\le9\times10^{-16}\,E_h\), against
+\(+646\ \mathrm{kcal\,mol^{-1}}\) for v3 under the identical test.
+
+The local Lieb--Oxford bound \(e_{\mathrm{xc}}\ge F_{\max}e_{\mathrm x}^{\rm
+LDA}\) with \(F_{\max}=2.273\) is imposed by a \(C^1\) cap on
+\(F=e_{\mathrm{xc}}/e_{\mathrm x}^{\rm LDA}\),
+\begin{equation}
+  F\mapsto
+  \begin{cases}
+    F, & F\le F_0,\\[2pt]
+    F_0+(F_{\max}-F_0)\tanh\!\dfrac{F-F_0}{F_{\max}-F_0}, & F>F_0,
+  \end{cases}
+  \label{eq:v4_lieb_oxford}
+\end{equation}
+with \(F_0=1.8\). The map is the identity throughout the physically relevant
+range and is continuously differentiable at the join because
+\(\tanh'(0)=1\). Being a function of the scaling-invariant ratio \(F\), it does
+not disturb Eq.~\eqref{eq:v4_uniform_scaling}.
+
+\subsection{What v4 Gives Up}
+\label{sec:v4_tradeoff}
+
+A hole that is local in \(u\) cannot reproduce
+\(\bar h(\mathbf r,u)=-n(\mathbf r+\mathbf u)\) for an arbitrary one-electron
+density, so the exact self-interaction cancellation \(E_{\mathrm{xc}}=-E_{\rm
+H}\) that v3 satisfies by construction becomes, in v4, a \emph{trained}
+condition. This is the only exact property traded away, and the exchange is
+strongly favourable: v4 gains the uniform-gas limit, size consistency, uniform
+scaling, an enforced cusp, the Lieb--Oxford bound and \(O(N_g)\) cost.
+
+Section~\ref{sec:v4_training} shows the residual after analytic pretraining:
+the hydrogenic self-interaction error falls from the LSDA values
+\(22.1\), \(59.3\), \(139.9\ \mathrm{mE_h}\) at \(Z=1,2,4\) to
+\(0.64\), \(1.27\), \(0.32\ \mathrm{mE_h}\), a reduction of \(35\)--\(439\)
+times, while all constraints above remain satisfied to \(10^{-14}\,E_h\).
+
+\subsection{Analytic Pretraining for v4}
+\label{sec:v4_training}
+
+Stage 1 uses only densities with analytically known exchange-correlation
+energies, on genuine three-dimensional quadratures (a Gauss--Legendre radial
+rule under \(r=at/(1-t)\) times a six-point octahedral angular rule, exact
+through \(\ell=3\)).
+
+\emph{One-electron condition.} For the hydrogenic 1s density
+\(n(r)=(Z^3/\pi)e^{-2Zr}\), with \(|\nabla n|=2Zn\) and
+\(\tau=\tau_W=|\nabla n|^2/(8n)\) so that \(\alpha=0\) exactly,
+\begin{equation}
+  E_{\mathrm{xc}}\!\left[n^{Z}_{1s}\right]
+  =
+  -E_{\mathrm H}\!\left[n^{Z}_{1s}\right]
+  =
+  -\frac{5Z}{16}.
+  \label{eq:v4_one_electron_target}
+\end{equation}
+Sweeping \(Z\) enforces the self-interaction condition and uniform scaling
+simultaneously, because \(n^Z(\mathbf r)=Z^3n^1(Z\mathbf r)\) and the target is
+linear in \(Z\).
+
+\emph{Fractional-spin condition.} Partitioning the same density as
+\(((1-\xi)n,\xi n)\) leaves the exact functional unchanged,
+\begin{equation}
+  \frac{\partial}{\partial\xi}
+  E_{\mathrm{xc}}\!\left[(1-\xi)n,\ \xi n\right]=0 ,
+  \label{eq:v4_fractional_spin}
+\end{equation}
+whose violation is precisely static-correlation error. This is the condition on
+which enhancement-factor functionals are structurally weak and an explicit
+normalized hole is positioned to improve.
+
+\emph{Verified, not fitted.} The uniform-gas limit, spin-label symmetry and
+size consistency are exact by construction
+(Eqs.~\eqref{eq:v4_lsda_limit}, \eqref{eq:v4_uniform_scaling} and
+Sec.~\ref{sec:v4_size_lo}); optimizing an identity can only inject noise, so
+they are asserted as regression tests rather than added to the loss.
+
+\subsection{Staged Optimization (v3 legacy)}
 \label{sec:v3_training}
 
 First, analytic one-electron, spin-swap, and uniform-gas cases are generated
@@ -925,21 +1395,50 @@ The spin polarization is clamped to
 These stabilizers are not cosmetic. They are required to maintain finite
 features and finite gradients in low-density regions and near nuclear cores.
 
+They must nevertheless never be applied to a quantity that is required to
+\emph{vanish} in vacuum. Clamping the density from below inside the LSDA
+reference gives
+\(e_{\mathrm x}\to-\tfrac34(6/\pi)^{1/3}\epsilon^{4/3}\neq0\) as \(n\to0\).
+Molecular quadrature cells in the far tail carry enormous volumes -- up to
+\(10^{10}\,a_0^3\) on an unbounded radial grid -- so with \(\epsilon=10^{-7}\)
+that residue integrated to \(-154\,E_h\) for a hydrogen atom instead of the
+correct \(-0.29\,E_h\). Fractional powers of the density therefore use a
+screened form with a vacuum floor \(n_{\min}=10^{-30}\),
+\begin{equation}
+  \left[n\right]^{p}_{\mathrm{scr}}
+  =
+  \begin{cases}
+    n^{p}, & n>n_{\min},\\
+    0, & n\le n_{\min},
+  \end{cases}
+  \label{eq:screened_power}
+\end{equation}
+implemented with a mask so that the \(n^{p-1}\to\infty\) gradient of a bare
+\(0^{p}\) never enters the backward pass. With
+Eq.~\eqref{eq:screened_power} the LSDA exchange energy of the hydrogenic 1s
+density is \(-0.26804\,E_h\) against the analytic \(-0.268053\,E_h\), and the
+LSDA self-interaction error is the expected \(22\,\mathrm{mE_h}\).
+
 \section{Spin Variables and Semilocal Invariants}
 \label{sec:variables}
 
-At grid point \(i\), the spin polarization is
+At grid point \(i\), the spin polarization uses the standard convention
 \begin{equation}
   \zeta_i
   =
   \frac{
-  \rho_i^\downarrow-\rho_i^\uparrow
+  \rho_i^\uparrow-\rho_i^\downarrow
   }
   {
   \rho_i^\uparrow+\rho_i^\downarrow
   }.
   \label{eq:zeta}
 \end{equation}
+Earlier revisions of this note, and \texttt{features.py}, printed the opposite
+sign while \texttt{energy.py} used the standard one. Every consumer in the
+package is an even function of \(\zeta\), so the two agreed numerically, but the
+convention is now unified so that any future odd-in-\(\zeta\) term is correct by
+default.
 The spin-gradient invariants are
 \begin{align}
   \gamma_i^{\uparrow\uparrow}
@@ -1314,7 +1813,16 @@ The implemented attention weights are
   \label{eq:attention_weight}
 \end{equation}
 Following the 2025 paper equation, the distance factor \(D_{ij}\) is multiplied
-after the softmax and is not re-normalized. The head output is
+after the softmax and is not re-normalized. Note the consequence: the softmax in
+Eq.~\eqref{eq:attention_weight} carries \emph{no quadrature weights}, so every
+grid point contributes equally regardless of the volume it represents.
+Refining the grid changes the value of the operator, and a functional built on
+it is a functional of the grid as well as of the density, with no continuum
+limit. It is retained only as a faithful reproduction baseline. The
+measure-preserving latent attention of Eq.~\eqref{eq:v3_measure_attention},
+which folds \(\log(w_in_i)\) into the logits, is invariant under grid
+refinement and is the correct construction; the strictly local atom-centered
+block of Sec.~\ref{sec:attf} is additionally size consistent. The head output is
 \begin{equation}
   \mathbf a_i^{(a)}
   =
@@ -1634,9 +2142,19 @@ The embedding correction is
   W_{\mathrm{post}}
   \mathbf M_i
   \right)
-  \exp(-\rho_i),
+  D_i,
+  \qquad
+  D_i=\frac{1}{1+\left(k_F(\mathbf r_i)L\right)^2},
   \label{eq:delta_h}
 \end{equation}
+with \(k_F=(3\pi^2n)^{1/3}\) and a trainable reference length \(L\). The 2026
+formulation writes \(\exp(-\rho_i)\) here. That expression exponentiates a
+quantity carrying units of \(a_0^{-3}\): it is not covariant under coordinate
+scaling, it is basis and unit dependent, and because molecular \(\rho\) spans
+seven orders of magnitude it acts as a hard on/off switch at the nuclei rather
+than a smooth envelope. The replacement \(D_i\) is dimensionless, smooth,
+monotone in the density and bounded in \((0,1]\); the literal form remains
+available as a non-default option for reproducing published checkpoints.
 and the branch state is updated by
 \begin{equation}
   \mathbf h_i
@@ -2068,50 +2586,153 @@ to Eq.~\eqref{eq:xc_variation} but would make the finite-grid division by
 \section{Verification Methodology}
 \label{sec:verification}
 
-The implementation is tested at the equation level. The dense attention test
-checks Eqs.~\eqref{eq:attention_weight}--\eqref{eq:attention_output_head}
-against a direct tensor calculation. The dense nonlocal test checks
+The implementation is tested at the equation level; the suite contains 83
+tests. Tests of the v4 model deliberately randomize the parameters to a large
+scale, because the properties claimed for v4 are claimed for \emph{every}
+parameter value and not merely at initialization or after training.
+
+\subsection{ACHA-XC v4}
+
+\emph{Basis.} Every element is verified to carry unit charge,
+Eq.~\eqref{eq:v4_unit_charge}, and the tabulated moments
+Eq.~\eqref{eq:v4_moments} are checked against brute-force quadrature. The
+Fermi element decays only algebraically, \(s_F\to9\cos^2x/(6\pi^2x^4)\), so the
+test adds the closed-form oscillatory tails \(3/(\pi X)\) and
+\(3/(2\pi X^2)\); agreement to \(10^{-5}\) therefore verifies both the moments
+and the asymptotic form. The small-\(x\) series is checked against the closed
+form where the latter is accurate, and against \(1-x^2/10+x^4/280\) where it is
+not.
+
+\emph{Projections.} \(\Pi_{\mathrm{aff}}\) is verified to satisfy
+\(A\mathbf C=\mathbf t\) exactly and to be minimum norm, i.e.\ the correction is
+orthogonal to the null space; \(\Pi_0\) is verified to satisfy
+\(A\Pi_0(\mathbf v)=0\).
+
+\emph{Exact conditions.} The following are verified to the stated residuals for
+independent random parameter draws:
+\begin{center}
+\begin{tabular}{ll}
+\hline
+condition & measured residual \\
+\hline
+uniform-gas limit, Eq.~\eqref{eq:v4_lsda_limit} & \(\le9\times10^{-16}\,E_h\) \\
+size consistency at \(50\)--\(5000\,a_0\) & \(\le9\times10^{-16}\,E_h\) \\
+hole charge, Eq.~\eqref{eq:v4_charge_rule} & \(\le2\times10^{-13}\) \\
+Pauli on-top, Eq.~\eqref{eq:v4_pauli_rule} & \(\le3\times10^{-13}\) \\
+cusp ratio, Eq.~\eqref{eq:v4_cusp_rule} & \(\le5\times10^{-12}\) \\
+uniform scaling, Eq.~\eqref{eq:v4_uniform_scaling} & \(\le10^{-16}\) relative \\
+spin-label symmetry & \(0\) \\
+\hline
+\end{tabular}
+\end{center}
+Additional tests verify that the exchange-only baseline is exactly Slater
+exchange, that the Lieb--Oxford cap of Eq.~\eqref{eq:v4_lieb_oxford} is
+enforced and is \(C^1\), that the energy is invariant under permutation of the
+grid list, and that splitting every quadrature cell in two leaves the energy
+unchanged to \(10^{-12}\,E_h\).
+
+\emph{Vacuum behaviour.} Regression tests assert that the LSDA reference energy
+density is exactly zero at \(n=0\), that a tail cell of volume \(10^{10}\,a_0^3\)
+contributes nothing, and that gradients remain finite there.
+
+\emph{Analytic stage.} The hydrogenic quadrature is verified to integrate to one
+electron to \(10^{-10}\), and \(\tau=\tau_W\) and
+\(|\nabla n|=2Zn\) are verified to \(10^{-12}\) -- the previous stage-1 cases
+passed \(\nabla n=0\) together with a varying \(n\), which is not a density.
+A training test asserts that analytic pretraining reduces the one-electron
+error by at least a factor of two, and a role test asserts that the
+uniform-gas case is verified rather than fitted.
+
+\subsection{Earlier generations}
+
+The dense attention test checks
+Eqs.~\eqref{eq:attention_weight}--\eqref{eq:attention_output_head} against a
+direct tensor calculation, and the dense nonlocal test checks
 Eq.~\eqref{eq:dense_integral}. Constrained-enhancement tests verify
 Eq.~\eqref{eq:constrained_energy_density} at \(F_\theta=1\), the spin-pair
-permutation in Eq.~\eqref{eq:constrained_spin_permutation}, exact spin-swap
-invariance of Eq.~\eqref{eq:spin_average_factor}, and finite backward
-gradients. Residual-hole tests verify the weighted normalizations in
-Eq.~\eqref{eq:hole_weighted_norm}, the zero-charge sum rule in
-Eq.~\eqref{eq:residual_hole_zero_charge}, and the pair-energy expression in
-Eq.~\eqref{eq:residual_hole_energy} against a direct tensor calculation. ACHA
-model tests verify finite forward/backward gradients, exact spin-swap
-invariance when spin symmetrization is enabled, and the total-energy
-decomposition in Eq.~\eqref{eq:acha_total}. Additional feature tests verify
-spin-swap invariance for spin-symmetric inputs and correct spin-axis exchange
-for per-spin inputs. The AttF tests verify translation invariance, scalar
-rotation invariance, finite gradients, and finite outputs. The energy tests
-verify B3LYP component assembly, reaction-energy losses, and the \(R^{-6}\)
-asymptotic tail of the dispersion correction. The v2 tests verify integer-spin
-pair-density marginals, the explicit fractional-spin charge target in
-Eq.~\eqref{eq:v2_fractional_spin_charge}, the analytic opposite-spin cusp-prior
-slope, exact baseline initialization, dense/sparse agreement for complete edge
-support, screened sparse edge counts, and the generalized-KS AO matrix in
-Eq.~\eqref{eq:gks_matrix} against a direct tensor calculation. The PySCF
-interface test runs a real one-electron UKS SCF calculation with the ACHA
-generalized-KS callback and PySCF damping/DIIS enabled.
+permutation, exact spin-swap invariance and finite gradients. Residual-hole
+tests verify the weighted normalizations of Eq.~\eqref{eq:hole_weighted_norm},
+the zero-charge sum rule Eq.~\eqref{eq:residual_hole_zero_charge} and the
+pair-energy expression Eq.~\eqref{eq:residual_hole_energy}. The v2 tests verify
+integer-spin pair-density marginals, the fractional-spin charge target of
+Eq.~\eqref{eq:v2_fractional_spin_charge}, the analytic cusp-prior slope,
+dense/sparse agreement at complete edge support, screened edge counts, and the
+generalized-KS AO matrix Eq.~\eqref{eq:gks_matrix} against a direct tensor
+calculation. The v2 residual-gate test now additionally verifies that the gate
+retains a strictly positive derivative. The PySCF interface test runs a real
+one-electron UKS SCF calculation with the generalized-KS callback and PySCF
+damping and DIIS enabled.
 
 \section{Limitations}
 \label{sec:limitations}
 
 This implementation is a trainable functional core, not a trained production
 functional. Claims of chemical accuracy require large-scale training and
-held-out self-consistent benchmarks. V3 enforces fixed-integer-spin pair
-marginals and one-electron cancellation against the host Coulomb matrix, but it
-does not implement a fractional-spin ensemble functional. Its finite-rank
-transport also does not itself prove the continuum post-normalization
-opposite-spin cusp; the implemented coupling-constant cusp is a correct
-pre-transport target and regression test. The direct physical Coulomb
-contraction avoids an adjustable softening length and dense pair storage, but
-its wall time remains \(O(N^2)\). A validated RI or FMM implementation is
-required for large-grid runtime claims. The older v1/v2 models remain available
-for ablation and backward compatibility, but v2's softened pair interaction is
-not used by the recommended v3 path. The dispersion module is deliberately
-minimal and should be replaced by a response-constrained nonlocal correlation
-model before final noncovalent benchmark claims are made.
+held-out self-consistent benchmarks on standard sets; nothing here should be
+read as a benchmark result against Skala or any other functional.
+
+\subsection{ACHA-XC v4}
+
+The exact one-electron self-interaction cancellation is \emph{not} an
+architectural property, for the reason given in Sec.~\ref{sec:v4_tradeoff}: a
+hole local in \(u\) cannot represent \(-n(\mathbf r+\mathbf u)\) exactly. After
+analytic pretraining the residual is \(0.3\)--\(1.3\,\mathrm{mE_h}\) on
+hydrogenic densities; on molecular densities it must be reported, not assumed.
+
+The cusp is imposed as the ratio Eq.~\eqref{eq:v4_kappa} taken from an analytic,
+QMC-free coupling-constant prior. The ratio is exact given
+\(g_\lambda(0)\); the prior for \(g_\lambda(0)\) is not, and replacing it with a
+fitted QMC on-top parameterization would tighten the condition.
+
+Fractional-\emph{charge} linearity (Perdew--Parr--Levy--Balduz) is not yet
+imposed. It requires ensemble or fractional-occupation energies rather than a
+condition on a fixed density, and is the natural next stage.
+
+The spherical average in \(u\) discards the angular structure of the hole. This
+is the standard model-hole approximation and is exact for the energy only
+because the Coulomb interaction is isotropic; it does limit what the model can
+represent for strongly anisotropic densities.
+
+The nonlocal context is the atom-centered factorized block, which is strictly
+local within \(r_c\). Genuinely long-range correlation -- dispersion -- is
+therefore not described by the hole term and is left to the explicit
+dispersion module, which remains minimal.
+
+\subsection{Earlier generations}
+
+Sections~\ref{sec:v3_nogo} record measured failures of the grid-pair route:
+v3 has no uniform-gas limit for any parameter value
+(Eq.~\eqref{eq:v3_fermi_amaldi}), is size inconsistent by
+\(\sim\!6.5\times10^2\,\mathrm{kcal\,mol^{-1}}\)
+(Eq.~\eqref{eq:v3_size_error}), and its
+\(E_{\mathrm{xc}}=E_{\mathrm{pair}}-E_{\mathrm H}\) construction requires a grid
+Coulomb quadrature two to three orders of magnitude more accurate than a Becke
+grid delivers. In addition, the rank-\(R\) kernel of
+Eq.~\eqref{eq:v3_low_rank_kernel} cannot represent an exchange hole at fixed
+\(R\): the numerical rank of the exact same-spin uniform-gas pair density grows
+linearly with electron number (rank \(40,82,143,221\) for \(1\%\) Frobenius
+accuracy at \(N_\sigma=3.2,10.8,25.6,50.0\)), so the default \(R=24\) suffices
+for roughly three electrons. Its \(O(N_g^2)\) contraction also makes training
+on molecular grids impractical: \(6.2\,\mathrm{s}\) for \(2\times10^5\) points
+in v4, against an extrapolated \(\sim\!1.4\,\mathrm{h}\) per energy-and-gradient
+evaluation in v3. v1--v3 are retained for ablation and backward compatibility
+only.
+
+A defect corrected in this revision affected every generation: the same-spin
+transport kernel is defined with a vanishing diagonal
+(Eq.~\eqref{eq:v3_low_rank_kernel}), but the energy contraction summed over all
+\((i,j)\) including \(i=j\), weighted by the largest kernel entry
+\(K_{ii}=6/(5R_i)\). The claimed finite-grid Pauli on-top condition was
+therefore satisfied by the Sinkhorn scaling but violated by the energy.
+
+\subsection{Common}
+
+The dispersion module is deliberately minimal and is not a substitute for
+D3(BJ), VV10 or many-body dispersion. The generalized-KS AO assembly and the
+PySCF driver are implemented and tested, but self-consistent benchmarks on
+production grids have not been run. Frozen-density training optimizes
+\(E_{\mathrm{xc}}\) evaluated at a parent density and is variationally
+meaningful only there; a self-consistent stage is required before comparison
+with self-consistent published numbers.
 
 \end{document}

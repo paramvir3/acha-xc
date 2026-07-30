@@ -109,12 +109,29 @@ class PhysicalCoulombOperator:
 
         return 0.5 * self.bilinear(mass, mass)
 
-    def low_rank_bilinear(self, left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
-        """Contract matching columns of two low-rank integrated-mass factors.
+    def low_rank_bilinear(
+        self,
+        left: torch.Tensor,
+        right: torch.Tensor,
+        subtract_diagonal: bool = False,
+    ) -> torch.Tensor:
+        r"""Contract matching columns of two low-rank integrated-mass factors.
 
         For ``left=[N,R]`` and ``right=[N,R]`` this returns
         ``sum_p left[:,p]^T K right[:,p]`` without forming either a pair tensor
         or a Coulomb matrix.
+
+        ``subtract_diagonal`` removes the ``i = j`` term
+        ``sum_i (sum_p L_ip R_ip) K_ii``.  **Same-spin blocks must set it.**
+        The same-spin transport kernel is defined with a vanishing diagonal,
+
+        ``K^{sigma sigma}(i,j) = (1 - delta_ij) sum_p Phi_ip Phi_jp``,
+
+        which is the finite-grid Pauli on-top condition ``Gamma_{i sigma, i
+        sigma} = 0``.  The Sinkhorn scaling already respects that; contracting
+        the resulting factors against the full Coulomb kernel would silently put
+        the diagonal back, weighted by the largest kernel entry
+        ``K_ii = 6/(5 R_i)``.
         """
 
         if left.ndim != 2 or right.ndim != 2 or left.shape != right.shape:
@@ -132,4 +149,6 @@ class PhysicalCoulombOperator:
             kernel[local_rows, start + local_rows] = self._diagonal[start:stop]
             potential = kernel @ right
             result = result + torch.sum(left[start:stop] * potential)
+        if subtract_diagonal:
+            result = result - torch.sum(torch.sum(left * right, dim=-1) * self._diagonal)
         return result

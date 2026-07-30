@@ -8,7 +8,12 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHAFunctionalCore, ACHAXCHoleFunctionalCore, ACHALowRankFunctionalCore
+from attn_dft import (
+    ACHAFunctionalCore,
+    ACHARadialHoleFunctional,
+    ACHAXCHoleFunctionalCore,
+    ACHALowRankFunctionalCore,
+)
 from attn_dft.training import evaluate_reactions, validate_reaction_dataset
 
 
@@ -28,6 +33,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", default=16, type=int)
     parser.add_argument("--loss", default="weighted", type=_loss_name, metavar="{weighted,mse,mae}")
     parser.add_argument("--energy-floor", default=1.0e-4, type=float)
+    parser.add_argument("--dtype", default=None, choices=["float64", "float32"],
+                        help="defaults to the dtype recorded in the checkpoint")
     return parser.parse_args()
 
 
@@ -37,7 +44,21 @@ def _device(name: str) -> torch.device:
     return torch.device(name)
 
 
-def model_from_checkpoint(checkpoint: dict) -> ACHAFunctionalCore:
+def model_from_checkpoint(checkpoint: dict) -> torch.nn.Module:
+    if checkpoint.get("architecture") == "acha-radial-v4" or checkpoint.get("model") == "ACHARadialHoleFunctional":
+        return ACHARadialHoleFunctional(
+            hidden_dim=checkpoint["hidden_dim"],
+            num_layers=checkpoint["num_layers"],
+            nonlocal_mode=checkpoint.get("nonlocal_mode", "attf"),
+            attention_cutoff=checkpoint.get("attention_cutoff", 4.0),
+            n_coupling_nodes=checkpoint.get("n_coupling_nodes", 3),
+            gate_scale=checkpoint.get("uniform_gate_scale", 4.0),
+            max_log_scale=checkpoint.get("max_log_scale", 0.5),
+            deviation_scale=checkpoint.get("deviation_scale", 0.35),
+            enforce_lieb_oxford=checkpoint.get("enforce_lieb_oxford", True),
+            exchange_only=checkpoint.get("exchange_only", False),
+            use_dispersion=checkpoint.get("use_dispersion", True),
+        )
     if checkpoint.get("architecture") == "acha-lowrank-v3" or checkpoint.get("model") == "ACHALowRankFunctionalCore":
         model = ACHALowRankFunctionalCore(
             hidden_dim=checkpoint["hidden_dim"],
@@ -97,7 +118,10 @@ def main() -> None:
     dataset = torch.load(args.dataset, map_location="cpu")
     validate_reaction_dataset(dataset)
     checkpoint = torch.load(args.checkpoint, map_location="cpu")
-    model = model_from_checkpoint(checkpoint).to(device)
+    dtype_name = args.dtype or checkpoint.get("dtype", "float64")
+    dtype = torch.float64 if dtype_name == "float64" else torch.float32
+    torch.set_default_dtype(dtype)
+    model = model_from_checkpoint(checkpoint).to(device=device, dtype=dtype)
     metrics = evaluate_reactions(
         model=model,
         dataset=dataset,
