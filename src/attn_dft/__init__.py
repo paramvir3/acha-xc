@@ -9,6 +9,7 @@ analytic.
 """
 
 from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
+from .nonlocal_density import DensityAnchoredNonlocalBlock, density_anchors
 from .hartree import (
     hartree_energy,
     hartree_potential_direct,
@@ -119,6 +120,8 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "DensityAnchoredNonlocalBlock",
+    "density_anchors",
     "interpolation_shape_from_endpoints",
     "sce_zero_point_energy_density",
     "hartree_energy",
