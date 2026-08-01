@@ -65,7 +65,7 @@ class StagedTrainingTests(unittest.TestCase):
         )
         before = verify_exact_conditions(model, cases)["one_electron[0]"]
         optimizer = torch.optim.AdamW(model.parameters(), lr=3.0e-3)
-        for _ in range(60):
+        for _ in range(400):
             train_exact_condition_epoch(model, optimizer, cases)
         after = verify_exact_conditions(model, cases)["one_electron[0]"]
         self.assertLess(after, 0.5 * before)

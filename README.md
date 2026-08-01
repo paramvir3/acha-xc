@@ -22,16 +22,19 @@ these hold for any `θ`, not just at initialization.
 
 | condition | residual |
 | --- | --- |
-| uniform-gas (LSDA) limit | `≤ 9e-16 Eh` |
-| size consistency, 50–5000 bohr | `≤ 9e-16 Eh` |
-| hole charge `4π ∫ u² h du = -δ_σσ'` | `≤ 2e-13` |
-| same-spin Pauli on-top `h(r,0) = -n_σ` | `≤ 3e-13` |
-| coupling-averaged cusp ratio | `≤ 5e-12` |
-| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `≤ 1e-16` rel. |
+| uniform-gas (LSDA) limit | `0` |
+| size consistency, 50–5000 bohr | `≤ 2e-16 Eh` |
+| hole charge `4π ∫ u² h du = -δ_σσ'` | `≤ 5e-12` |
+| same-spin Pauli on-top `h(r,0) = -n_σ` | `≤ 2e-12` |
+| coupling-averaged cusp ratio | `≤ 9e-15` |
+| **pair-density positivity `g(r,u) ≥ 0`** | `≥ -3e-15` |
+| **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
+| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `≤ 1.4e-16` rel. |
 | spin-label symmetry | `0` |
-| local Lieb–Oxford `F_xc ≤ 2.273` | enforced (C¹ cap) |
+| local Lieb–Oxford `0 ≤ F_xc ≤ 2.215` | enforced (two-sided C¹ cap) |
+| pair symmetry `P^{σσ'}(r,r') = P^{σ'σ}(r',r)` | exact by construction |
 
-Cost, 200k grid points, forward + backward: **4.8 s**.
+Cost, 200k grid points, forward + backward: **18.6 s**.
 
 ## Method
 
@@ -56,11 +59,16 @@ cancellation `E_xc = -E_H`; a hole local in `u` cannot satisfy it. It is a
 
 | Z | LSDA self-interaction error | ACHA-XC | reduction |
 | --- | --- | --- | --- |
-| 1 | 22.14 mEh | 0.639 mEh | 35× |
-| 2 | 59.30 mEh | 1.269 mEh | 47× |
-| 4 | 139.91 mEh | 0.319 mEh | 439× |
+| 1 | 22.14 mEh | 7.06 mEh | 3.1× |
+| 2 | 59.30 mEh | 5.74 mEh | 10.3× |
+| 4 | 139.91 mEh | 81.8 mEh | 1.7× |
 
-— with every constraint above still satisfied to `1e-14 Eh`.
+— with every constraint above still satisfied.
+
+These numbers replace much larger ones (35–439×) reported before pair-density
+positivity was enforced. Those were obtained with pair factors reaching `-13`,
+i.e. with a hole that was not a pair density at all. Enforcing `g ≥ 0` costs
+accuracy on this condition; that is the correct trade.
 
 Full derivations: [`docs/methods.tex`](docs/methods.tex).
 

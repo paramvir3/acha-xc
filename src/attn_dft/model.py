@@ -57,7 +57,7 @@ class ACHARadialHoleFunctional(nn.Module):
         n_coupling_nodes: int = 3,
         gate_scale: float = 4.0,
         max_log_scale: float = 0.5,
-        deviation_scale: float = 0.35,
+        deviation_scale: float = 0.15,
         basis: RadialHoleBasis | None = None,
         enforce_lieb_oxford: bool = True,
         exchange_only: bool = False,
@@ -140,4 +140,5 @@ class ACHARadialHoleFunctional(nn.Module):
             dispersion_energy=dispersion_energy,
             total_xc_energy=total,
             hole_residual_energy=result.xc_energy - result.baseline_xc_energy,
+            feasible_step=result.feasible_step,
         )
