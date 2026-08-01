@@ -21,6 +21,7 @@ from .energy import (
 )
 from .ac_interpolation import (
     ACInterpolationFunctional,
+    SemilocalACFunctional,
     ACInterpolationResult,
     one_electron_indicator,
     phi_from_shape,
@@ -110,6 +111,7 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "SemilocalACFunctional",
     "two_electron_comotion",
     "shape_from_phi",
     "sce_pair_factor",

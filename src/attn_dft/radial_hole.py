@@ -264,7 +264,9 @@ def make_radial_hole_basis(
     if min(n_gaussian, n_shell, n_slater) < 1:
         raise ValueError("each basis family needs at least one exponent")
     if dtype is None:
-        dtype = torch.get_default_dtype()
+        # These are analytic constants; there is never a reason to accumulate
+        # them in single precision.  Consumers cast once, at registration.
+        dtype = torch.float64
 
     def geometric(bounds: tuple[float, float], count: int) -> torch.Tensor:
         low, high = bounds
@@ -663,17 +665,25 @@ class LocalRadialHoleTransport(nn.Module):
         if n_constraint_samples < 2 or constraint_range <= 0.0:
             raise ValueError("the positivity sample grid must be non-trivial")
         basis = basis if basis is not None else make_radial_hole_basis()
-        # Register the basis in the module's own floating dtype.  Hard-coding
-        # float64 here leaves a module whose parameters are float32 and whose
-        # buffers are float64, which fails on the first contraction; and
-        # nn.Module.float()/.double() then cannot repair it consistently.
-        parameter_dtype = torch.get_default_dtype()
-        basis = RadialHoleBasis(
-            energy_moment=basis.energy_moment.to(parameter_dtype),
-            on_top=basis.on_top.to(parameter_dtype),
-            on_top_slope=basis.on_top_slope.to(parameter_dtype),
+        # Keep an exact float64 master copy of the analytic basis.  Every
+        # derived buffer -- the sample grid, the peak amplitudes, the augmented
+        # design matrix and its pseudo-inverse -- is recomputed from this master
+        # in float64 and cast to the working dtype only at registration.
+        #
+        # Deriving them in the module dtype instead is wrong twice over.  The
+        # basis Gram matrix has a condition number of ~5e10, so a float32 chain
+        # yields a pseudo-inverse that differs from the exact one by ~3e-4; and
+        # a subsequent ``.double()`` *widens* that error rather than removing
+        # it, leaving float64 buffers that carry only float32 information.
+        # Buffers must still match the parameter dtype, because a mixed-dtype
+        # contraction raises, so the cast is redone by :meth:`_apply` whenever
+        # the module dtype or device changes.
+        self._basis64 = RadialHoleBasis(
+            energy_moment=basis.energy_moment.double(),
+            on_top=basis.on_top.double(),
+            on_top_slope=basis.on_top_slope.double(),
             kinds=basis.kinds,
-            exponents=basis.exponents.to(parameter_dtype),
+            exponents=basis.exponents.double(),
         )
         self.gate_scale = gate_scale
         self.max_log_scale = max_log_scale
@@ -686,68 +696,11 @@ class LocalRadialHoleTransport(nn.Module):
         self.eps = eps
         self.n_basis = basis.size
         self.kinds = basis.kinds
-        self.register_buffer("basis_energy_moment", basis.energy_moment)
-        self.register_buffer("basis_on_top", basis.on_top)
-        self.register_buffer("basis_on_top_slope", basis.on_top_slope)
-        self.register_buffer("basis_exponents", basis.exponents)
-        nodes, weights = gauss_legendre_coupling_constants(
-            n_coupling_nodes, dtype=parameter_dtype
-        )
-        self.register_buffer("lambda_nodes", nodes)
-        self.register_buffer("lambda_weights", weights)
-
-        # Sample points for the pointwise positivity constraint, and the peak
-        # amplitude of each basis function.  Unit *charge* does not bound the
-        # pointwise hole: the peaks of the default basis span more than three
-        # orders of magnitude, so a single coefficient bound would permit wildly
-        # different hole excursions depending on which element the network
-        # loads.  Dividing the raw deviation by the peak makes one unit of
-        # network output mean the same fractional change in the hole for every
-        # element.
-        fine = torch.linspace(0.0, constraint_range, 4001, dtype=parameter_dtype)
-        peaks = basis.evaluate(fine).abs().amax(dim=0).clamp(min=eps)
-        samples = torch.linspace(0.0, constraint_range, n_constraint_samples, dtype=parameter_dtype)
-        self.register_buffer("basis_peak", peaks)
-        self.register_buffer("constraint_samples", samples)
-        sampled = basis.evaluate(samples)  # [M, K]
-        self.register_buffer("basis_at_samples", sampled)
-        # Least-squares map from a sampled radial shape onto basis coefficients.
-        # Used to seed the opposite-spin channel with an analytic pair factor
-        # instead of with zero: a minimum-norm solution of the equality
-        # constraints has no physical content and loads whichever elements have
-        # the largest constraint-row entries, which produces a hole that is far
-        # too deep at contact.
-        # The design matrix is augmented with the three analytic moment
-        # conditions -- charge, on-top value and cusp slope -- each given a
-        # large weight.  Fitting values alone is not enough: the basis Gram
-        # matrix has a condition number of ~5e10, so a fit that is accurate at
-        # every sample point can still have a badly wrong derivative at the
-        # origin, and the subsequent equality projection then makes a huge
-        # correction.  With the moments in the fit, that projection becomes a
-        # small correction to an already correct shape.
-        moment_weight = 30.0
-        # The normal equations are solved in float64 **whatever dtype the module
-        # runs in**.  The basis Gram matrix has a condition number of ~5e10, so
-        # a float32 solve returns noise: the seed then violates positivity by
-        # order one even though every downstream projection is exact.  Only the
-        # final cast follows the module dtype.
-        design64 = torch.cat(
-            [
-                basis.evaluate(samples.double()).double(),
-                moment_weight * torch.ones(1, self.n_basis, dtype=torch.float64),
-                moment_weight * basis.on_top.double().unsqueeze(0),
-                moment_weight * basis.on_top_slope.double().unsqueeze(0),
-            ],
-            dim=0,
-        )  # [M+3, K]
-        gram = design64.transpose(0, 1) @ design64
-        ridge = 1.0e-10 * torch.trace(gram) / gram.shape[0]
-        eye = torch.eye(gram.shape[0], dtype=torch.float64)
-        self.moment_weight = moment_weight
-        self.register_buffer(
-            "basis_pseudo_inverse",
-            torch.linalg.solve(gram + ridge * eye, design64.transpose(0, 1)).to(parameter_dtype),
-        )  # [K, M+3]
+        self.n_coupling_nodes = n_coupling_nodes
+        self.n_constraint_samples = n_constraint_samples
+        self.constraint_range = constraint_range
+        self.moment_weight = 30.0
+        self._build_analytic_buffers(torch.get_default_dtype(), torch.device("cpu"))
 
         # Scaling-invariant branch: drives the hole scale and the same-spin
         # (exchange-dominant) shape, so exact uniform scaling survives.
@@ -775,6 +728,96 @@ class LocalRadialHoleTransport(nn.Module):
         ):
             nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
+
+    # ------------------------------------------------------------------
+    # analytic buffers
+    # ------------------------------------------------------------------
+    def _build_analytic_buffers(self, dtype: torch.dtype, device: torch.device) -> None:
+        """Derive every constant buffer from the float64 master basis.
+
+        All of the arithmetic below is done in float64 and cast once, at
+        registration, to the module's working dtype.  See the note in
+        ``__init__`` for why deriving in the working dtype is not acceptable.
+        """
+
+        basis = self._basis64
+        cast = lambda value: value.to(dtype=dtype, device=device)  # noqa: E731
+
+        self.register_buffer("basis_energy_moment", cast(basis.energy_moment))
+        self.register_buffer("basis_on_top", cast(basis.on_top))
+        self.register_buffer("basis_on_top_slope", cast(basis.on_top_slope))
+        self.register_buffer("basis_exponents", cast(basis.exponents))
+        nodes, weights = gauss_legendre_coupling_constants(
+            self.n_coupling_nodes, dtype=torch.float64
+        )
+        self.register_buffer("lambda_nodes", cast(nodes))
+        self.register_buffer("lambda_weights", cast(weights))
+
+        # Sample points for the pointwise positivity constraint, and the peak
+        # amplitude of each basis function.  Unit *charge* does not bound the
+        # pointwise hole: the peaks of the default basis span more than three
+        # orders of magnitude, so a single coefficient bound would permit wildly
+        # different hole excursions depending on which element the network
+        # loads.  Dividing the raw deviation by the peak makes one unit of
+        # network output mean the same fractional change in the hole for every
+        # element.
+        fine = torch.linspace(0.0, self.constraint_range, 4001, dtype=torch.float64)
+        peaks = basis.evaluate(fine).abs().amax(dim=0).clamp(min=self.eps)
+        samples = torch.linspace(
+            0.0, self.constraint_range, self.n_constraint_samples, dtype=torch.float64
+        )
+        sampled = basis.evaluate(samples)  # [M, K]
+        self.register_buffer("basis_peak", cast(peaks))
+        self.register_buffer("constraint_samples", cast(samples))
+        self.register_buffer("basis_at_samples", cast(sampled))
+
+        # Least-squares map from a sampled radial shape onto basis coefficients.
+        # Used to seed the opposite-spin channel with an analytic pair factor
+        # instead of with zero: a minimum-norm solution of the equality
+        # constraints has no physical content and loads whichever elements have
+        # the largest constraint-row entries, which produces a hole that is far
+        # too deep at contact.
+        #
+        # The design matrix is augmented with the three analytic moment
+        # conditions -- charge, on-top value and cusp slope -- each given a
+        # large weight.  Fitting values alone is not enough: the basis Gram
+        # matrix has a condition number of ~5e10, so a fit that is accurate at
+        # every sample point can still have a badly wrong derivative at the
+        # origin, and the subsequent equality projection then makes a huge
+        # correction.  With the moments in the fit, that projection becomes a
+        # small correction to an already correct shape.
+        weight = self.moment_weight
+        design = torch.cat(
+            [
+                sampled,
+                weight * torch.ones(1, self.n_basis, dtype=torch.float64),
+                weight * basis.on_top.unsqueeze(0),
+                weight * basis.on_top_slope.unsqueeze(0),
+            ],
+            dim=0,
+        )  # [M+3, K]
+        gram = design.transpose(0, 1) @ design
+        ridge = 1.0e-10 * torch.trace(gram) / gram.shape[0]
+        eye = torch.eye(gram.shape[0], dtype=torch.float64)
+        self.register_buffer(
+            "basis_pseudo_inverse",
+            cast(torch.linalg.solve(gram + ridge * eye, design.transpose(0, 1))),
+        )  # [K, M+3]
+
+    def _apply(self, fn, recurse: bool = True):
+        """Re-derive the analytic buffers after any dtype or device change.
+
+        ``nn.Module.float()`` and ``.double()`` cast buffers in place, which for
+        these buffers would widen float32 round-off instead of removing it.
+        Rebuilding from the float64 master gives the correctly rounded constants
+        at whatever precision the module now runs in.
+        """
+
+        module = super()._apply(fn, recurse)
+        reference = getattr(module, "basis_on_top", None)
+        if reference is not None:
+            module._build_analytic_buffers(reference.dtype, reference.device)
+        return module
 
     # ------------------------------------------------------------------
     # equality constraints
@@ -1135,7 +1178,6 @@ class LocalRadialHoleTransport(nn.Module):
             raise ValueError("quadrature_weights must match the density grid")
         if torch.any(rho_up < 0.0) or torch.any(rho_down < 0.0):
             raise ValueError("spin densities must be non-negative")
-
         invariants = semilocal_invariants(
             rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
         )
@@ -1316,6 +1358,18 @@ class LocalRadialHoleTransport(nn.Module):
         # earlier version solved for a scalar multiplier on a fixed shape, and
         # the multiplier required to hit LSDA drove the pair factor negative.
         energy_density = hole_density + (1.0 - gate) * (anchor - hole_density)
+        # Vacuum contributes nothing to E_xc, so say so exactly.  Every
+        # semilocal invariant is built from a density clamped at `eps`, which
+        # leaves a small but nonzero energy density in empty space; on a radial
+        # grid whose outermost cells have volumes of order 1e11 a_0^3 that is
+        # not negligible, and it is the mechanism behind every vacuum leak this
+        # functional has had.  Masking on the *raw* density removes the whole
+        # class at the point where the energy density is finalized.
+        # `torch.where` rather than a multiplication, since 0 * NaN is NaN.
+        vacuum = (rho_up + rho_down) <= 0.0
+        energy_density = torch.where(
+            vacuum, torch.zeros_like(energy_density), energy_density
+        )
         if self.enforce_lieb_oxford:
             # The *raw* total density, not the clamped `invariants["rho"]`.
             # Feeding the clamped density here gives every vacuum cell the

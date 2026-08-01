@@ -136,7 +136,13 @@ def hydrogenic_one_electron_density(
     rho = (z**3 / PI) * torch.exp(-2.0 * z * r)
     unit = positions / torch.clamp(r.unsqueeze(-1), min=1.0e-30)
     grad = -2.0 * z * rho.unsqueeze(-1) * unit
-    tau = grad.pow(2).sum(-1) / (8.0 * torch.clamp(rho, min=1.0e-300))
+    # tau = tau_W = |grad n|^2/(8n) exactly for a single orbital.  Evaluate
+    # it in closed form rather than as a ratio: with |grad n| = 2Zn the
+    # ratio is 4Z^2 n^2/(8n) = Z^2 n/2, which needs no division and is
+    # therefore exactly zero wherever the tail underflows to zero.  The
+    # previous guard clamped at 1e-300, which is itself zero in float32,
+    # so the ratio became 0/0 = NaN on the outermost points of the grid.
+    tau = 0.5 * z**2 * rho
     zero = torch.zeros_like(grad)
     return {
         "rho_up": rho,

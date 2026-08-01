@@ -350,3 +350,236 @@ class ACInterpolationFunctional(nn.Module):
             dispersion_energy=None,
             total_xc_energy=result.xc_energy,
         )
+
+
+class SemilocalACFunctional(nn.Module):
+    r"""Adiabatic-connection interpolation with a **semilocal** upper endpoint.
+
+    Identical in structure to :class:`ACInterpolationFunctional`, but the
+    :math:`\lambda\to0` endpoint is the model's own constraint-exact exchange
+    energy density rather than Fock exchange.  The whole functional is therefore
+    :math:`O(N_g)` and needs no orbitals beyond the meta-GGA variables.
+
+    .. math::
+
+        e_{\rm xc} = w_\infty^{\rm eff}
+        + \left[w_0^{\rm sl} - w_\infty^{\rm eff}\right]\Phi,
+        \qquad \Phi=\frac{2}{1+\sqrt{1+a}}\in(0,1)
+
+    with :math:`w_0^{\rm sl}` produced by
+    :class:`~attn_dft.radial_hole.LocalRadialHoleTransport` in exchange-only
+    mode -- a normalized, positive, Pauli-correct hole whose energy is exactly
+    Slater for the uniform gas and exactly :math:`-5Z/16` for every hydrogenic
+    one-electron density -- and :math:`w_\infty` the strong-coupling limit of
+    :mod:`attn_dft.sce`.
+
+    What survives the loss of exact exchange
+    ----------------------------------------
+    ``one-electron exactness``
+        :math:`\theta_1\to1` collapses the two endpoints onto :math:`w_0^{\rm
+        sl}`, which is already exact there.  So :math:`e_{\rm xc}=w_0^{\rm sl}`
+        for *any* :math:`\Phi` -- the condition is doubly protected, by the
+        endpoint collapse and by the gating of the network.
+    ``uniform-gas limit``
+        :math:`\Phi` is anchored at the value reproducing LSDA and departs from
+        it only through :math:`G(s,\alpha)`.
+    ``lower bound`` :math:`e_{\rm xc}\ge w_\infty`
+        Rigorous, and independent of the quality of :math:`w_0`: it follows from
+        :math:`\partial W_\lambda/\partial\lambda\le0` alone.  This is the
+        density-resolved form of the Lieb--Oxford bound.
+    ``size consistency``, ``spin symmetry``, ``exchange uniform scaling``
+        All inherited from the exchange sub-model, which is local and built from
+        scaling-invariant descriptors.
+
+    What is lost, and why it is unavoidable
+    ---------------------------------------
+    The upper bound :math:`e_{\rm xc}\le w_0` is no longer the *theorem*
+    :math:`E_{\rm xc}\le E_x^{\rm exact}`; it is exact wherever the model
+    exchange is exact -- the uniform gas and one-electron densities -- and a
+    controlled approximation in between.
+
+    More importantly, **fractional-charge linearity cannot be recovered**.  The
+    exact requirement for a scaled one-electron density is
+    :math:`E_{\rm xc}[fn]=-f^2U[n]`, whereas any functional of :math:`n^{4/3}`
+    gives :math:`f^{4/3}`.  Since :math:`U[fn]=f^2U[n]` is a *nonlocal*
+    quantity, no semilocal form can track it; this is exactly why the
+    exact-exchange version of this functional satisfies the condition to
+    :math:`10^{-11}` and this one does not.  The residual delocalization error
+    is reported by the tests rather than hidden.
+    """
+
+    uses_external_hartree = False
+    requires_exchange_energy_density = False
+
+    def __init__(
+        self,
+        hidden_dim: int = 128,
+        num_layers: int = 3,
+        nonlocal_mode: str = "attf",
+        attention_cutoff: float = 4.0,
+        gate_scale: float = 4.0,
+        deviation_scale: float = 4.0,
+        exchange_deviation_scale: float = 0.15,
+        sce_calibration: str = "wigner",
+        alpha_width: float = 0.30,
+        polarization_width: float = 0.30,
+        use_dispersion: bool = True,
+        eps: float = DEFAULT_EPS,
+    ) -> None:
+        super().__init__()
+        from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
+        from .dispersion import LearnedDampedDispersion
+        from .radial_hole import LocalRadialHoleTransport, make_radial_hole_basis
+
+        if nonlocal_mode not in {"attf", "local"}:
+            raise ValueError("nonlocal_mode must be 'attf' or 'local'")
+        self.gate_scale = gate_scale
+        self.deviation_scale = deviation_scale
+        self.sce_calibration = sce_calibration
+        self.alpha_width = alpha_width
+        self.polarization_width = polarization_width
+        self.eps = eps
+        self.nonlocal_mode = nonlocal_mode
+
+        # Upper endpoint: the constraint-exact semilocal exchange hole.
+        self.exchange = LocalRadialHoleTransport(
+            hidden_dim=hidden_dim,
+            num_layers=num_layers,
+            basis=make_radial_hole_basis(),
+            gate_scale=gate_scale,
+            deviation_scale=exchange_deviation_scale,
+            nonlocal_block=(
+                AtomCenteredFactorizedAttentionBlock(
+                    embedding_dim=hidden_dim,
+                    latent_dim=max(8, hidden_dim // 2),
+                    cutoff=attention_cutoff,
+                )
+                if nonlocal_mode == "attf"
+                else None
+            ),
+            exchange_only=True,
+            enforce_lieb_oxford=False,   # the AC bounds below are stronger
+            enforce_sce_bound=False,
+        )
+        # The interpolation field.
+        self.encoder = ResidualMLP(
+            in_dim=7, hidden_dim=hidden_dim, out_dim=hidden_dim,
+            num_layers=num_layers, activation="silu",
+        )
+        self.head = nn.Linear(hidden_dim, 1)
+        nn.init.zeros_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+        self.dispersion = LearnedDampedDispersion() if use_dispersion else None
+
+    def forward(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        grid_positions: torch.Tensor | None = None,
+        atom_positions: torch.Tensor | None = None,
+        atomic_numbers: torch.Tensor | None = None,
+    ) -> ACInterpolationResult:
+        use_nonlocal = self.exchange.nonlocal_block is not None and atom_positions is not None
+        exchange = self.exchange(
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            quadrature_weights=quadrature_weights,
+            grid_positions=grid_positions if use_nonlocal else None,
+            atom_positions=atom_positions if use_nonlocal else None,
+        )
+        w0 = exchange.xc_energy_density
+
+        invariants = semilocal_invariants(
+            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
+        )
+        rho = rho_up + rho_down
+        w_inf = sce_energy_density(rho, calibration=self.sce_calibration, eps=self.eps)
+        theta = one_electron_indicator(
+            invariants, self.alpha_width, self.polarization_width
+        )
+        w_inf_eff = torch.minimum(w0 + (1.0 - theta) * (w_inf - w0), w0)
+
+        eta = correlation_strength(w0, rho, calibration=self.sce_calibration, eps=self.eps)
+        gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
+
+        span = w0 - w_inf_eff
+        lsda = spin_lda_xc_energy_density(rho_up, rho_down, eps=self.eps)
+        safe_span = torch.where(span.abs() > 1.0e-12, span, torch.ones_like(span))
+        anchor = torch.where(
+            span.abs() > 1.0e-12,
+            (lsda - w_inf_eff) / safe_span,
+            torch.full_like(span, 0.5),
+        ).clamp(1.0e-6, 1.0 - 1.0e-6)
+
+        h = None
+        for swap in (False, True):
+            rs = invariants["rs"]
+            features = torch.cat(
+                [
+                    bounded_scaling_features(invariants, swap=swap),
+                    (rs / (1.0 + rs)).unsqueeze(-1),
+                    eta.unsqueeze(-1),
+                ],
+                dim=-1,
+            )
+            encoded = self.encoder(features)
+            h = encoded if h is None else h + encoded
+        h = 0.5 * h
+        if use_nonlocal:
+            h = h + self.exchange.nonlocal_block(
+                h=h,
+                grid_positions=grid_positions,
+                atom_positions=atom_positions,
+                quadrature_weights=quadrature_weights,
+                damping=self.exchange.nonlocal_block.dimensionless_damping(invariants),
+            )
+
+        # The interpolation field is gated by G *and* by (1 - theta_1): the
+        # uniform gas must return LSDA and a one-electron region must return the
+        # calibrated exchange, and in both cases the network must be silent.
+        deviation = self.deviation_scale * torch.tanh(self.head(h).squeeze(-1))
+        logit = torch.log(anchor) - torch.log1p(-anchor)
+        phi = torch.sigmoid(logit + gate * (1.0 - theta) * deviation)
+
+        energy_density = w_inf_eff + span * phi
+        xc_energy = torch.sum(energy_density * quadrature_weights)
+        if self.dispersion is not None and atomic_numbers is not None and atom_positions is not None:
+            xc_energy = xc_energy + self.dispersion(atomic_numbers, atom_positions)
+        return ACInterpolationResult(
+            xc_energy=xc_energy,
+            xc_energy_density=energy_density,
+            phi=phi,
+            shape_parameter=shape_from_phi(phi),
+            exchange_energy_density=w0,
+            sce_energy_density=w_inf,
+            effective_sce_energy_density=w_inf_eff,
+            one_electron_indicator=theta,
+            inhomogeneity_gate=gate,
+            correlation_strength=eta,
+            lower_bound_residual=energy_density - w_inf_eff,
+            upper_bound_residual=w0 - energy_density,
+        )
+
+    def energy(self, **kwargs) -> XCResult:
+        """Return the standard :class:`~attn_dft.energy.XCResult` wrapper."""
+
+        result = self.forward(**kwargs)
+        rho = torch.clamp(
+            kwargs["rho_up"] + kwargs["rho_down"], min=torch.finfo(kwargs["rho_up"].dtype).eps
+        )
+        return XCResult(
+            energy_density=result.xc_energy_density,
+            epsilon_xc=result.xc_energy_density / rho,
+            semilocal_xc_energy=result.xc_energy,
+            dispersion_energy=None,
+            total_xc_energy=result.xc_energy,
+        )
