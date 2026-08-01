@@ -96,6 +96,7 @@ from .radial_hole import (
     semilocal_invariants,
 )
 from .hartree import self_interaction_energy_density
+from .lambda_curve import LambdaCurveTransformer
 from .sce import (
     correlation_strength,
     interpolation_shape_from_endpoints,
@@ -432,6 +433,7 @@ class SemilocalACFunctional(nn.Module):
         sic_alpha_width: float = 0.10,
         sic_polarization_width: float = 0.10,
         use_dispersion: bool = True,
+        lambda_nodes: int = 0,
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
@@ -500,6 +502,16 @@ class SemilocalACFunctional(nn.Module):
         self.head = nn.Linear(hidden_dim, 1)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
+        # Idea 5.  With lambda_nodes > 0 the scalar head is replaced by a
+        # transformer over the coupling constant: it predicts the whole curve
+        # W_lambda on a Gauss-Legendre grid, with both exact endpoints supplied
+        # as frozen *input* tokens.  Monotonicity and both bounds then hold by
+        # construction rather than by clipping.  See attn_dft.lambda_curve.
+        self.lambda_curve = (
+            LambdaCurveTransformer(embedding_dim=hidden_dim, n_nodes=lambda_nodes)
+            if lambda_nodes > 0
+            else None
+        )
         # "density" is the recommended mode.  It attends to anchors derived
         # from the density itself rather than to nuclei, so E_xc remains a pure
         # functional of n -- see attn_dft.nonlocal_density for why that matters
@@ -647,7 +659,21 @@ class SemilocalACFunctional(nn.Module):
         # The interpolation field is gated by G *and* by (1 - theta_1): the
         # uniform gas must return LSDA and a one-electron region must return the
         # calibrated exchange, and in both cases the network must be silent.
-        deviation = self.deviation_scale * torch.tanh(self.head(h).squeeze(-1))
+        if self.lambda_curve is not None:
+            # The transformer returns the *difference* between its own descent
+            # and the analytic one, both quadratured on the same nodes, so the
+            # rule's error is common to the two and cancels identically.  That
+            # is what lets the uniform-gas limit stay exact in closed form: at
+            # gate = 0 the correction is multiplied by zero and Phi is the
+            # analytic anchor, never a quadrature of it.
+            #
+            # Sign: the descent is S = 1 - phi, so a curve that falls faster
+            # than the anchor (positive correction) means a smaller Phi.
+            correction, descent = self.lambda_curve(h, eta, shape_from_phi(anchor))
+            deviation = -self.deviation_scale * correction
+        else:
+            descent = None
+            deviation = self.deviation_scale * torch.tanh(self.head(h).squeeze(-1))
         logit = torch.log(anchor) - torch.log1p(-anchor)
         phi = torch.sigmoid(logit + gate * (1.0 - theta) * deviation)
 

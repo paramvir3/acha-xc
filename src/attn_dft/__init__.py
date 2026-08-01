@@ -9,6 +9,7 @@ analytic.
 """
 
 from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
+from .lambda_curve import LambdaCurveTransformer, curve_from_descent
 from .nonlocal_density import DensityAnchoredNonlocalBlock, density_anchors
 from .hartree import (
     hartree_energy,
@@ -120,6 +121,8 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "LambdaCurveTransformer",
+    "curve_from_descent",
     "DensityAnchoredNonlocalBlock",
     "density_anchors",
     "interpolation_shape_from_endpoints",
