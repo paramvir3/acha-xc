@@ -437,10 +437,11 @@ class SemilocalACFunctional(nn.Module):
         super().__init__()
         from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
         from .dispersion import LearnedDampedDispersion
+        from .nonlocal_density import DensityAnchoredNonlocalBlock
         from .radial_hole import LocalRadialHoleTransport, make_radial_hole_basis
 
-        if nonlocal_mode not in {"attf", "local"}:
-            raise ValueError("nonlocal_mode must be 'attf' or 'local'")
+        if nonlocal_mode not in {"attf", "density", "local"}:
+            raise ValueError("nonlocal_mode must be 'attf', 'density' or 'local'")
         if not 0.0 < sic_alpha_width <= alpha_width:
             raise ValueError("sic_alpha_width must lie in (0, alpha_width]")
         self.gate_scale = gate_scale
@@ -499,15 +500,24 @@ class SemilocalACFunctional(nn.Module):
         self.head = nn.Linear(hidden_dim, 1)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
-        self.nonlocal_block = (
-            AtomCenteredFactorizedAttentionBlock(
+        # "density" is the recommended mode.  It attends to anchors derived
+        # from the density itself rather than to nuclei, so E_xc remains a pure
+        # functional of n -- see attn_dft.nonlocal_density for why that matters
+        # and for the Nystrom factorization that keeps it O(N M).
+        if nonlocal_mode == "attf":
+            self.nonlocal_block = AtomCenteredFactorizedAttentionBlock(
                 embedding_dim=hidden_dim,
                 latent_dim=max(8, hidden_dim // 2),
                 cutoff=attention_cutoff,
             )
-            if nonlocal_mode == "attf"
-            else None
-        )
+        elif nonlocal_mode == "density":
+            self.nonlocal_block = DensityAnchoredNonlocalBlock(
+                embedding_dim=hidden_dim,
+                latent_dim=max(8, hidden_dim // 2),
+                cutoff=attention_cutoff,
+            )
+        else:
+            self.nonlocal_block = None
         self.dispersion = LearnedDampedDispersion() if use_dispersion else None
 
     def forward(
@@ -524,7 +534,9 @@ class SemilocalACFunctional(nn.Module):
         atomic_numbers: torch.Tensor | None = None,
         v_hartree: torch.Tensor | None = None,
     ) -> ACInterpolationResult:
-        use_nonlocal = self.nonlocal_block is not None and atom_positions is not None
+        use_nonlocal = self.nonlocal_block is not None and (
+            self.nonlocal_mode == "density" or atom_positions is not None
+        )
         exchange = self.exchange(
             rho_up=rho_up,
             rho_down=rho_down,
@@ -612,13 +624,25 @@ class SemilocalACFunctional(nn.Module):
             h = encoded if h is None else h + encoded
         h = 0.5 * h
         if use_nonlocal:
-            h = h + self.nonlocal_block(
-                h=h,
-                grid_positions=grid_positions,
-                atom_positions=atom_positions,
-                quadrature_weights=quadrature_weights,
-                damping=self.nonlocal_block.dimensionless_damping(invariants),
-            )
+            if grid_positions is None:
+                raise ValueError("a nonlocal block requires grid_positions")
+            damping = self.nonlocal_block.dimensionless_damping(invariants)
+            if self.nonlocal_mode == "density":
+                h = h + self.nonlocal_block(
+                    h=h,
+                    rho=rho,
+                    grid_positions=grid_positions,
+                    quadrature_weights=quadrature_weights,
+                    damping=damping,
+                )
+            else:
+                h = h + self.nonlocal_block(
+                    h=h,
+                    grid_positions=grid_positions,
+                    atom_positions=atom_positions,
+                    quadrature_weights=quadrature_weights,
+                    damping=damping,
+                )
 
         # The interpolation field is gated by G *and* by (1 - theta_1): the
         # uniform gas must return LSDA and a one-electron region must return the
