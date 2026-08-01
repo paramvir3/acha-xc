@@ -404,3 +404,96 @@ class NonlocalScalingTests(unittest.TestCase):
                     energies.append(float(model(**case).total_xc_energy))
             differences.append(abs(energies[1] - energies[0]))
         self.assertGreater(max(differences), 1.0e-3)
+
+
+class ThreePointInterpolationTests(unittest.TestCase):
+    r"""The strong-coupling zero-point term and the shape it determines."""
+
+    def test_zero_point_term_obeys_its_scaling_law(self):
+        r"""``W'_inf[n_gamma] = gamma^{3/2} W'_inf[n]``.
+
+        The exponent is fixed by uniform scaling alone: ``int n^{3/2}`` is the
+        unique power with that behaviour, which is why the *form* is certain
+        even though the prefactor is model dependent.
+        """
+
+        from attn_dft.sce import sce_zero_point_energy_density
+
+        density = torch.rand(500, dtype=torch.float64) * 0.5 + 0.05
+        weights = torch.rand(500, dtype=torch.float64) * 0.01
+        reference = float(torch.sum(sce_zero_point_energy_density(density) * weights))
+        for gamma in (2.0, 4.0):
+            scaled = float(
+                torch.sum(
+                    sce_zero_point_energy_density(density * gamma**3) * (weights / gamma**3)
+                )
+            )
+            self.assertAlmostEqual(scaled / reference, gamma**1.5, places=9)
+
+    def test_three_point_shape_is_positive_and_monotone_in_rs(self):
+        r"""``a = ((w_0-w_inf)/w'_inf)^2`` and ``Phi`` must behave physically.
+
+        ``Phi`` decreases with ``r_s``: a lower density is more strongly
+        correlated and sits further from the exchange endpoint.
+        """
+
+        from attn_dft.ac_interpolation import phi_from_shape
+        from attn_dft.sce import (
+            interpolation_shape_from_endpoints,
+            sce_energy_density,
+            sce_zero_point_energy_density,
+        )
+
+        previous = None
+        for rs in (0.5, 1.0, 2.0, 5.0, 10.0, 50.0):
+            density = torch.tensor([3.0 / (4.0 * math.pi * rs**3)], dtype=torch.float64)
+            w0 = -0.75 * (3.0 / math.pi) ** (1.0 / 3.0) * density.pow(4.0 / 3.0)
+            shape = interpolation_shape_from_endpoints(
+                w0, sce_energy_density(density), sce_zero_point_energy_density(density)
+            )
+            phi = float(phi_from_shape(shape))
+            self.assertGreaterEqual(float(shape), 0.0)
+            self.assertGreater(phi, 0.0)
+            self.assertLessEqual(phi, 1.0)
+            if previous is not None:
+                self.assertLess(phi, previous)
+            previous = phi
+
+    def test_vacuum_collapses_the_shape_to_the_exchange_endpoint(self):
+        r"""``rho = 0`` must give ``a = 0`` and therefore ``Phi = 1``.
+
+        Where there is nothing to correlate the functional has to return its
+        ``lambda -> 0`` endpoint, and the ``w'_inf = 0`` branch does that
+        without dividing by zero.
+        """
+
+        from attn_dft.ac_interpolation import phi_from_shape
+        from attn_dft.sce import interpolation_shape_from_endpoints
+
+        zero = torch.zeros(4, dtype=torch.float64)
+        shape = interpolation_shape_from_endpoints(zero, zero, zero)
+        self.assertTrue(torch.all(shape == 0.0))
+        self.assertTrue(torch.all(phi_from_shape(shape) == 1.0))
+        self.assertTrue(torch.all(torch.isfinite(shape)))
+
+    def test_descriptor_cannot_break_an_exact_condition(self):
+        """It is an input to the network, never an imposed value.
+
+        The uniform-gas anchor is untouched, so an inaccurate zero-point
+        prefactor costs accuracy and nothing else.
+        """
+
+        with torch.no_grad():
+            for rs in (1.0, 5.0):
+                density = 3.0 / (4.0 * math.pi * rs**3)
+                cell = _uniform_cell(rs, 0.0)
+                reference = float(
+                    torch.sum(
+                        spin_lda_xc_energy_density(cell["rho_up"], cell["rho_down"])
+                        * cell["quadrature_weights"]
+                    )
+                )
+                for seed in range(3):
+                    self.assertAlmostEqual(
+                        float(_randomized(seed)(**cell).xc_energy), reference, places=12
+                    )

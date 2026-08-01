@@ -96,7 +96,12 @@ from .radial_hole import (
     semilocal_invariants,
 )
 from .hartree import self_interaction_energy_density
-from .sce import correlation_strength, sce_energy_density
+from .sce import (
+    correlation_strength,
+    interpolation_shape_from_endpoints,
+    sce_energy_density,
+    sce_zero_point_energy_density,
+)
 
 
 def phi_from_shape(a: torch.Tensor) -> torch.Tensor:
@@ -485,8 +490,10 @@ class SemilocalACFunctional(nn.Module):
             enforce_sce_bound=True,
         )
         # The interpolation field.
+        # 8 inputs: 5 bounded scaling features, r_s/(1+r_s), eta, and the
+        # three-point (ISI) interpolation shape of Eq. a = ((w0-w_inf)/w'_inf)^2.
         self.encoder = ResidualMLP(
-            in_dim=7, hidden_dim=hidden_dim, out_dim=hidden_dim,
+            in_dim=8, hidden_dim=hidden_dim, out_dim=hidden_dim,
             num_layers=num_layers, activation="silu",
         )
         self.head = nn.Linear(hidden_dim, 1)
@@ -561,6 +568,25 @@ class SemilocalACFunctional(nn.Module):
         eta = correlation_strength(w0, rho, calibration=self.sce_calibration, eps=self.eps)
         gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
 
+        # Idea 2: the three-point (ISI-family) shape.  The interpolation
+        # w_lambda = w_inf + (w_0 - w_inf)(1 + a lambda)^{-1/2} already decays
+        # with the physically correct lambda^{-1/2} tail; matching the
+        # coefficient of that tail to the strong-coupling zero-point term
+        # w'_inf *determines* a with no free parameter,
+        #
+        #     a = ((w_0 - w_inf) / w'_inf)^2 ,
+        #
+        # so all three exact pieces of the curve -- both endpoints and the
+        # leading approach to the strong-coupling one -- are satisfied at once.
+        # It enters as a DESCRIPTOR, never as an imposed value: Phi remains
+        # anchored on the uniform-gas value so the LSDA limit stays exact, and
+        # an inaccurate zero-point prefactor can therefore cost accuracy but
+        # can never violate an exact condition.
+        w_inf_prime = sce_zero_point_energy_density(rho, eps=self.eps)
+        phi_isi = phi_from_shape(
+            interpolation_shape_from_endpoints(w0, w_inf, w_inf_prime, eps=self.eps)
+        )
+
         span = w0 - w_inf_eff
         lsda = spin_lda_xc_energy_density(rho_up, rho_down, eps=self.eps)
         safe_span = torch.where(span.abs() > 1.0e-12, span, torch.ones_like(span))
@@ -578,6 +604,7 @@ class SemilocalACFunctional(nn.Module):
                     bounded_scaling_features(invariants, swap=swap),
                     (rs / (1.0 + rs)).unsqueeze(-1),
                     eta.unsqueeze(-1),
+                    phi_isi.unsqueeze(-1),
                 ],
                 dim=-1,
             )
