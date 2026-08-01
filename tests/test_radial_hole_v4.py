@@ -500,3 +500,57 @@ class PairSymmetryTests(unittest.TestCase):
             )
         # three channels only: uu, dd, os
         self.assertEqual(result.coefficients.shape[-2], 3)
+
+
+class VacuumLeakRegressionTests(unittest.TestCase):
+    r"""Vacuum cells must contribute exactly nothing to the energy.
+
+    This is the third time an ``eps`` floor has leaked into an empty cell, and
+    it is invisible on a normal molecular grid: the artefact is a *constant*
+    energy density of order ``1e-11``, which only matters when multiplied by the
+    enormous cell volumes of an unbounded radial grid.  On a hydrogenic grid
+    with tail weights up to ``1e11 a_0^3`` it was worth ``-19`` Ha and it
+    corrupted both the training signal and the reported accuracy.
+    """
+
+    def test_lieb_oxford_cap_vanishes_in_vacuum(self):
+        from attn_dft.radial_hole import smooth_lieb_oxford_bound
+
+        rho = torch.tensor([0.0, 1.0e-40, 1.0e-12, 1.0], dtype=torch.float64)
+        for energy in (torch.zeros_like(rho), -0.5 * rho, torch.full_like(rho, -1.0e-11)):
+            capped = smooth_lieb_oxford_bound(energy, rho)
+            self.assertEqual(float(capped[0]), 0.0)
+            self.assertEqual(float(capped[1]), 0.0)
+
+    def test_energy_density_vanishes_where_the_density_does(self):
+        case = _density(n_grid=40, seed=3)
+        case["rho_up"] = case["rho_up"].clone()
+        case["rho_down"] = case["rho_down"].clone()
+        empty = torch.zeros(12, dtype=torch.bool)
+        case["rho_up"][:12] = 0.0
+        case["rho_down"][:12] = 0.0
+        case["grad_rho_up"][:12] = 0.0
+        case["grad_rho_down"][:12] = 0.0
+        case["tau_up"][:12] = 0.0
+        case["tau_down"][:12] = 0.0
+        # tail cells of an unbounded radial grid are enormous
+        case["quadrature_weights"] = case["quadrature_weights"].clone()
+        case["quadrature_weights"][:12] = 1.0e11
+        for seed in range(3):
+            with torch.no_grad():
+                out = _model(seed=seed, scale=2.0)(**case)
+            leaked = float((out.energy_density[:12] * case["quadrature_weights"][:12]).abs().sum())
+            self.assertLess(leaked, 1.0e-12, f"seed {seed}: {leaked} Eh leaked from vacuum")
+
+    def test_hydrogenic_energy_is_grid_independent(self):
+        """The same density on two radial grids must give the same energy."""
+
+        from attn_dft.stages import hydrogenic_one_electron_density
+
+        model = _model(seed=1, scale=0.5)
+        energies = []
+        for n_radial in (32, 64):
+            case = hydrogenic_one_electron_density(1.0, n_radial=n_radial)
+            with torch.no_grad():
+                energies.append(float(model(**case).total_xc_energy))
+        self.assertLess(abs(energies[0] - energies[1]), 1.0e-6)

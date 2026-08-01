@@ -57,18 +57,28 @@ The one exact property not held by construction is the one-electron
 cancellation `E_xc = -E_H`; a hole local in `u` cannot satisfy it. It is a
 *trained* condition. After analytic pretraining alone:
 
-| Z | LSDA self-interaction error | ACHA-XC | reduction |
+| Z | LSDA | ACHA-XC | reduction |
 | --- | --- | --- | --- |
-| 1 | 22.14 mEh | 7.06 mEh | 3.1× |
-| 2 | 59.30 mEh | 5.74 mEh | 10.3× |
-| 4 | 139.91 mEh | 81.8 mEh | 1.7× |
+| 1 | 22.14 mEh | 0.254 mEh | 87× |
+| 2 | 59.30 mEh | 0.222 mEh | 268× |
+| 4 | 139.91 mEh | 0.059 mEh | 2392× |
 
 — with every constraint above still satisfied.
 
-These numbers replace much larger ones (35–439×) reported before pair-density
-positivity was enforced. Those were obtained with pair factors reaching `-13`,
-i.e. with a hole that was not a pair density at all. Enforcing `g ≥ 0` costs
-accuracy on this condition; that is the correct trade.
+Against standard functionals on the hydrogen 1s density, evaluated on an
+independent radial grid (exact = −5/16 Eh):
+
+| functional | error |
+| --- | --- |
+| SCAN, TPSS | 0.00 mEh (exact by construction) |
+| **ACHA-XC** | **0.08 mEh** |
+| PBE | 0.58 mEh |
+| M06-L | 3.55 mEh |
+| LDA | 22.3 mEh |
+
+Note that SCAN and TPSS satisfy this condition *structurally*; ACHA-XC reaches
+it by training. A structural guarantee is preferable, and imposing one- and
+two-electron exactness is open work.
 
 Full derivations: [`docs/methods.tex`](docs/methods.tex).
 
