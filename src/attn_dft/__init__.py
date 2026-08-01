@@ -9,6 +9,12 @@ analytic.
 """
 
 from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
+from .hartree import (
+    hartree_energy,
+    hartree_potential_direct,
+    hydrogenic_hartree_potential,
+    self_interaction_energy_density,
+)
 from .constants import HARTREE_TO_KCAL_PER_MOL
 from .dispersion import LearnedDampedDispersion
 from .energy import (
@@ -111,6 +117,10 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "hartree_energy",
+    "hartree_potential_direct",
+    "hydrogenic_hartree_potential",
+    "self_interaction_energy_density",
     "SemilocalACFunctional",
     "two_electron_comotion",
     "shape_from_phi",
