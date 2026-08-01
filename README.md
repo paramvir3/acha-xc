@@ -17,8 +17,9 @@ self-consistent benchmarks.
 
 ## Exact conditions
 
-Verified in `tests/test_radial_hole_v4.py` with **randomized parameters** —
-these hold for any `θ`, not just at initialization.
+Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
+with **randomized parameters** — these hold for any `θ`, not just at
+initialization. 78 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -31,6 +32,9 @@ these hold for any `θ`, not just at initialization.
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
 | exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `≤ 1.4e-16` rel. |
 | spin-label symmetry | `0` |
+| **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.05 mEh` (quadrature); spread over parameter draws `< 1e-6 mEh` |
+| **AC bounds `w_∞ ≤ e_xc ≤ w_0`** | `≥ 0` pointwise |
+| **vacuum contributes nothing to `E_xc`** | `≤ 1e-12 Eh` |
 | local Lieb–Oxford `0 ≤ F_xc ≤ 2.215` | enforced (two-sided C¹ cap) |
 | pair symmetry `P^{σσ'}(r,r') = P^{σ'σ}(r',r)` | exact by construction |
 
@@ -53,32 +57,90 @@ break a sum rule. `C_prior` is built so its energy density is exactly
 `e_x^Slater + n ε_c^PZ81`, which makes the uniform-gas limit an architectural
 guarantee rather than a training outcome.
 
-The one exact property not held by construction is the one-electron
-cancellation `E_xc = -E_H`; a hole local in `u` cannot satisfy it. It is a
-*trained* condition. After analytic pretraining alone:
+### One-electron exactness
 
-| Z | LSDA | ACHA-XC | reduction |
-| --- | --- | --- | --- |
-| 1 | 22.14 mEh | 0.254 mEh | 87× |
-| 2 | 59.30 mEh | 0.222 mEh | 268× |
-| 4 | 139.91 mEh | 0.059 mEh | 2392× |
+`E_xc[n_1s] = -E_H` is now **structural**, not trained. The hole scale `ℓ`
+cannot be the calibration knob: with `ḡ = 1 - f(ℓx)²` and `x = u/λ`,
+`λ = ℓ/k_F`, the argument is `ℓx = k_F u`, so **ℓ cancels identically**. The
+knob is instead a null-space direction — a difference of two shell Gaussians,
+which has zero charge, zero on-top value and zero cusp.
 
-— with every constraint above still satisfied.
+The target is one universal constant. Since `∫n^{4/3} = (27π/64)π^{-4/3} Z`,
 
-Against standard functionals on the hydrogen 1s density, evaluated on an
-independent radial grid (exact = −5/16 Eh):
+```text
+E_x^Slater[n_1s^Z] = -(81/256) 6^(1/3) π^(-2/3) Z = -0.2680375 Z
+F_1 = (5/16) / 0.2680375 = (80/81) 6^(-1/3) π^(2/3) = 1.1658816
+```
+
+`Z` cancels, because both energies are linear in `Z` under `n^Z(r) = Z³n¹(Zr)`.
+Imposing `F_1` therefore makes *every* hydrogenic one-electron density exact at
+once. Everything the network drives — the hole **scale** as well as the shape
+deviation — is gated by `(1 - θ₁)`, so the result does not depend on the
+parameters.
+
+On the hydrogen 1s density (exact = −5/16 Eh):
 
 | functional | error |
 | --- | --- |
 | SCAN, TPSS | 0.00 mEh (exact by construction) |
-| **ACHA-XC** | **0.08 mEh** |
+| **ACHA-XC** | **0.05 mEh** (exact by construction; residual is quadrature) |
 | PBE | 0.58 mEh |
 | M06-L | 3.55 mEh |
 | LDA | 22.3 mEh |
 
-Note that SCAN and TPSS satisfy this condition *structurally*; ACHA-XC reaches
-it by training. A structural guarantee is preferable, and imposing one- and
-two-electron exactness is open work.
+The 0.05 mEh is radial-quadrature error, not functional error — the Slater
+reference on the same 80-point grid is itself 1.6e-5 Eh from its analytic value.
+Randomizing every parameter moves the answer by less than 1e-6 mEh.
+
+### What semilocality costs
+
+Fractional-charge linearity is **violated, and provably must be**. The exact
+condition is `E_xc[f·n_1s] = -f²U[n_1s]`, but `e_x^Slater[f·n] = f^(4/3)
+e_x^Slater[n]`, and `U[f·n] = f²U[n]` is nonlocal — no functional of `n^{4/3}`
+can track it. The measured energies follow `-f^(4/3) U` to 8e-6 Eh, exactly as
+the scaling argument predicts, giving a delocalization error of
+`(5Z/16)(f^(4/3) - f²)`, maximal at `f = (2/3)^(3/2) = 0.5443` where it reaches
+**46.3 mEh** for hydrogen. This is a property of semilocal functionals, not a
+defect of this one, and it is the main reason to expect barrier heights,
+charge-transfer energies and gaps to stay poor.
+
+### Adiabatic-connection interpolation
+
+A second functional represents the *shape* of the coupling-constant curve
+rather than `E_xc` directly:
+
+```text
+e_xc = w_inf_eff + [w_0 - w_inf_eff] * Phi,   Phi = 2/(1 + sqrt(1+a)) in (0,1)
+```
+
+`w_0` is the λ→0 endpoint (exchange), `w_∞` the λ→∞ strictly-correlated-electron
+limit from the point-charge-plus model `-0.9/r_s` per electron. Because `Phi` is
+a sigmoid, the bounds `w_∞ ≤ e_xc ≤ w_0` hold identically — the lower one is the
+density-resolved Lieb–Oxford bound and follows from `∂W_λ/∂λ ≤ 0` alone. The
+network predicts one bounded scalar field, which is also what makes the result
+distillable to closed form.
+
+Two variants ship:
+
+| class | `w_0` | cost | fractional charge |
+| --- | --- | --- | --- |
+| **`SemilocalACFunctional`** | the model's own exchange hole | `O(N)`, **production** | `f^(4/3)`, 46 mEh error |
+| `ACInterpolationFunctional` | Fock exchange | hybrid, reference only | exact to `1e-11 mEh` |
+
+The semilocal variant measures **3.2 µs/grid point** at N = 32768 and needs no
+orbitals beyond the meta-GGA variables.
+
+```python
+from attn_dft import SemilocalACFunctional
+
+model = SemilocalACFunctional(hidden_dim=128, num_layers=3, nonlocal_mode="attf")
+out = model(rho_up=..., rho_down=..., ...)   # same signature as the hole model
+out.xc_energy          # scalar; use model.energy(...).total_xc_energy for the
+                       # standard XCResult wrapper used by the training scripts
+out.phi                # the interpolation field, in (0, 1)
+out.lower_bound_residual   # e_xc - w_inf_eff, >= 0 by construction
+out.correlation_strength   # eta = (w_0 - w_inf)/|w_0|
+```
 
 Full derivations: [`docs/methods.tex`](docs/methods.tex).
 
@@ -89,8 +151,13 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-Use `float64`. The model solves small linear systems pointwise; `float32` noise
-exceeds chemical accuracy. Scripts default to `float64` and expose `--dtype`.
+Use `float64`. The model solves small linear systems pointwise and the radial
+basis Gram matrix is conditioned at ~5e10, so a single-precision solve returns
+noise rather than a hole. Scripts default to `float64` and expose `--dtype`.
+
+The analytic buffers are derived from a float64 master basis and cast once, so
+they no longer depend on the ambient default dtype; `.float()` and `.double()`
+rebuild them rather than widening round-off.
 
 ## Minimal forward pass
 
@@ -187,9 +254,13 @@ are the high-level reference reaction energies.
 
 ## Training
 
-**Stage 1 — analytic conditions.** Hydrogenic 1s densities with the exact target
-`E_xc = -5Z/16`, plus fractional-spin constancy, on a 3-D spherical quadrature.
-Conditions that are exact by construction are *verified*, not fitted.
+**Stage 1 — analytic conditions.** Hydrogenic 1s densities on a 3-D spherical
+quadrature. Conditions exact by construction are *verified*, not fitted —
+optimizing an identity can only inject noise — so this stage now fits **only
+fractional-spin constancy**; the uniform-gas and one-electron limits are checked
+and reported. All cases are generated in process from analytic densities, so no
+reference data is needed. Exact two-electron SCE energies from the co-motion
+function are available on the same footing (`attn_dft.sce`).
 
 ```bash
 PYTHONPATH=src python scripts/pretrain_exact_conditions.py \

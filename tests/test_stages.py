@@ -49,7 +49,10 @@ class StagedTrainingTests(unittest.TestCase):
         cases = make_analytic_condition_cases(n_radial=24)
         roles = {case.kind: case.role for case in cases}
         self.assertEqual(roles["uniform_gas"], "verify")
-        self.assertEqual(roles["one_electron"], "fit")
+        # the one-electron limit became structural once the same-spin prior was
+        # calibrated to ONE_ELECTRON_ENHANCEMENT and the network was gated off
+        # in one-electron regions, so it is verified rather than fitted
+        self.assertEqual(roles["one_electron"], "verify")
         self.assertEqual(roles["fractional_spin"], "fit")
         residuals = verify_exact_conditions(_model(), cases)
         # Both the uniform-gas limit and the one-electron limit are now exact by
