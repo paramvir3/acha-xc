@@ -448,18 +448,25 @@ class SemilocalACFunctional(nn.Module):
             basis=make_radial_hole_basis(),
             gate_scale=gate_scale,
             deviation_scale=exchange_deviation_scale,
-            nonlocal_block=(
-                AtomCenteredFactorizedAttentionBlock(
-                    embedding_dim=hidden_dim,
-                    latent_dim=max(8, hidden_dim // 2),
-                    cutoff=attention_cutoff,
-                )
-                if nonlocal_mode == "attf"
-                else None
-            ),
+            # No nonlocal block on the exchange sub-model: it runs in
+            # exchange-only mode, where the correlation branch -- the only
+            # consumer of the nonlocal message -- is inactive.  Attaching one
+            # would compute a message and discard it.  The interpolation field
+            # below carries the nonlocal context instead, which is also where it
+            # belongs physically: w_0 is a semilocal exchange model, and it is
+            # Phi that must know about the environment.
+            nonlocal_block=None,
             exchange_only=True,
-            enforce_lieb_oxford=False,   # the AC bounds below are stronger
-            enforce_sce_bound=False,
+            # Both bounds stay ON.  An earlier version disabled them on the
+            # grounds that "the AC bounds below are stronger", which is wrong:
+            # w_inf_eff <= e_xc <= w_0 is stated *relative to* w_0 and says
+            # nothing about w_0 itself.  With the cap off, randomized
+            # parameters drove w_0 positive at 213 of 300 grid points and the
+            # total E_xc to +3.8 Eh -- while every AC residual stayed
+            # non-negative, because the bounds were being satisfied around an
+            # unphysical endpoint.
+            enforce_lieb_oxford=True,
+            enforce_sce_bound=True,
         )
         # The interpolation field.
         self.encoder = ResidualMLP(
@@ -469,6 +476,15 @@ class SemilocalACFunctional(nn.Module):
         self.head = nn.Linear(hidden_dim, 1)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
+        self.nonlocal_block = (
+            AtomCenteredFactorizedAttentionBlock(
+                embedding_dim=hidden_dim,
+                latent_dim=max(8, hidden_dim // 2),
+                cutoff=attention_cutoff,
+            )
+            if nonlocal_mode == "attf"
+            else None
+        )
         self.dispersion = LearnedDampedDispersion() if use_dispersion else None
 
     def forward(
@@ -484,7 +500,7 @@ class SemilocalACFunctional(nn.Module):
         atom_positions: torch.Tensor | None = None,
         atomic_numbers: torch.Tensor | None = None,
     ) -> ACInterpolationResult:
-        use_nonlocal = self.exchange.nonlocal_block is not None and atom_positions is not None
+        use_nonlocal = self.nonlocal_block is not None and atom_positions is not None
         exchange = self.exchange(
             rho_up=rho_up,
             rho_down=rho_down,
@@ -493,8 +509,6 @@ class SemilocalACFunctional(nn.Module):
             tau_up=tau_up,
             tau_down=tau_down,
             quadrature_weights=quadrature_weights,
-            grid_positions=grid_positions if use_nonlocal else None,
-            atom_positions=atom_positions if use_nonlocal else None,
         )
         w0 = exchange.xc_energy_density
 
@@ -535,12 +549,12 @@ class SemilocalACFunctional(nn.Module):
             h = encoded if h is None else h + encoded
         h = 0.5 * h
         if use_nonlocal:
-            h = h + self.exchange.nonlocal_block(
+            h = h + self.nonlocal_block(
                 h=h,
                 grid_positions=grid_positions,
                 atom_positions=atom_positions,
                 quadrature_weights=quadrature_weights,
-                damping=self.exchange.nonlocal_block.dimensionless_damping(invariants),
+                damping=self.nonlocal_block.dimensionless_damping(invariants),
             )
 
         # The interpolation field is gated by G *and* by (1 - theta_1): the

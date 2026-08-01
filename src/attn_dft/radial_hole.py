@@ -1195,7 +1195,7 @@ class LocalRadialHoleTransport(nn.Module):
             h_corr[order] = self.correlation_encoder(
                 bounded_correlation_features(invariants, swap)
             )
-        if self.nonlocal_block is not None:
+        if self.nonlocal_block is not None and not self.exchange_only:
             if grid_positions is None or atom_positions is None:
                 raise ValueError("the nonlocal block requires grid_positions and atom_positions")
             damping = self.nonlocal_block.dimensionless_damping(invariants)
@@ -1207,8 +1207,24 @@ class LocalRadialHoleTransport(nn.Module):
                     quadrature_weights=quadrature_weights,
                     damping=damping,
                 )
+                # The nonlocal message enters the CORRELATION branch only.
+                #
+                # It measures distances in bohr against a fixed cutoff, so it is
+                # not covariant under n_gamma(r) = gamma^3 n(gamma r).  The
+                # scaling branch drives the hole scale ell and the same-spin
+                # exchange shape, which together carry the exact condition
+                # E_x[n_gamma] = gamma E_x[n]; adding a non-covariant message to
+                # it violated that condition by 6% -- measured, with the rest of
+                # the model exact to 1e-16.  Correlation has no such
+                # requirement: E_c is genuinely not scaling covariant, and its
+                # high-density limit is a constant rather than linear in gamma.
+                #
+                # Making the cutoff dimensionless instead, x = k_F |r - R_A|,
+                # would restore covariance but destroy size consistency: k_F
+                # vanishes in the density tail, so every atom in the system
+                # would fall inside the cutoff of every vacuum point.  Confining
+                # the message to correlation keeps both properties.
                 h_corr[order] = h_corr[order] + context
-                h_scale[order] = h_scale[order] + context
         # The opposite-spin channel is a single, spin-symmetric object, so it is
         # driven by the average of the two spin orderings.
         h_os = 0.5 * (h_corr["up"] + h_corr["down"])
