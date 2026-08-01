@@ -228,7 +228,14 @@ def make_analytic_condition_cases(
                 kind="one_electron",
                 inputs=inputs,
                 target_xc_energy=torch.tensor(-5.0 * z / 16.0, dtype=dtype, device=device),
-                role="fit",
+                # Verified, not fitted.  Since the same-spin prior is calibrated
+                # to ONE_ELECTRON_ENHANCEMENT and everything the network drives
+                # -- the hole scale as well as the shape deviation -- is gated
+                # by (1 - theta_1), this energy no longer depends on the
+                # parameters at all: randomizing them moves it by less than
+                # 1e-6 mEh.  Its gradient is therefore zero by construction, and
+                # optimizing an identity can only inject noise.
+                role="verify",
                 metadata={"atomic_number": z, "exact": "-5Z/16 = -E_H[n_1s]"},
             )
         )
