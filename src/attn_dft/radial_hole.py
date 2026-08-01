@@ -605,6 +605,8 @@ class LocalRadialHoleTransport(nn.Module):
         n_coupling_nodes: int = 3,
         nonlocal_block: nn.Module | None = None,
         enforce_lieb_oxford: bool = True,
+        enforce_sce_bound: bool = True,
+        sce_calibration: str = "wigner",
         enforce_positivity: bool = True,
         exchange_only: bool = False,
         n_constraint_samples: int = 48,
@@ -635,6 +637,8 @@ class LocalRadialHoleTransport(nn.Module):
         self.max_log_scale = max_log_scale
         self.deviation_scale = deviation_scale
         self.enforce_lieb_oxford = enforce_lieb_oxford
+        self.enforce_sce_bound = enforce_sce_bound
+        self.sce_calibration = sce_calibration
         self.enforce_positivity = enforce_positivity
         self.exchange_only = exchange_only
         self.eps = eps
@@ -1208,6 +1212,36 @@ class LocalRadialHoleTransport(nn.Module):
             energy_density = smooth_lieb_oxford_bound(
                 energy_density, rho_up + rho_down, eps=self.eps
             )
+        if self.enforce_sce_bound:
+            # Idea 2: the *density-resolved* form of the Lieb-Oxford bound.
+            # Since dW_lambda/dlambda <= 0, every W_lambda exceeds W_infty and
+            # so does their average, giving e_xc >= w_infty pointwise.  The
+            # conjectured optimal Lieb-Oxford constant is precisely the
+            # low-density limit that w_infty encodes, so this replaces a
+            # constant multiple of the LDA exchange energy density by the
+            # physically correct, density-dependent bound.  A smooth max keeps
+            # it differentiable.
+            from .energy import VACUUM_DENSITY_FLOOR
+            from .sce import sce_energy_density
+
+            total = rho_up + rho_down
+            floor = sce_energy_density(
+                total, calibration=self.sce_calibration, eps=self.eps
+            )
+            # The smooth max must be applied ONLY where there is density.  In
+            # vacuum both `floor` and `energy_density` are exactly zero, and
+            # softplus(0) = log 2, so an unmasked smooth max would deposit
+            # `log(2) * softness` in every empty cell -- the same vacuum leak
+            # that has bitten this code three times before, arriving by a fourth
+            # route.  The softness is set by the magnitude of the bound itself,
+            # so where the bound is zero there is nothing to smooth anyway.
+            active = total > VACUUM_DENSITY_FLOOR
+            softness = 1.0e-4 * floor.abs()
+            safe = torch.where(active, softness, torch.ones_like(softness))
+            bounded = floor + torch.nn.functional.softplus(
+                (energy_density - floor) / safe
+            ) * safe
+            energy_density = torch.where(active, bounded, energy_density)
         xc_energy = torch.sum(energy_density * quadrature_weights)
 
         coefficients = torch.stack([channels[c] for c in _CHANNELS], dim=-2)

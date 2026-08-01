@@ -1,0 +1,352 @@
+r"""ACHA-AC: adiabatic-connection interpolation between two exact endpoints.
+
+The construction
+----------------
+Along the adiabatic connection, :math:`W_\lambda` is monotonically decreasing,
+and both of its endpoints are computable:
+
+.. math::
+
+    W_0 = E_x^{\rm exact}\ \ (\text{Fock exchange}),
+    \qquad
+    W_\infty = V_{ee}^{\rm SCE}-U\ \ (\text{strictly correlated electrons}).
+
+We parameterize the *shape* of the connection with the correct large-coupling
+asymptotics :math:`W_\lambda-W_\infty\sim\lambda^{-1/2}`,
+
+.. math::
+
+    w_\lambda(\mathbf r) = w_\infty + (w_0-w_\infty)\,\varphi(\lambda),
+    \qquad \varphi(\lambda)=\frac{1}{\sqrt{1+a\lambda}},
+
+and integrate analytically over the physical range :math:`\lambda\in[0,1]`:
+
+.. math::
+
+    \Phi(a)=\int_0^1\frac{d\lambda}{\sqrt{1+a\lambda}}
+           =\frac{2}{a}\left(\sqrt{1+a}-1\right)
+           =\frac{2}{1+\sqrt{1+a}} .
+
+The last equality follows from
+:math:`2(y-1)/(y^2-1)=2/(y+1)` with :math:`y=\sqrt{1+a}`, and it inverts in
+closed form,
+
+.. math::  a = \left(\frac{2}{\Phi}-1\right)^2-1 ,
+
+so :math:`\Phi` and the connection shape parameter :math:`a` carry the same
+information.  Since :math:`a>0\Leftrightarrow\Phi\in(0,1)` we work directly with
+:math:`\Phi`, which is numerically better behaved.  The functional is then
+
+.. math::
+
+    \boxed{\;e_{\rm xc}(\mathbf r)
+      = w_\infty^{\rm eff}(\mathbf r)
+      + \left[w_0(\mathbf r)-w_\infty^{\rm eff}(\mathbf r)\right]\Phi(\mathbf r)\;}
+
+and **the entire machine-learning task is to predict one bounded scalar field**
+:math:`\Phi\in(0,1)`.
+
+What is exact, and why
+----------------------
+``E_x >= E_xc >= W_infty``
+    Immediate from :math:`\Phi\in(0,1)`.  This is the pair of rigorous
+    adiabatic-connection bounds, and the lower one is a density-resolved form of
+    the Lieb--Oxford bound: the conjectured optimal Lieb--Oxford constant *is*
+    the low-density limit that :math:`w_\infty` encodes.
+
+**one-electron exactness**
+    For :math:`N=1` there is nothing to correlate, so
+    :math:`V_{ee}^{\rm SCE}=0` and :math:`W_\infty=-U=-E_{\rm H}`; and Fock
+    exchange gives :math:`W_0=-E_{\rm H}` as well.  *Both endpoints coincide*,
+    so :math:`e_{\rm xc}=-E_{\rm H}` for **any** :math:`\Phi`.  The local
+    point-charge model of :math:`w_\infty` does not know about :math:`N` and
+    would break this, so it is switched off in one-electron regions by the
+    indicator :math:`\theta_1` below.  This is the condition a hole local in the
+    interelectronic distance cannot satisfy at all.
+
+**uniform-gas limit**
+    :math:`\Phi` is anchored at the value that reproduces LSDA and deviates from
+    it only through the inhomogeneity gate :math:`G(s,\alpha)`, which vanishes
+    if and only if the density is uniform.
+
+**size consistency**, **spin-label symmetry**
+    Every ingredient is a local function of :math:`\mathbf r`; the network is
+    evaluated on both spin orderings and averaged.
+
+**correct asymptotic potential**
+    Inherited from :math:`w_0`: exact exchange gives :math:`v_x\to-1/r`, which
+    no semilocal functional does.
+
+The price is that :math:`w_0` is orbital-dependent, so this is a
+hybrid-cost functional rather than a semilocal one.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+
+from .constants import DEFAULT_EPS, PI
+from .energy import XCResult, spin_lda_xc_energy_density
+from .radial_hole import (
+    bounded_scaling_features,
+    inhomogeneity_gate,
+    semilocal_invariants,
+)
+from .sce import correlation_strength, sce_energy_density
+
+
+def phi_from_shape(a: torch.Tensor) -> torch.Tensor:
+    r"""``Phi(a) = 2/(1+sqrt(1+a))``, the ``lambda``-integral of the AC shape."""
+
+    return 2.0 / (1.0 + torch.sqrt(1.0 + torch.clamp(a, min=0.0)))
+
+
+def shape_from_phi(phi: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.Tensor:
+    r"""``a(Phi) = (2/Phi - 1)^2 - 1``, the exact inverse of :func:`phi_from_shape`."""
+
+    safe = torch.clamp(phi, min=eps, max=1.0 - eps)
+    return (2.0 / safe - 1.0).pow(2) - 1.0
+
+
+def one_electron_indicator(
+    invariants: dict[str, torch.Tensor],
+    alpha_width: float = 0.30,
+    polarization_width: float = 0.30,
+) -> torch.Tensor:
+    r"""Smooth indicator of a one-electron region, in ``[0, 1]``.
+
+    A one-electron region is characterized by *two* simultaneous facts: the
+    kinetic energy density is von Weizsaecker, :math:`\alpha=0`, so a single
+    orbital is occupied; and the spin polarization is complete,
+    :math:`|\zeta|=1`, so that orbital holds one electron rather than two.
+
+    .. math::
+
+        \theta_1=\exp\!\left[-\left(\frac{\alpha}{a_1}\right)^2\right]
+                 \exp\!\left[-\left(\frac{1-|\zeta|}{b_1}\right)^2\right]
+
+    Both factors are needed.  A two-electron singlet also has :math:`\alpha=0`
+    but :math:`\zeta=0`, and there the endpoints do *not* coincide -- a
+    two-electron system has real correlation.  A spin-polarized many-electron
+    region has :math:`|\zeta|=1` but :math:`\alpha\neq0`.
+    """
+
+    alpha = invariants["alpha"]
+    zeta = invariants["zeta"]
+    return torch.exp(-(alpha / alpha_width).pow(2)) * torch.exp(
+        -((1.0 - zeta.abs()) / polarization_width).pow(2)
+    )
+
+
+@dataclass(frozen=True)
+class ACInterpolationResult:
+    """Outputs and diagnostics of the adiabatic-connection interpolation."""
+
+    xc_energy: torch.Tensor
+    xc_energy_density: torch.Tensor
+    phi: torch.Tensor
+    shape_parameter: torch.Tensor
+    exchange_energy_density: torch.Tensor
+    sce_energy_density: torch.Tensor
+    effective_sce_energy_density: torch.Tensor
+    one_electron_indicator: torch.Tensor
+    inhomogeneity_gate: torch.Tensor
+    correlation_strength: torch.Tensor
+    lower_bound_residual: torch.Tensor
+    upper_bound_residual: torch.Tensor
+
+
+class ACInterpolationFunctional(nn.Module):
+    r"""Learn one bounded scalar field between two exactly known endpoints.
+
+    ``forward`` needs the exact-exchange energy density ``w0`` in addition to
+    the usual meta-GGA variables; build it with
+    :func:`attn_dft.exx.exchange_energy_density_from_pyscf`.
+    """
+
+    uses_external_hartree = False
+    requires_exchange_energy_density = True
+
+    def __init__(
+        self,
+        hidden_dim: int = 128,
+        num_layers: int = 3,
+        nonlocal_mode: str = "attf",
+        attention_cutoff: float = 4.0,
+        gate_scale: float = 4.0,
+        deviation_scale: float = 4.0,
+        sce_calibration: str = "wigner",
+        alpha_width: float = 0.30,
+        polarization_width: float = 0.30,
+        use_dispersion: bool = False,
+        eps: float = DEFAULT_EPS,
+    ) -> None:
+        super().__init__()
+        from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
+        from .dispersion import LearnedDampedDispersion
+
+        if nonlocal_mode not in {"attf", "local"}:
+            raise ValueError("nonlocal_mode must be 'attf' or 'local'")
+        self.gate_scale = gate_scale
+        self.deviation_scale = deviation_scale
+        self.sce_calibration = sce_calibration
+        self.alpha_width = alpha_width
+        self.polarization_width = polarization_width
+        self.eps = eps
+        # descriptors: 5 scaling-invariant + r_s + the strong-correlation
+        # coordinate eta of Eq. (idea 3)
+        self.encoder = ResidualMLP(
+            in_dim=7, hidden_dim=hidden_dim, out_dim=hidden_dim,
+            num_layers=num_layers, activation="silu",
+        )
+        self.nonlocal_block = (
+            AtomCenteredFactorizedAttentionBlock(
+                embedding_dim=hidden_dim,
+                latent_dim=max(8, hidden_dim // 2),
+                cutoff=attention_cutoff,
+            )
+            if nonlocal_mode == "attf"
+            else None
+        )
+        self.head = nn.Linear(hidden_dim, 1)
+        nn.init.zeros_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
+        self.dispersion = LearnedDampedDispersion() if use_dispersion else None
+
+    def _descriptors(
+        self,
+        invariants: dict[str, torch.Tensor],
+        eta: torch.Tensor,
+        swap: bool,
+    ) -> torch.Tensor:
+        rs = invariants["rs"]
+        return torch.cat(
+            [
+                bounded_scaling_features(invariants, swap=swap),
+                (rs / (1.0 + rs)).unsqueeze(-1),
+                eta.unsqueeze(-1),
+            ],
+            dim=-1,
+        )
+
+    def forward(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        grad_rho_up: torch.Tensor,
+        grad_rho_down: torch.Tensor,
+        tau_up: torch.Tensor,
+        tau_down: torch.Tensor,
+        quadrature_weights: torch.Tensor,
+        exchange_energy_density: torch.Tensor,
+        grid_positions: torch.Tensor | None = None,
+        atom_positions: torch.Tensor | None = None,
+        atomic_numbers: torch.Tensor | None = None,
+    ) -> ACInterpolationResult:
+        if exchange_energy_density.shape != rho_up.shape:
+            raise ValueError("exchange_energy_density must match the density grid")
+        invariants = semilocal_invariants(
+            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
+        )
+        rho = rho_up + rho_down
+        w0 = exchange_energy_density
+        w_inf = sce_energy_density(rho, calibration=self.sce_calibration, eps=self.eps)
+
+        # In a one-electron region the two endpoints coincide exactly at -E_H.
+        # The local SCE model does not know the electron number, so it is faded
+        # out there; this is what preserves the exact one-electron limit.
+        theta = one_electron_indicator(
+            invariants, self.alpha_width, self.polarization_width
+        )
+        w_inf_eff = w0 + (1.0 - theta) * (w_inf - w0)
+        # The adiabatic-connection inequality W_infty <= E_xc <= W_0 holds for
+        # the *integrals*.  Its pointwise analogue is not guaranteed, because
+        # the point-charge model of w_infty is a local approximation that can
+        # exceed the exact-exchange energy density in some regions (measured:
+        # by 7e-5 Eh/bohr^3 in He).  Where that happens the span w0 - w_inf_eff
+        # would change sign and Phi in (0,1) would no longer place e_xc between
+        # the endpoints.  Clamping the lower endpoint to w0 says "no
+        # strong-correlation lowering is available here", which is the
+        # conservative reading of a model that has locally failed, and it makes
+        # both bounds hold pointwise as well as globally.
+        w_inf_eff = torch.minimum(w_inf_eff, w0)
+
+        eta = correlation_strength(w0, rho, calibration=self.sce_calibration, eps=self.eps)
+        gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
+
+        # Anchor: the value of Phi that reproduces LSDA exactly.  The span
+        # w0 - w_inf_eff vanishes in one-electron regions, where any Phi gives
+        # the same (exact) answer, so the division is guarded and the anchor is
+        # irrelevant there.
+        span = w0 - w_inf_eff
+        lsda = spin_lda_xc_energy_density(rho_up, rho_down, eps=self.eps)
+        safe_span = torch.where(span.abs() > 1.0e-12, span, torch.ones_like(span))
+        anchor = torch.where(
+            span.abs() > 1.0e-12,
+            (lsda - w_inf_eff) / safe_span,
+            torch.full_like(span, 0.5),
+        ).clamp(1.0e-6, 1.0 - 1.0e-6)
+
+        h = None
+        for swap in (False, True):
+            features = self._descriptors(invariants, eta, swap)
+            encoded = self.encoder(features)
+            h = encoded if h is None else h + encoded
+        h = 0.5 * h
+        if self.nonlocal_block is not None:
+            if grid_positions is None or atom_positions is None:
+                raise ValueError("the nonlocal block requires grid_positions and atom_positions")
+            h = h + self.nonlocal_block(
+                h=h,
+                grid_positions=grid_positions,
+                atom_positions=atom_positions,
+                quadrature_weights=quadrature_weights,
+                damping=self.nonlocal_block.dimensionless_damping(invariants),
+            )
+
+        # Phi = sigmoid(logit(anchor) + G * bounded deviation).  Working on the
+        # logit keeps Phi strictly inside (0,1) for every parameter value, so
+        # both adiabatic-connection bounds hold identically; and G = 0 returns
+        # the anchor, hence LSDA, exactly.
+        deviation = self.deviation_scale * torch.tanh(self.head(h).squeeze(-1))
+        logit = torch.log(anchor) - torch.log1p(-anchor)
+        phi = torch.sigmoid(logit + gate * deviation)
+
+        energy_density = w_inf_eff + span * phi
+        xc_energy = torch.sum(energy_density * quadrature_weights)
+        dispersion_energy = None
+        if self.dispersion is not None and atomic_numbers is not None and atom_positions is not None:
+            dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
+            xc_energy = xc_energy + dispersion_energy
+        return ACInterpolationResult(
+            xc_energy=xc_energy,
+            xc_energy_density=energy_density,
+            phi=phi,
+            shape_parameter=shape_from_phi(phi),
+            exchange_energy_density=w0,
+            sce_energy_density=w_inf,
+            effective_sce_energy_density=w_inf_eff,
+            one_electron_indicator=theta,
+            inhomogeneity_gate=gate,
+            correlation_strength=eta,
+            lower_bound_residual=energy_density - w_inf_eff,
+            upper_bound_residual=w0 - energy_density,
+        )
+
+    def energy(self, **kwargs) -> XCResult:
+        """Return the standard :class:`~attn_dft.energy.XCResult` wrapper."""
+
+        result = self.forward(**kwargs)
+        rho = torch.clamp(
+            kwargs["rho_up"] + kwargs["rho_down"], min=torch.finfo(kwargs["rho_up"].dtype).eps
+        )
+        return XCResult(
+            energy_density=result.xc_energy_density,
+            epsilon_xc=result.xc_energy_density / rho,
+            semilocal_xc_energy=result.xc_energy,
+            dispersion_energy=None,
+            total_xc_energy=result.xc_energy,
+        )

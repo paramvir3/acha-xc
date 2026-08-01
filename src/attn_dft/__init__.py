@@ -19,6 +19,33 @@ from .energy import (
     spin_lda_exchange_energy_density,
     spin_lda_xc_energy_density,
 )
+from .ac_interpolation import (
+    ACInterpolationFunctional,
+    ACInterpolationResult,
+    one_electron_indicator,
+    phi_from_shape,
+    shape_from_phi,
+)
+from .conditions import (
+    KoopmansResidual,
+    fractional_charge_cases,
+    fractional_charge_curvature,
+    fractional_charge_loss,
+    hydrogenic_hartree_energy,
+    koopmans_residual,
+)
+from .exx import exact_exchange_energy_density, exchange_energy_density_from_pyscf
+from .sce import (
+    correlation_strength,
+    exact_two_electron_sce,
+    sce_energy_density,
+    sce_hole_coefficients,
+    sce_hole_radius,
+    sce_lower_bound_residual,
+    sce_pair_factor,
+    two_electron_comotion,
+)
+from .symbolic import SymbolicModel, default_library, distill_interpolation_field
 from .losses import reaction_energy_loss, skala_weighted_reaction_energy_loss
 from .model import ACHARadialHoleFunctional
 from .pyscf_interface import (
@@ -83,6 +110,30 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "two_electron_comotion",
+    "shape_from_phi",
+    "sce_pair_factor",
+    "sce_lower_bound_residual",
+    "sce_hole_radius",
+    "sce_hole_coefficients",
+    "sce_energy_density",
+    "phi_from_shape",
+    "one_electron_indicator",
+    "koopmans_residual",
+    "hydrogenic_hartree_energy",
+    "fractional_charge_loss",
+    "fractional_charge_curvature",
+    "fractional_charge_cases",
+    "exchange_energy_density_from_pyscf",
+    "exact_two_electron_sce",
+    "exact_exchange_energy_density",
+    "distill_interpolation_field",
+    "default_library",
+    "correlation_strength",
+    "SymbolicModel",
+    "KoopmansResidual",
+    "ACInterpolationResult",
+    "ACInterpolationFunctional",
     "ACHARadialHoleFunctional",
     "AnalyticConditionCase",
     "AtomCenteredFactorizedAttentionBlock",
