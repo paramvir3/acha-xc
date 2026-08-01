@@ -95,6 +95,7 @@ from .radial_hole import (
     inhomogeneity_gate,
     semilocal_invariants,
 )
+from .hartree import self_interaction_energy_density
 from .sce import correlation_strength, sce_energy_density
 
 
@@ -423,6 +424,8 @@ class SemilocalACFunctional(nn.Module):
         sce_calibration: str = "wigner",
         alpha_width: float = 0.30,
         polarization_width: float = 0.30,
+        sic_alpha_width: float = 0.10,
+        sic_polarization_width: float = 0.10,
         use_dispersion: bool = True,
         eps: float = DEFAULT_EPS,
     ) -> None:
@@ -433,11 +436,24 @@ class SemilocalACFunctional(nn.Module):
 
         if nonlocal_mode not in {"attf", "local"}:
             raise ValueError("nonlocal_mode must be 'attf' or 'local'")
+        if not 0.0 < sic_alpha_width <= alpha_width:
+            raise ValueError("sic_alpha_width must lie in (0, alpha_width]")
         self.gate_scale = gate_scale
         self.deviation_scale = deviation_scale
         self.sce_calibration = sce_calibration
         self.alpha_width = alpha_width
         self.polarization_width = polarization_width
+        # A *sharper* indicator gates the self-interaction endpoint.
+        #
+        # theta_1 with width 0.30 is 1.5e-5 at a uniform density -- negligible
+        # against a quantity of the same size as e_x, which is why the blend of
+        # Sec. "One-electron exactness" can use it.  It is NOT negligible here:
+        # -n v_H/2 is a Hartree-sized energy density, larger than e_x by roughly
+        # the number of electrons in the region, so a 1.5e-5 leak is amplified.
+        # Narrowing the widths to 0.10 makes the indicator 4.5e-44 at alpha = 1,
+        # which is zero in double precision.
+        self.sic_alpha_width = sic_alpha_width
+        self.sic_polarization_width = sic_polarization_width
         self.eps = eps
         self.nonlocal_mode = nonlocal_mode
 
@@ -499,6 +515,7 @@ class SemilocalACFunctional(nn.Module):
         grid_positions: torch.Tensor | None = None,
         atom_positions: torch.Tensor | None = None,
         atomic_numbers: torch.Tensor | None = None,
+        v_hartree: torch.Tensor | None = None,
     ) -> ACInterpolationResult:
         use_nonlocal = self.nonlocal_block is not None and atom_positions is not None
         exchange = self.exchange(
@@ -516,6 +533,25 @@ class SemilocalACFunctional(nn.Module):
             rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
         )
         rho = rho_up + rho_down
+
+        # Idea 1: replace the semilocal exchange endpoint by the EXACT one
+        # wherever the region holds a single electron.  For a rank-one density
+        # matrix the exchange hole is exactly -n(r'), so
+        #
+        #     w_0(r) = -n(r) v_H(r) / 2,
+        #
+        # and because v_H is linear in the density this carries occupation as
+        # f^2 rather than f^{4/3}.  That is precisely the exponent piecewise
+        # linearity of E(N) demands, so fractional-charge linearity -- provably
+        # unreachable with any functional of n^{4/3} -- becomes exact, at the
+        # cost of one Poisson solve that self-consistent codes already perform.
+        if v_hartree is not None:
+            if v_hartree.shape != rho.shape:
+                raise ValueError("v_hartree must match the density grid")
+            theta_sic = one_electron_indicator(
+                invariants, self.sic_alpha_width, self.sic_polarization_width
+            )
+            w0 = w0 + theta_sic * (self_interaction_energy_density(rho, v_hartree) - w0)
         w_inf = sce_energy_density(rho, calibration=self.sce_calibration, eps=self.eps)
         theta = one_electron_indicator(
             invariants, self.alpha_width, self.polarization_width
