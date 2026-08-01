@@ -1,0 +1,346 @@
+r"""The strictly-correlated-electron (SCE) limit of the adiabatic connection.
+
+Along the adiabatic connection
+:math:`W_\lambda[n]=\langle\Psi_\lambda|\hat V_{ee}|\Psi_\lambda\rangle-U[n]`
+the integrand is monotonically decreasing in :math:`\lambda`, so
+
+.. math::
+
+    W_\infty[n]\ \le\ E_{\rm xc}[n]\ \le\ W_0[n]=E_x^{\rm exact}[n].
+
+Both bounds are computable.  The upper one is Fock exchange; the lower one is
+the :math:`\lambda\to\infty` limit, in which the electrons become *strictly
+correlated*: their positions are deterministic functions of one another, and
+:math:`W_\infty` is the solution of a multi-marginal optimal-transport problem
+with Coulomb cost (Buttazzo, De Pascale and Gori-Giorgi 2012; Cotar, Friesecke
+and Kluppelberg 2013).
+
+This module supplies three things:
+
+* the **point-charge-plus (PC)** local model of :math:`W_\infty`, which is
+  cheap, semilocal and sufficient for a lower bound on the energy density;
+* the **exact spherical SCE** for two electrons, via co-motion functions,
+  which is a genuine reference with no fitted content;
+* the **SCE hole**, which is the :math:`\Phi\to0` endpoint of the
+  adiabatic-connection interpolation of :mod:`attn_dft.ac_interpolation`.
+
+Why the PC model has the form it does
+-------------------------------------
+In the strong-coupling limit an electron at :math:`\mathbf r` pushes the others
+completely out of a sphere that contains exactly one electron,
+
+.. math::  \tfrac{4\pi}{3}R^3n(\mathbf r)=1 \ \Longrightarrow\ R=r_s .
+
+The electrostatics is that of a point charge at the centre of a uniformly
+charged sphere carrying the compensating charge: the point-sphere interaction is
+:math:`-3/(2R)` and the sphere self-energy is :math:`+3/(5R)`, giving
+
+.. math::  -\frac{3}{2R}+\frac{3}{5R}=-\frac{9}{10R},
+
+so the energy density is
+
+.. math::
+
+    w_\infty^{\rm PC}(\mathbf r)
+    = -\tfrac{9}{10}\left(\tfrac{4\pi}{3}\right)^{1/3}n^{4/3}
+    = -1.45079\,n^{4/3}.
+
+Per electron this is exactly :math:`\varepsilon_\infty=-9/(10\,r_s)`, since
+:math:`R=r_s` and the two factors :math:`(4\pi/3)^{1/3}` and
+:math:`(3/4\pi)^{1/3}` cancel identically.  The exact low-density
+(Wigner-crystal) value is :math:`-0.89593/r_s`, so the PC model *overbinds by
+0.45 %*.  That matters when the quantity is used as a hard lower
+bound, and :func:`sce_energy_density` therefore offers the Wigner calibration.
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+
+from .constants import DEFAULT_EPS, PI
+from .energy import VACUUM_DENSITY_FLOOR, screened_power
+
+#: ``-(9/10)(4 pi/3)^(1/3)``: the point-charge-plus coefficient of ``n^(4/3)``.
+PC_COEFFICIENT = 0.9 * (4.0 * PI / 3.0) ** (1.0 / 3.0)
+
+#: ``-9/(10 r_s)`` per electron.  The value is exactly ``0.9``: the factors
+#: ``(4 pi/3)^(1/3)`` from the coefficient and ``(3/4 pi)^(1/3)`` from
+#: ``n^(1/3) = (3/4 pi)^(1/3)/r_s`` cancel identically.
+PC_PER_ELECTRON = PC_COEFFICIENT * (3.0 / (4.0 * PI)) ** (1.0 / 3.0)
+
+#: Low-density limit of the exact uniform-gas XC energy per electron, from the
+#: bcc Wigner crystal: ``eps_xc -> -0.89593/r_s``.  The PC model gives
+#: ``-0.90014/r_s`` -- 0.47 % too deep.
+WIGNER_PER_ELECTRON = 0.89593
+
+
+def sce_energy_density(
+    rho: torch.Tensor,
+    calibration: str = "wigner",
+    eps: float = DEFAULT_EPS,
+) -> torch.Tensor:
+    r"""Local strong-coupling energy density :math:`w_\infty(\mathbf r)`.
+
+    ``calibration``
+        ``"pc"``      the bare point-charge-plus value ``-1.45079 n^{4/3}``;
+        ``"wigner"``  rescaled so that ``eps_infty = -0.89593/r_s``, the exact
+                      bcc Wigner-crystal limit.  **Use this whenever the result
+                      is a bound**: the PC model overbinds by 0.47 %, and a
+                      lower bound that is 0.47 % too deep can exclude the true
+                      energy.
+
+    Vanishes exactly in vacuum -- see :func:`attn_dft.energy.screened_power`.
+    """
+
+    if calibration not in {"pc", "wigner"}:
+        raise ValueError("calibration must be 'pc' or 'wigner'")
+    coefficient = PC_COEFFICIENT
+    if calibration == "wigner":
+        coefficient *= WIGNER_PER_ELECTRON / PC_PER_ELECTRON
+    return -coefficient * screened_power(rho, 4.0 / 3.0)
+
+
+def sce_hole_radius(rho: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.Tensor:
+    r"""Radius of the fully depleted SCE hole, ``R = r_s = (3/4 pi n)^{1/3}``."""
+
+    return (3.0 / (4.0 * PI * torch.clamp(rho, min=eps))).pow(1.0 / 3.0)
+
+
+def sce_pair_factor(rho: torch.Tensor, u: torch.Tensor, sharpness: float = 12.0) -> torch.Tensor:
+    r"""Pair correlation factor of the SCE hole, smoothed for differentiability.
+
+    The strong-coupling hole is a step: the other electrons are excluded
+    completely from ``u < R`` and unperturbed beyond,
+
+    .. math::  \bar g_\infty(u)=\theta(u-R),\qquad R=r_s .
+
+    Its charge is ``-n (4 pi/3) R^3 = -1`` by construction of ``R``, its on-top
+    value is zero, and it lies in ``[0,1]`` -- so it is a *physical* hole and is
+    admissible as an endpoint of a convex interpolation.
+
+    A hard step is not differentiable, so we use a logistic of width
+    ``R/sharpness``.  That smearing changes the enclosed charge by a known
+    amount: with ``x = u/R``,
+
+    .. math::
+
+        \int_0^\infty x^2\left[1-\sigma(s(x-1))\right]dx
+        = \frac13 + \frac{\pi^2}{3s^2} + O(s^{-4}),
+
+    a relative excess of ``pi^2/s^2`` -- 6.85 % at ``s = 12``, which is not
+    negligible.  We therefore contract the radius by
+    ``(1+pi^2/s^2)^{-1/3}`` so that the *smoothed* hole carries unit charge to
+    this order.  The residual is ``O(s^{-4})`` and the moment rows of
+    :func:`sce_hole_coefficients` remove it entirely.
+    """
+
+    radius = sce_hole_radius(rho).unsqueeze(-1)
+    radius = radius * (1.0 + PI**2 / sharpness**2) ** (-1.0 / 3.0)
+    return torch.sigmoid(sharpness * (u / radius - 1.0))
+
+
+def sce_hole_coefficients(
+    rho: torch.Tensor,
+    scaled_samples: torch.Tensor,
+    hole_scale: torch.Tensor,
+    pseudo_inverse: torch.Tensor,
+    moment_weight: float,
+    on_top_target: torch.Tensor | None = None,
+    sharpness: float = 12.0,
+) -> torch.Tensor:
+    r"""Fit the SCE hole onto the radial basis.
+
+    The hole is represented as
+    ``h = lambda^{-3} sum_k C_k B_k(u/lambda)``, so with
+    ``g = 1 + (sum_k C_k B_k)/(n lambda^3)`` the target for the fit is
+
+    .. math::  \sum_k C_kB_k(x_m) = n\lambda^3\left[\bar g_\infty(\lambda x_m)-1\right].
+
+    As elsewhere in this package the design matrix carries the analytic moment
+    conditions -- charge ``-1``, the on-top value, and zero cusp slope (the SCE
+    hole is flat at the origin) -- at high weight, so the subsequent equality
+    projection is a small correction rather than a large one.
+    """
+
+    rho_lambda_cube = rho * hole_scale.pow(3)
+    u = hole_scale.unsqueeze(-1) * scaled_samples
+    shape_target = rho_lambda_cube.unsqueeze(-1) * (
+        sce_pair_factor(rho, u, sharpness=sharpness) - 1.0
+    )
+    on_top = (
+        torch.zeros_like(rho_lambda_cube) if on_top_target is None else on_top_target
+    )
+    moments = torch.stack(
+        [
+            -moment_weight * torch.ones_like(rho_lambda_cube),   # charge = -1
+            moment_weight * rho_lambda_cube * (on_top - 1.0),    # on-top value
+            torch.zeros_like(rho_lambda_cube),                   # flat at u = 0
+        ],
+        dim=-1,
+    )
+    target = torch.cat([shape_target, moments], dim=-1)
+    return torch.einsum("km,...m->...k", pseudo_inverse, target)
+
+
+# ----------------------------------------------------------------------
+# exact SCE for two electrons in a spherical density
+# ----------------------------------------------------------------------
+def cumulative_electron_number(
+    radius: torch.Tensor,
+    rho: torch.Tensor,
+) -> torch.Tensor:
+    r"""``N_e(r) = int_0^r 4 pi s^2 n(s) ds`` by cumulative trapezoid."""
+
+    if radius.ndim != 1 or rho.shape != radius.shape:
+        raise ValueError("radius and rho must be matching one-dimensional tensors")
+    integrand = 4.0 * PI * radius.pow(2) * rho
+    widths = radius[1:] - radius[:-1]
+    increments = 0.5 * widths * (integrand[1:] + integrand[:-1])
+    return torch.cat([torch.zeros(1, dtype=rho.dtype, device=rho.device), increments.cumsum(0)])
+
+
+def two_electron_comotion(
+    radius: torch.Tensor,
+    rho: torch.Tensor,
+) -> torch.Tensor:
+    r"""Co-motion function of a spherical two-electron density.
+
+    For :math:`N=2` the strictly-correlated state places the two electrons on
+    opposite sides of the nucleus, and the map :math:`r\mapsto f(r)` is fixed by
+    conservation of electron number,
+
+    .. math::
+
+        N_e(f(r)) = \begin{cases} N_e(r)+1, & N_e(r)\le 1,\\
+                                   N_e(r)-1, & N_e(r)> 1.\end{cases}
+
+    This is the exact solution of the multi-marginal transport problem in this
+    case, not a model: with two electrons the optimal configuration is
+    antipodal, so the interelectronic distance is simply :math:`r+f(r)`.
+    """
+
+    ne = cumulative_electron_number(radius, rho)
+    total = ne[-1]
+    if not torch.isclose(total, torch.full_like(total, 2.0), atol=1.0e-3):
+        raise ValueError(
+            f"two_electron_comotion requires a two-electron density; got N = {float(total):.6g}"
+        )
+    target = torch.where(ne <= 1.0, ne + 1.0, ne - 1.0)
+    # invert N_e by monotone interpolation: N_e is strictly increasing
+    index = torch.searchsorted(ne.contiguous(), target.contiguous().clamp(ne[0], ne[-1]))
+    index = index.clamp(1, radius.shape[0] - 1)
+    lo, hi = index - 1, index
+    span = (ne[hi] - ne[lo]).clamp(min=1.0e-30)
+    fraction = ((target - ne[lo]) / span).clamp(0.0, 1.0)
+    return radius[lo] + fraction * (radius[hi] - radius[lo])
+
+
+def exact_two_electron_sce(
+    radius: torch.Tensor,
+    rho: torch.Tensor,
+) -> torch.Tensor:
+    r"""``W_infty = V_ee^{SCE} - U`` for a spherical two-electron density.
+
+    .. math::
+
+        V_{ee}^{\rm SCE}
+        = \frac12\int d\mathbf r\, n(\mathbf r)\,\frac{1}{|\mathbf r-\mathbf f(\mathbf r)|}
+        = \frac12\int_0^\infty 4\pi r^2 n(r)\,\frac{dr}{r+f(r)} ,
+
+    the antipodal arrangement giving :math:`|\mathbf r-\mathbf f|=r+f`.  The
+    Hartree energy of the same spherical density is subtracted with the standard
+    shell formula
+
+    .. math::
+
+        U=\frac12\int_0^\infty 4\pi r^2n(r)\left[\frac{N_e(r)}{r}
+          +\int_r^\infty 4\pi s\,n(s)\,ds\right]dr .
+
+    Returns ``W_infty`` in Hartree.  No fitted content whatsoever, which is what
+    makes this useful as free training data (idea 4).
+    """
+
+    comotion = two_electron_comotion(radius, rho)
+    shell = 4.0 * PI * radius.pow(2) * rho
+    widths = torch.cat([radius[1:] - radius[:-1], (radius[-1] - radius[-2]).unsqueeze(0)])
+
+    def integrate(values: torch.Tensor) -> torch.Tensor:
+        return torch.sum(0.5 * (values[1:] + values[:-1]) * (radius[1:] - radius[:-1]))
+
+    vee = 0.5 * integrate(shell / (radius + comotion).clamp(min=1.0e-30))
+    ne = cumulative_electron_number(radius, rho)
+    outer_integrand = 4.0 * PI * radius * rho
+    outer = torch.flip(
+        torch.cat(
+            [
+                torch.zeros(1, dtype=rho.dtype, device=rho.device),
+                (
+                    0.5
+                    * (torch.flip(outer_integrand, [0])[1:] + torch.flip(outer_integrand, [0])[:-1])
+                    * torch.flip(widths, [0])[:-1]
+                ).cumsum(0),
+            ]
+        ),
+        [0],
+    )
+    hartree = 0.5 * integrate(shell * (ne / radius.clamp(min=1.0e-30) + outer))
+    return vee - hartree
+
+
+def sce_lower_bound_residual(
+    energy_density: torch.Tensor,
+    rho: torch.Tensor,
+    calibration: str = "wigner",
+) -> torch.Tensor:
+    r"""``e_xc - w_infty``, which must be non-negative.
+
+    Because :math:`\partial W_\lambda/\partial\lambda\le0`, every
+    :math:`W_\lambda` exceeds :math:`W_\infty`, hence so does their average:
+
+    .. math::  E_{\rm xc}=\int_0^1W_\lambda\,d\lambda\ \ge\ W_\infty .
+
+    This is a *density-resolved* strengthening of the Lieb--Oxford bound.  Indeed
+    the conjectured optimal Lieb--Oxford constant is precisely the low-density
+    (Wigner) limit that :math:`w_\infty` encodes, so
+    ``e_xc >= w_infty`` is the physically correct form of that bound rather than
+    a constant multiple of the LDA exchange energy density.
+    """
+
+    return energy_density - sce_energy_density(rho, calibration=calibration)
+
+
+def correlation_strength(
+    exchange_energy_density: torch.Tensor,
+    rho: torch.Tensor,
+    calibration: str = "wigner",
+    eps: float = DEFAULT_EPS,
+) -> torch.Tensor:
+    r"""Dimensionless strong-correlation coordinate (idea 3).
+
+    .. math::
+
+        \eta(\mathbf r)=\frac{w_0(\mathbf r)-w_\infty(\mathbf r)}{|w_0(\mathbf r)|}
+
+    ``eta`` measures how far apart the two ends of the adiabatic connection are,
+    relative to the exchange scale.  It is small where exchange dominates and
+    large where the strong-coupling limit is far from exchange -- that is, where
+    correlation is strong.  Nothing in the usual descriptor set
+    ``(r_s, zeta, s, alpha)`` carries this information, because it requires
+    knowing :math:`w_\infty`.
+
+    For the uniform gas :math:`w_0=-0.4582/r_s` and
+    :math:`w_\infty=-0.8959/r_s` per electron, so ``eta -> 0.955`` at every
+    density; the coordinate becomes informative only away from uniformity,
+    where the exchange energy density departs from its LDA value.
+
+    Returned mapped into ``[0,1)`` as ``eta/(1+eta)`` so that it is bounded like
+    every other descriptor.
+    """
+
+    infinity = sce_energy_density(rho, calibration=calibration)
+    scale = torch.clamp(exchange_energy_density.abs(), min=eps)
+    eta = (exchange_energy_density - infinity) / scale
+    eta = torch.clamp(eta, min=0.0)
+    return eta / (1.0 + eta)
