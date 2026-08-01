@@ -52,23 +52,42 @@ class StagedTrainingTests(unittest.TestCase):
         self.assertEqual(roles["one_electron"], "fit")
         self.assertEqual(roles["fractional_spin"], "fit")
         residuals = verify_exact_conditions(_model(), cases)
-        # The uniform-gas limit is exact by construction; the one-electron
-        # condition is genuinely unsatisfied and therefore worth training on.
+        # Both the uniform-gas limit and the one-electron limit are now exact by
+        # construction, so both are verified rather than fitted.  The
+        # one-electron condition became structural once the network was gated
+        # off in one-electron regions and the same-spin prior was calibrated to
+        # the universal ratio ONE_ELECTRON_ENHANCEMENT.
         self.assertLess(residuals["uniform_gas[0]"], 1.0e-10)
-        self.assertGreater(residuals["one_electron[0]"], 1.0e-3)
+        self.assertLess(residuals["one_electron[0]"], 1.0e-3)
 
-    def test_analytic_pretraining_reduces_the_one_electron_error(self):
-        torch.manual_seed(0)
-        model = _model()
+    def test_one_electron_limit_is_structural_not_trained(self):
+        r"""The one-electron energy must not depend on the parameters at all.
+
+        Two ingredients make this structural rather than trained: the same-spin
+        prior is calibrated to the universal ratio
+        ``ONE_ELECTRON_ENHANCEMENT = (80/81) 6^{-1/3} pi^{2/3}``, which is the
+        exact/Slater ratio for *every* hydrogenic density because both energies
+        are linear in ``Z``; and everything the network controls -- the hole
+        scale and the shape deviation -- is gated by ``1 - theta_1``.
+        """
+
         cases = make_analytic_condition_cases(
-            atomic_numbers=(1.0, 2.0), fractional_spins=(), uniform_cells=(), n_radial=24
+            atomic_numbers=(1.0, 2.0), fractional_spins=(), uniform_cells=(), n_radial=48
         )
-        before = verify_exact_conditions(model, cases)["one_electron[0]"]
-        optimizer = torch.optim.AdamW(model.parameters(), lr=3.0e-3)
-        for _ in range(400):
-            train_exact_condition_epoch(model, optimizer, cases)
-        after = verify_exact_conditions(model, cases)["one_electron[0]"]
-        self.assertLess(after, 0.5 * before)
+        residuals = []
+        for seed in range(4):
+            torch.manual_seed(seed)
+            model = _model()
+            generator = torch.Generator().manual_seed(seed)
+            with torch.no_grad():
+                for parameter in model.parameters():
+                    parameter.copy_(
+                        torch.randn(parameter.shape, generator=generator).double() * 1.5
+                    )
+            residuals.append(verify_exact_conditions(model, cases)["one_electron[0]"])
+        # every parameter draw gives the same answer, and it is accurate
+        self.assertLess(max(residuals), 2.0e-4)
+        self.assertLess(max(residuals) - min(residuals), 1.0e-6)
 
     def test_self_consistent_loss_handles_energy_only_and_full_observables(self):
         energy_target = SelfConsistentTargets(energy=torch.tensor(-1.0))

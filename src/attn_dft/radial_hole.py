@@ -126,6 +126,19 @@ LIEB_OXFORD_FACTOR = 2.215
 #: therefore makes pair symmetry exact rather than approximate.
 _CHANNELS = ("uu", "dd", "os")
 
+#: Enhancement of Slater exchange required to make a *hydrogenic* one-electron
+#: density exact.  For ``n_{1s}^Z = (Z^3/pi)e^{-2Zr}``,
+#:
+#:     int n^{4/3} = (27 pi/64) pi^{-4/3} Z,
+#:     e_x^Slater  = -(81/256) 6^{1/3} pi^{-2/3} Z,     E_x^exact = -5Z/16,
+#:
+#: so the ratio is the pure number ``(80/81) 6^{-1/3} pi^{2/3} = 1.16588``,
+#: *independent of Z*.  Uniform coordinate scaling is what makes it universal:
+#: ``n^Z(r) = Z^3 n^1(Zr)`` and both energies are linear in ``Z``.  Imposing it
+#: therefore makes every hydrogenic one-electron density exact at once, not just
+#: the hydrogen atom -- the same one-parameter move TPSS and SCAN make.
+ONE_ELECTRON_ENHANCEMENT = (80.0 / 81.0) * 6.0 ** (-1.0 / 3.0) * PI ** (2.0 / 3.0)
+
 
 def gauss_legendre_coupling_constants(
     n_nodes: int,
@@ -393,6 +406,35 @@ def semilocal_invariants(
         "s_up": torch.linalg.norm(grad_rho_up, dim=-1) / (2.0 * kf_up * rho_up_c),
         "s_down": torch.linalg.norm(grad_rho_down, dim=-1) / (2.0 * kf_down * rho_down_c),
     }
+
+
+def one_electron_indicator(
+    invariants: dict[str, torch.Tensor],
+    alpha_width: float = 0.30,
+    polarization_width: float = 0.30,
+) -> torch.Tensor:
+    r"""Smooth indicator of a one-electron region, in ``[0, 1]``.
+
+    Two facts must hold together.  The kinetic energy density must be von
+    Weizsaecker, ``alpha = (tau - tau_W)/tau_unif = 0``, so that a single
+    orbital is occupied; and the polarization must be complete, ``|zeta| = 1``,
+    so that orbital holds one electron rather than two:
+
+    .. math::
+
+        \theta_1=\exp\!\left[-(\alpha/a_1)^2\right]
+                 \exp\!\left[-((1-|\zeta|)/b_1)^2\right].
+
+    Both factors are needed.  A two-electron singlet also has ``alpha = 0`` but
+    ``zeta = 0``, and it has genuine correlation; a spin-polarized many-electron
+    region has ``|zeta| = 1`` but ``alpha != 0``.
+    """
+
+    alpha = invariants["alpha"]
+    zeta = invariants["zeta"]
+    return torch.exp(-(alpha / alpha_width).pow(2)) * torch.exp(
+        -((1.0 - zeta.abs()) / polarization_width).pow(2)
+    )
 
 
 def inhomogeneity_gate(invariants: dict[str, torch.Tensor], scale: float = 4.0) -> torch.Tensor:
@@ -995,6 +1037,8 @@ class LocalRadialHoleTransport(nn.Module):
         active: tuple[str, ...],
         same_seed: dict[str, torch.Tensor],
         opposite_seed: torch.Tensor,
+        one_electron: torch.Tensor,
+        direction: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         r"""Constraint-exact coefficients built from analytic hole shapes.
 
@@ -1016,7 +1060,7 @@ class LocalRadialHoleTransport(nn.Module):
 
         zero_seed = torch.zeros(*shape, self.n_basis, dtype=dtype, device=device)
         seeds = {"uu": same_seed["uu"], "dd": same_seed["dd"], "os": opposite_seed}
-        return {
+        prior = {
             channel: (
                 project_onto_affine_constraints(
                     seeds[channel], constraints[channel][0], constraints[channel][1]
@@ -1026,6 +1070,49 @@ class LocalRadialHoleTransport(nn.Module):
             )
             for channel in _CHANNELS
         }
+
+        # One-electron exchange calibration.
+        #
+        # A width-scaled Fermi prior gives Slater exchange whatever `ell` is:
+        # with x = u/lambda and lambda = ell/k_F, the argument of f is
+        # ell*x = k_F u and the scale cancels identically.  So `ell` cannot be
+        # the calibration knob.  What *can* change the energy while preserving
+        # every constraint is a null-space direction -- here the difference of
+        # two shell Gaussians, which has zero charge, zero on-top value and zero
+        # cusp slope by construction.
+        #
+        # Requiring the total to be F_1 times Slater fixes its amplitude in
+        # closed form.  The target is the *absolute* Slater moment
+        # -F_1 * (3/2 pi), not F_1 times the fitted moment: the least-squares
+        # representation of the Fermi shape carries a 2.4 % residual in its
+        # energy moment, and scaling that residual would compound it.  Writing
+        # the condition against the analytic value removes the fit error and
+        # applies the enhancement in one step,
+        #
+        #     C.mu + a (d.mu) = -F_1 * FERMI_ENERGY_MOMENT
+        #        =>  a = [-F_1 * FERMI_ENERGY_MOMENT - C.mu] / (d.mu),
+        #
+        # and the whole correction is gated by theta_1 so that it acts only in
+        # one-electron regions and leaves the uniform gas untouched.
+        moment = self.basis_energy_moment
+        direction_moment = torch.einsum("...k,k->...", direction, moment)
+        safe = torch.where(
+            direction_moment.abs() > 1.0e-12,
+            direction_moment,
+            torch.ones_like(direction_moment),
+        )
+        for channel in ("uu", "dd"):
+            if channel not in active:
+                continue
+            prior_moment = torch.einsum("...k,k->...", prior[channel], moment)
+            target_moment = -ONE_ELECTRON_ENHANCEMENT * FERMI_ENERGY_MOMENT
+            amplitude = torch.where(
+                direction_moment.abs() > 1.0e-12,
+                one_electron * (target_moment - prior_moment) / safe,
+                torch.zeros_like(prior_moment),
+            )
+            prior[channel] = prior[channel] + amplitude.unsqueeze(-1) * direction
+        return prior
 
     # ------------------------------------------------------------------
     def forward(
@@ -1053,6 +1140,12 @@ class LocalRadialHoleTransport(nn.Module):
             rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
         )
         gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
+        # Everything the network controls must be switched off in a one-electron
+        # region, where the physics is completely determined.  That includes the
+        # hole *scale*: the same-spin energy goes as 1/ell, so a network-driven
+        # ell would move the one-electron energy even with the shape frozen.
+        one_electron = one_electron_indicator(invariants)
+        learned_gate = gate * (1.0 - one_electron)
 
         h_scale, h_corr = {}, {}
         for order, swap in (("up", False), ("down", True)):
@@ -1079,7 +1172,7 @@ class LocalRadialHoleTransport(nn.Module):
         h_os = 0.5 * (h_corr["up"] + h_corr["down"])
 
         bounded_log = lambda head, h: (  # noqa: E731
-            gate * self.max_log_scale * torch.tanh(head(h).squeeze(-1))
+            learned_gate * self.max_log_scale * torch.tanh(head(h).squeeze(-1))
         )
         scale = {order: torch.exp(bounded_log(self.scale_head, h_scale[order]))
                  for order in ("up", "down")}
@@ -1123,9 +1216,19 @@ class LocalRadialHoleTransport(nn.Module):
             "uu": self._analytic_same_spin_seed(scale["up"]),
             "dd": self._analytic_same_spin_seed(scale["down"]),
         }
+        # Null-space direction: a difference of two shell Gaussians
+        # eta_beta ~ x^2 exp(-beta x^2).  Each carries unit charge and vanishes
+        # with zero slope at the origin, so the difference has zero charge, zero
+        # on-top value and zero cusp -- it lies in the null space of every
+        # equality constraint by construction, with no projection needed.
+        shells = [i for i, kind in enumerate(self.kinds) if kind == "shell_gaussian"]
+        direction = torch.zeros(self.n_basis, dtype=rho_up.dtype, device=rho_up.device)
+        direction[shells[0]] = 1.0
+        direction[shells[-1]] = -1.0
+        direction = direction.expand(*rho_up.shape, self.n_basis)
         prior = self._physical_prior(
             rho_up.shape, rho_up.dtype, rho_up.device, constraints, active,
-            same_seed, opposite_seed,
+            same_seed, opposite_seed, one_electron, direction,
         )
         baseline_density = self._energy_density(*energy_args, prior)
 
@@ -1169,12 +1272,22 @@ class LocalRadialHoleTransport(nn.Module):
             else bound(self.opposite_spin_head, h_os, rho_lambda_cube.unsqueeze(-1))
         )
 
+        # In a one-electron region the physics is completely determined: the
+        # correlation energy is zero, and the exchange energy is the universal
+        # multiple ONE_ELECTRON_ENHANCEMENT of Slater, which the prior already
+        # supplies exactly.  The network must therefore have nothing to do
+        # there.  Multiplying the gate by (1 - theta_1) is what turns
+        # one-electron exactness from a *trained* property into a *structural*
+        # one: with the deviation switched off the model is the calibrated
+        # prior, for every parameter value.
+        deviation_gate = learned_gate.unsqueeze(-1)
+
         channels, steps = {}, []
         for channel in _CHANNELS:
             if channel not in active:
                 channels[channel] = prior[channel]
                 continue
-            deviation = gate.unsqueeze(-1) * project_onto_constraint_null_space(
+            deviation = deviation_gate * project_onto_constraint_null_space(
                 raw[channel], constraints[channel][0]
             )
             if self.enforce_positivity:
