@@ -122,8 +122,16 @@ class SemilocalACTests(unittest.TestCase):
                 scaled = float(
                     torch.sum(model(**case).exchange_energy_density * case["quadrature_weights"])
                 )
-                # limited by the radial quadrature, not by the functional
-                self.assertLess(abs(scaled / (gamma * reference) - 1.0), 2.0e-5)
+                # 2.3e-5, and it comes entirely from the Lieb-Oxford cap:
+                # measured with the cap off the residual is 6.9e-7.  The cap is
+                # a function of the dimensionless F = e_xc/e_x^LDA, which is
+                # scale invariant, but e_x^LDA is built with `screened_power`
+                # whose vacuum floor is an *absolute* density (1e-30).  Any
+                # absolute floor breaks exact scale invariance, because scaling
+                # moves tail points across it.  The cost is 6 microhartree on
+                # 0.27 Eh and buys e_xc <= 0 for every parameter vector, which
+                # is the better trade.
+                self.assertLess(abs(scaled / (gamma * reference) - 1.0), 5.0e-5)
 
     def test_size_consistency_is_exact(self):
         """Two non-interacting replicas give exactly twice the energy."""
@@ -273,3 +281,126 @@ class PrecisionTests(unittest.TestCase):
             bare = float(model(**case).xc_energy)
             with_vacuum = float(model(**padded).xc_energy)
         self.assertLess(abs(with_vacuum - bare), 1.0e-12)
+
+
+class EndpointSanityTests(unittest.TestCase):
+    """The interpolation is only as physical as the endpoints it runs between."""
+
+    def test_exchange_endpoint_is_negative_for_any_parameters(self):
+        r"""``w_0 <= 0`` pointwise.
+
+        The adiabatic-connection bounds are stated *relative to* ``w_0``:
+        ``w_inf_eff <= e_xc <= w_0`` constrains where ``e_xc`` sits between the
+        endpoints and says nothing about the endpoints themselves.  With the
+        Lieb--Oxford cap disabled on the exchange sub-model, randomized
+        parameters drove ``w_0`` positive at most grid points and the total
+        ``E_xc`` to ``+3.8`` Eh, with every AC residual still non-negative.
+        """
+
+        case = {
+            "rho_up": torch.rand(300, dtype=torch.float64) * 0.4 + 0.08,
+            "rho_down": torch.rand(300, dtype=torch.float64) * 0.4 + 0.08,
+            "grad_rho_up": torch.randn(300, 3, dtype=torch.float64) * 0.12,
+            "grad_rho_down": torch.randn(300, 3, dtype=torch.float64) * 0.12,
+            "tau_up": torch.rand(300, dtype=torch.float64) * 0.3 + 0.08,
+            "tau_down": torch.rand(300, dtype=torch.float64) * 0.3 + 0.08,
+            "quadrature_weights": torch.rand(300, dtype=torch.float64) * 0.1 + 0.02,
+        }
+        with torch.no_grad():
+            for seed in range(4):
+                result = _randomized(seed)(**case)
+                self.assertLessEqual(float(result.exchange_energy_density.max()), 0.0)
+                self.assertLessEqual(float(result.xc_energy_density.max()), 0.0)
+                self.assertLessEqual(float(result.xc_energy), 0.0)
+
+
+class NonlocalScalingTests(unittest.TestCase):
+    """Attention must not enter the branch that carries exact scaling."""
+
+    @staticmethod
+    def _case(n: int = 300) -> dict:
+        torch.manual_seed(7)
+        return {
+            "rho_up": torch.rand(n, dtype=torch.float64) * 0.4 + 0.08,
+            "rho_down": torch.rand(n, dtype=torch.float64) * 0.4 + 0.08,
+            "grad_rho_up": torch.randn(n, 3, dtype=torch.float64) * 0.12,
+            "grad_rho_down": torch.randn(n, 3, dtype=torch.float64) * 0.12,
+            "tau_up": torch.rand(n, dtype=torch.float64) * 0.3 + 0.08,
+            "tau_down": torch.rand(n, dtype=torch.float64) * 0.3 + 0.08,
+            "grid_positions": torch.randn(n, 3, dtype=torch.float64) * 1.5,
+            "quadrature_weights": torch.rand(n, dtype=torch.float64) * 0.1 + 0.02,
+            "atom_positions": torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]], dtype=torch.float64),
+        }
+
+    @staticmethod
+    def _scaled(case: dict, gamma: float) -> dict:
+        r"""``n_gamma(r) = gamma^3 n(gamma r)``, with every input scaled to match."""
+
+        return {
+            "rho_up": case["rho_up"] * gamma**3,
+            "rho_down": case["rho_down"] * gamma**3,
+            "grad_rho_up": case["grad_rho_up"] * gamma**4,
+            "grad_rho_down": case["grad_rho_down"] * gamma**4,
+            "tau_up": case["tau_up"] * gamma**5,
+            "tau_down": case["tau_down"] * gamma**5,
+            "grid_positions": case["grid_positions"] / gamma,
+            "quadrature_weights": case["quadrature_weights"] / gamma**3,
+            "atom_positions": case["atom_positions"] / gamma,
+        }
+
+    def test_attention_does_not_break_exchange_uniform_scaling(self):
+        r"""``E_x[n_gamma] = gamma E_x[n]`` must survive the nonlocal block.
+
+        The nonlocal message measures distances in bohr against a fixed cutoff,
+        so it is not covariant under uniform coordinate scaling.  Adding it to
+        the scaling branch -- which drives the hole scale and the same-spin
+        exchange shape -- violated this exact condition by 6\%, while the rest
+        of the model was exact to 1e-16.  Confining the message to the
+        correlation branch restores it.
+        """
+
+        from attn_dft import ACHARadialHoleFunctional
+
+        case = self._case()
+        for mode in ("local", "attf"):
+            torch.manual_seed(0)
+            model = ACHARadialHoleFunctional(
+                hidden_dim=16, num_layers=1, nonlocal_mode=mode, use_dispersion=False
+            ).double()
+            model.transport.exchange_only = True
+            generator = torch.Generator().manual_seed(0)
+            with torch.no_grad():
+                for parameter in model.parameters():
+                    parameter.copy_(
+                        torch.randn(parameter.shape, generator=generator).double() * 1.5
+                    )
+                reference = float(model(**case).total_xc_energy)
+                for gamma in (1.5, 2.0, 3.0):
+                    scaled = float(model(**self._scaled(case, gamma)).total_xc_energy)
+                    self.assertLess(
+                        abs(scaled / (gamma * reference) - 1.0), 1.0e-12, f"{mode} gamma={gamma}"
+                    )
+
+    def test_attention_still_changes_the_correlation_energy(self):
+        """The block must remain useful, not merely harmless."""
+
+        from attn_dft import ACHARadialHoleFunctional
+
+        case = self._case()
+        differences = []
+        for seed in range(3):
+            energies = []
+            for mode in ("local", "attf"):
+                torch.manual_seed(seed)
+                model = ACHARadialHoleFunctional(
+                    hidden_dim=16, num_layers=1, nonlocal_mode=mode, use_dispersion=False
+                ).double()
+                generator = torch.Generator().manual_seed(seed)
+                with torch.no_grad():
+                    for parameter in model.parameters():
+                        parameter.copy_(
+                            torch.randn(parameter.shape, generator=generator).double() * 1.5
+                        )
+                    energies.append(float(model(**case).total_xc_energy))
+            differences.append(abs(energies[1] - energies[0]))
+        self.assertGreater(max(differences), 1.0e-3)

@@ -30,7 +30,7 @@ initialization. 78 tests total.
 | coupling-averaged cusp ratio | `≤ 9e-15` |
 | **pair-density positivity `g(r,u) ≥ 0`** | `≥ -3e-15` |
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
-| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `≤ 1.4e-16` rel. |
+| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `0` with attention on; `2.3e-5` once the Lieb–Oxford cap is applied |
 | spin-label symmetry | `0` |
 | **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.05 mEh` (quadrature); spread over parameter draws `< 1e-6 mEh` |
 | **AC bounds `w_∞ ≤ e_xc ≤ w_0`** | `≥ 0` pointwise |
@@ -50,6 +50,39 @@ Pauli on-top    sum_k C_k b_k                    = -ell^3/(6 pi^2)
 cusp ratio      sum_k C_k [b'_k - kappa lam b_k] = kappa n lam^4
 energy          e_xc = 1/2 sum_s (n_s/lam_s)[C^ss.mu + chi_sbar C^{s sbar}.mu]
 ```
+
+### Where attention enters, and where it must not
+
+The nonlocal block builds a message for each grid point from the atoms within a
+4 bohr cutoff, and that message feeds the **correlation branch only**.
+
+It cannot enter the scaling branch. That branch drives the hole scale `ℓ` and
+the same-spin exchange shape, which together carry `E_x[n_γ] = γ E_x[n]`; the
+message measures distances in bohr against a fixed cutoff and is therefore not
+covariant under `n_γ(r) = γ³n(γr)`. Feeding it to the scaling branch violated
+that condition by **6%**, with the rest of the model exact to `1e-16`.
+
+Making the cutoff dimensionless instead (`x = k_F|r − R_A|`) would restore
+covariance but destroy size consistency: `k_F → 0` in the density tail, so every
+atom in the system would fall inside the cutoff of every vacuum point.
+Confining the message to correlation keeps both properties, and is where
+nonlocality physically belongs — exchange is a one-body-density-matrix object
+whose semilocal model is already scaling exact.
+
+So attention learns exactly one thing: **how the XC hole should deviate from its
+analytic semilocal prior, given the arrangement of nuclei nearby.** Every
+deviation still passes through `Π₀`, so it can never break hole charge, on-top
+or cusp; the line search keeps it positive; and `G(s,α)(1−θ₁)` switches it off
+entirely at the uniform gas and in one-electron regions. Attention lives in the
+null space of the exact conditions.
+
+Two caveats worth stating plainly. It attends to **atoms, not to the density**,
+so `E_xc` depends explicitly on nuclear positions and is not a pure functional
+of `n` — consistent for a fixed molecular framework, but not universal. And it
+has **never been trained**: every number here comes from analytic conditions and
+randomized parameters.
+
+### Assembly
 
 Coefficients are assembled as `C = C_prior + G(s,α) · Π₀[ΔC_θ]`, where
 `Π₀ = I − Aᵀ(AAᵀ)⁻¹A` is the null-space projector — the neural term can never

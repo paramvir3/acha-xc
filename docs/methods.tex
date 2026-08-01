@@ -985,6 +985,47 @@ than as a smooth envelope. We replace it by
 with $L$ a trainable reference length. This is dimensionless, smooth, monotone
 in the density and bounded in $(0,1]$.
 
+\subsection{Where the nonlocal message may act}
+\label{sec:nonlocal_placement}
+
+The block above is not free to feed every part of the model, and getting this
+wrong costs an exact condition.
+
+The scaling branch drives the hole scale $\ell$ and the same-spin exchange
+shape, and those two together carry uniform coordinate scaling,
+Eq.~\eqref{eq:uniform_scaling}. The nonlocal message measures distances in bohr
+against a fixed cutoff, so under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$ it is not
+covariant: the molecule shrinks while the cutoff does not. Adding it to the
+scaling branch violates $E_x[n_\gamma]=\gamma E_x[n]$ by $6\%$, measured on an
+inhomogeneous many-electron density with every other part of the model exact to
+$10^{-16}$.
+
+The obvious repair --- measuring distance in units of the local Fermi
+wavelength, $x=k_F(\rr)\abs{\rr-\mathbf R_A}$, which is invariant because
+$k_F\to\gamma k_F$ while $\abs{\rr-\mathbf R_A}\to\abs{\rr-\mathbf R_A}/\gamma$
+--- is worse. Since $k_F\to0$ in the density tail, every atom in the system
+falls inside the cutoff of every vacuum point, and size consistency is lost.
+
+The message is therefore confined to the \emph{correlation} branch. Nothing is
+given up: correlation is not scaling covariant in the first place, its
+high-density limit being a constant rather than linear in $\gamma$, so no exact
+condition constrains it there. This is also where nonlocality physically
+belongs. Exchange is a functional of the one-body density matrix and its
+semilocal model is already exact under scaling; it is correlation --- dispersion
+and static correlation in particular --- that cannot be captured from
+$(r_s,s,\alpha,\zeta)$ at a point.
+
+Two properties of the block should be stated plainly. It attends to
+\emph{atoms}, not to the density, so $E_{\rm xc}$ acquires an explicit
+dependence on the nuclear positions and is no longer a pure functional of $n$.
+For a fixed molecular framework this is consistent, since Hohenberg--Kohn makes
+$v$ a functional of $n$, but universality is lost: the same density arising from
+a different external potential is assigned a different energy, and the
+construction does not apply to jellium or to model Hamiltonians. And the block
+has not been trained on chemistry; every number reported here comes from
+analytic conditions and randomized parameters, so its usefulness is at present a
+design argument rather than a measurement.
+
 \section{Training}
 \label{sec:training}
 
@@ -1100,7 +1141,8 @@ Pauli on-top, Eq.~\eqref{eq:pauli_rule} & $\le2\times10^{-12}$ \\
 cusp ratio, Eq.~\eqref{eq:cusp_rule} & $\le9\times10^{-15}$ \\
 positivity, Eq.~\eqref{eq:positivity} & $\ge-3\times10^{-15}$ \\
 on-top bound, Eq.~\eqref{eq:on_top_bound} & satisfied \\
-exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $1.4\times10^{-16}$ rel. \\
+exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $0$ (with nonlocal block) \\
+\quad after the Lieb--Oxford cap & $2.3\times10^{-5}$ rel. \\
 spin-label symmetry & $0$ \\
 $e_{\rm xc}\le0$ & satisfied \\
 one-electron energy, Eq.~\eqref{eq:one_electron_target} & $0.05$~m$E_h$ \\
