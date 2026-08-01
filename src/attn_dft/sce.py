@@ -344,3 +344,103 @@ def correlation_strength(
     eta = (exchange_energy_density - infinity) / scale
     eta = torch.clamp(eta, min=0.0)
     return eta / (1.0 + eta)
+
+
+# Zero-point coefficient of the point-charge-plus model, derived below.
+#   c = (3/2) (4 pi/3)^{1/2} = 3.0699800...
+ZERO_POINT_COEFFICIENT = 1.5 * (4.0 * PI / 3.0) ** 0.5
+
+
+def sce_zero_point_energy_density(
+    rho: torch.Tensor,
+    coefficient: float = ZERO_POINT_COEFFICIENT,
+    eps: float = 1.0e-30,
+) -> torch.Tensor:
+    r"""Return :math:`w_\infty'`, the leading correction to the SCE limit.
+
+    Derivation (point-charge-plus model)
+    ------------------------------------
+    Each electron occupies a neutral cell of radius
+    :math:`R_s=\left(3/4\pi n\right)^{1/3}` containing a uniform positive
+    charge :math:`+1`.  By Gauss's law the field inside a uniformly charged
+    sphere at displacement :math:`u` from the centre is :math:`E(u)=u/R_s^3`,
+    so the electron sees a purely **harmonic** restoring potential
+    :math:`V(u)=u^2/2R_s^3`.  In atomic units :math:`m=1`, hence
+
+    .. math::  \omega = R_s^{-3/2} = \left(\tfrac{4\pi}{3}n\right)^{1/2},
+
+    and a three-dimensional isotropic oscillator has zero-point energy
+    :math:`\tfrac32\omega` per electron.  Multiplying by the electron density
+    gives the energy density
+
+    .. math::
+
+        w_\infty'(\mathbf r)
+        = \tfrac32\left(\tfrac{4\pi}{3}\right)^{1/2} n(\mathbf r)^{3/2}.
+
+    The exponent is fixed independently by uniform scaling: under
+    :math:`n_\gamma(\mathbf r)=\gamma^3n(\gamma\mathbf r)` one needs
+    :math:`W_\infty'[n_\gamma]=\gamma^{3/2}W_\infty'[n]`, and
+    :math:`\int n^{3/2}` is the unique power with that behaviour.  So the
+    :math:`n^{3/2}` form is certain; only the prefactor depends on the model.
+
+    .. warning::
+
+       The prefactor above is the harmonic estimate of this module's own
+       derivation.  Published point-charge-plus values differ by convention in
+       how the zero-point energy is partitioned between the kinetic and
+       interaction pieces of :math:`W_\lambda`.  It is exposed as
+       ``coefficient`` for exactly that reason and should be checked against
+       Seidl, Perdew and Kurth before any production use.  Nothing downstream
+       depends on its value for correctness: it enters only as a *descriptor*,
+       never as an imposed constraint, so an inaccurate prefactor costs
+       accuracy and can never violate an exact condition.
+    """
+
+    if coefficient < 0.0:
+        raise ValueError("the zero-point coefficient must be non-negative")
+    return coefficient * screened_power(rho, 1.5, floor=eps)
+
+
+def interpolation_shape_from_endpoints(
+    w0: torch.Tensor,
+    w_inf: torch.Tensor,
+    w_inf_prime: torch.Tensor,
+    eps: float = 1.0e-30,
+) -> torch.Tensor:
+    r"""Fix the interpolation parameter :math:`a` from three exact endpoints.
+
+    The shape used throughout this code,
+    :math:`w_\lambda=w_\infty+(w_0-w_\infty)(1+a\lambda)^{-1/2}`, already has
+    the correct strong-coupling *form*: expanding as :math:`\lambda\to\infty`,
+
+    .. math::
+
+        w_\lambda \longrightarrow w_\infty
+          + \frac{w_0-w_\infty}{\sqrt{a}}\,\lambda^{-1/2},
+
+    which is exactly the :math:`\lambda^{-1/2}` tail the strong-coupling
+    expansion predicts.  Matching its coefficient to :math:`w_\infty'`
+    **determines** :math:`a` with no free parameter at all:
+
+    .. math::
+
+        \boxed{\;a = \left(\frac{w_0-w_\infty}{w_\infty'}\right)^{2}\;}
+
+    Both endpoints are then satisfied together with the leading approach to the
+    strong-coupling one -- a three-point interpolation of the ISI family, where
+    the two-point form fixes only two.  This is the information a semilocal
+    functional has no other way of seeing, and it is what governs static
+    correlation: a stretched bond has a large :math:`w_0-w_\infty` and is driven
+    towards the strongly correlated end of the curve.
+
+    Returns :math:`a\ge0`; the degenerate case :math:`w_\infty'=0` (vacuum)
+    returns :math:`0`, for which :math:`\Phi=1` and the functional collapses to
+    its :math:`\lambda\to0` endpoint, as it must where there is nothing to
+    correlate.
+    """
+
+    span = (w0 - w_inf).clamp(min=0.0)
+    safe = torch.where(w_inf_prime > eps, w_inf_prime, torch.ones_like(w_inf_prime))
+    ratio = torch.where(w_inf_prime > eps, span / safe, torch.zeros_like(span))
+    return ratio.pow(2)

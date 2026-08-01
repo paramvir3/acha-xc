@@ -43,6 +43,8 @@ from .conditions import (
 )
 from .exx import exact_exchange_energy_density, exchange_energy_density_from_pyscf
 from .sce import (
+    interpolation_shape_from_endpoints,
+    sce_zero_point_energy_density,
     correlation_strength,
     exact_two_electron_sce,
     sce_energy_density,
@@ -117,6 +119,8 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "interpolation_shape_from_endpoints",
+    "sce_zero_point_energy_density",
     "hartree_energy",
     "hartree_potential_direct",
     "hydrogenic_hartree_potential",
