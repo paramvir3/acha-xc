@@ -19,6 +19,11 @@ class XCResult:
     dispersion_energy: torch.Tensor | None
     total_xc_energy: torch.Tensor
     hole_residual_energy: torch.Tensor | None = None
+    #: Per-point positivity line-search step in ``[0, 1]``.  A value below
+    #: one means the neural deviation had to be shortened to keep the pair
+    #: density non-negative; values near zero mean the model is pinned
+    #: against the constraint and its gradient is nearly blocked.
+    feasible_step: torch.Tensor | None = None
 
 
 #: Densities at or below this value contribute exactly zero energy density.

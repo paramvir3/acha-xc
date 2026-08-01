@@ -385,3 +385,118 @@ class ForwardBehaviourTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PositivityTests(unittest.TestCase):
+    """The pair density must be non-negative -- that is its definition."""
+
+    def _hole(self, model, case):
+        return model.transport(**{k: v for k, v in case.items() if k != "grid_positions"})
+
+    def test_pair_density_is_non_negative_for_any_parameters(self):
+        r"""``g^{\sigma\sigma'}(r,u) >= 0`` for every ``u``, every ``theta``.
+
+        Before the positivity projection the *pretrained* model reached
+        ``g = -13`` and randomized parameters reached ``g = -271``.
+        """
+
+        case = _density(n_grid=60, seed=3)
+        for seed in range(6):
+            with torch.no_grad():
+                result = self._hole(_model(seed=seed, scale=2.0), case)
+            self.assertGreaterEqual(float(result.min_pair_factor.min()), -1.0e-9, f"seed {seed}")
+
+    def test_opposite_spin_on_top_lies_in_the_unit_interval(self):
+        r"""``0 <= \bar g^{\uparrow\downarrow}(r,0) <= 1``.
+
+        Every ``g_\lambda(0)`` along the adiabatic connection lies in ``[0,1]``:
+        it is one at ``lambda = 0`` and correlation only depletes it.  The
+        coupling-constant average therefore lies in ``[0,1]`` too.
+        """
+
+        case = _density(n_grid=60, seed=5)
+        for seed in range(4):
+            with torch.no_grad():
+                result = self._hole(_model(seed=seed, scale=2.0), case)
+            factor = result.opposite_spin_pair_factor
+            self.assertGreaterEqual(float(factor.min()), -1.0e-9)
+            self.assertLessEqual(float(factor.max()), 1.0 + 1.0e-9)
+
+    def test_same_spin_prior_is_feasible_for_every_hole_scale(self):
+        r"""``g^{\sigma\sigma} = 1 - f(\ell x)^2`` is in ``[0,1]`` for any ``\ell``.
+
+        A pure Fermi *shape* satisfies both same-spin sum rules only at
+        ``\ell = 1``; the width-scaled form satisfies them for every ``\ell``,
+        which is what keeps the prior physical when the network moves the scale.
+        """
+
+        case = _density(n_grid=40, seed=11)
+        for seed in range(4):
+            model = _model(seed=seed, scale=2.0)
+            with torch.no_grad():
+                result = self._hole(model, case)
+            scale = result.hole_scale
+            self.assertTrue(torch.all(scale > 0.0))
+            self.assertGreaterEqual(float(result.min_pair_factor.min()), -1.0e-9)
+
+    def test_energy_density_is_non_positive(self):
+        """The exchange hole is non-positive, so ``e_xc <= 0`` pointwise."""
+
+        case = _density(n_grid=50, seed=7)
+        for seed in range(6):
+            with torch.no_grad():
+                energy = _model(seed=seed, scale=2.0)(**case).energy_density
+            self.assertLessEqual(float(energy.max()), 1.0e-12, f"seed {seed}")
+
+    def test_opposite_spin_scale_stays_finite_at_full_polarization(self):
+        r"""``\lambda_{\rm os}`` uses the *total* Fermi wavevector.
+
+        With ``\lambda \sim 1/k_{F\sigma}`` the cusp target ``\kappa n\lambda^4``
+        diverges as one spin channel empties; the coefficients reached ``4e4``
+        at ``n_\downarrow = 10^{-10}``, poisoning ``dE/dn_\sigma`` in exactly the
+        spin-polarized systems the functional has to handle.
+        """
+
+        n_grid = 24
+        model = _model(seed=7, scale=1.0)
+        base = {
+            "grad_rho_up": torch.randn(n_grid, 3, dtype=torch.float64) * 0.2,
+            "grad_rho_down": torch.zeros(n_grid, 3, dtype=torch.float64),
+            "tau_up": torch.rand(n_grid, dtype=torch.float64) + 0.4,
+            "quadrature_weights": torch.full((n_grid,), 0.2, dtype=torch.float64),
+            "rho_up": torch.rand(n_grid, dtype=torch.float64) + 0.5,
+        }
+        previous = None
+        for minority in (1.0e-1, 1.0e-4, 1.0e-8, 0.0):
+            case = dict(
+                base,
+                rho_down=torch.full((n_grid,), minority, dtype=torch.float64),
+                tau_down=torch.full((n_grid,), minority ** (5.0 / 3.0), dtype=torch.float64),
+            )
+            with torch.no_grad():
+                result = model.transport(**case)
+            self.assertLess(float(result.coefficients.abs().max()), 10.0)
+            self.assertTrue(torch.all(torch.isfinite(result.hole_scale)))
+            if previous is not None:
+                self.assertLess(abs(float(result.hole_scale[:, 2].max()) - previous), 1.0)
+            previous = float(result.hole_scale[:, 2].max())
+
+
+class PairSymmetryTests(unittest.TestCase):
+    def test_a_single_opposite_spin_channel_makes_pair_symmetry_exact(self):
+        r"""``P^{\sigma\sigma'}(r,r') = P^{\sigma'\sigma}(r',r)``.
+
+        The local spherically-averaged pair factor is identical for the two spin
+        orders because the partner density cancels against the ``chi``
+        prefactor, so one channel represents both exactly.  Carrying two
+        independent channels, as an earlier version did, left the symmetry
+        unchecked.
+        """
+
+        case = _density(n_grid=40, seed=13)
+        with torch.no_grad():
+            result = _model(seed=2).transport(
+                **{k: v for k, v in case.items() if k != "grid_positions"}
+            )
+        # three channels only: uu, dd, os
+        self.assertEqual(result.coefficients.shape[-2], 3)

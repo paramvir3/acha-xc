@@ -83,12 +83,27 @@ class RadialMLP(nn.Module):
 
 
 class AtomCenteredFactorizedAttentionBlock(nn.Module):
-    """2026 AttF-style atom-centered factorized attention for scalar XC outputs.
+    """Atom-centered factorized attention, specialized to scalar XC outputs.
 
-    The block follows the downsample-gate-upsample structure of Eqs. 6-13. For
-    scalar XC energy densities, tensor products are represented by scalar latent
-    channels multiplied by l<=2 real spherical channels and contracted back to
-    invariant scalar messages.
+    This block is a **reimplementation** of the atom-centered factorized
+    attention of
+
+        "Towards Data-Driven Nonlocal Exchange-Correlation Functionals" (2026),
+        Eqs. (6)-(13),
+
+    and the credit for the architecture belongs there; see
+    ``docs/methods.tex``, Sec. "Nonlocal context", and the bibliography entry
+    ``DataDrivenNonlocal2026``.  Two things differ here:
+
+    * the tensor products are specialized to scalar outputs -- scalar latent
+      channels multiplied by real spherical harmonics with ``l <= 2``, contracted
+      back to invariant scalar messages -- because the quantity being predicted
+      is a set of scalar radial-hole coefficients;
+    * the ``exp(-rho)`` damping of the original is replaced by the dimensionless
+      ``1/(1 + (k_F L)^2)``; see :meth:`dimensionless_damping`.
+
+    Because every operation is confined to grid-atom pairs inside the cutoff,
+    the block is strictly local and preserves size consistency.
     """
 
     def __init__(

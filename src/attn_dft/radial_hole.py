@@ -108,10 +108,23 @@ from .constants import DEFAULT_EPS, PI
 FERMI_ENERGY_MOMENT = 3.0 / (2.0 * PI)
 FERMI_ON_TOP = 1.0 / (6.0 * PI**2)
 
-#: Local Lieb-Oxford constant, ``e_xc(r) >= F_max e_x^{LDA}(n(r))``.
-LIEB_OXFORD_FACTOR = 2.273
+#: Local Lieb-Oxford bound expressed as an enhancement over the spin-unpolarized
+#: LDA exchange energy density.  The theorem is
+#: ``E_xc[n] >= -C_LO int n^{4/3}``; Lieb and Oxford (1981) proved
+#: ``C_LO = 1.68`` and Chan and Handy (1999) tightened it to ``C_LO = 1.6358``.
+#: With ``e_x^{LDA} = -(3/4)(3/pi)^{1/3} n^{4/3} = -0.73856 n^{4/3}`` these give
+#: ``F_xc <= 2.274`` and ``F_xc <= 2.215`` respectively.  We use the tighter,
+#: still rigorous value.  Note that applying the bound *pointwise* is a
+#: sufficient condition, strictly stronger than the integral theorem; this is
+#: the same choice PBE and SCAN make.
+LIEB_OXFORD_FACTOR = 2.215
 
-_CHANNELS = ("uu", "dd", "ud", "du")
+#: Two same-spin channels and one opposite-spin channel.  A single
+#: opposite-spin channel is exact: the local spherically-averaged pair
+#: factor is identical for the two spin orders, because the partner
+#: density cancels against the chi prefactor.  Carrying one channel
+#: therefore makes pair symmetry exact rather than approximate.
+_CHANNELS = ("uu", "dd", "os")
 
 
 def gauss_legendre_coupling_constants(
@@ -473,28 +486,65 @@ def smooth_lieb_oxford_bound(
     rho: torch.Tensor,
     factor: float = LIEB_OXFORD_FACTOR,
     onset: float = 1.8,
+    lower_onset: float = 0.2,
     eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
-    r"""Local Lieb-Oxford bound enforced with a ``C^1`` cap.
+    r"""Two-sided ``C^1`` cap on the XC enhancement factor.
 
-    With ``e_x^{LDA}(n) = -\frac34(3/\pi)^{1/3}n^{4/3} < 0`` and
-    ``F = e_xc/e_x^{LDA}``, the local bound is ``F <= factor``.  The map is the
-    identity for ``F <= onset`` and ``onset + span*tanh((F-onset)/span)``
-    otherwise; it is ``C^1`` at the join because ``tanh'(0)=1``.
+    With ``e_x^{\rm LDA}(n) = -\frac34(3/\pi)^{1/3}n^{4/3} < 0`` and
+    ``F = e_{\rm xc}/e_x^{\rm LDA}``, the two bounds are
+
+    upper
+        ``F \le`` ``factor`` -- the local Lieb-Oxford bound.
+    lower
+        ``F \ge 0``, i.e. ``e_{\rm xc} \le 0``.  The exchange hole is
+        non-positive everywhere, so the exchange energy density is non-positive
+        pointwise; correlation cannot change its sign in any physical system.
+        Like the pointwise use of Lieb-Oxford this is a *sufficient* condition,
+        stronger than the corresponding statement about the integral, and it is
+        imposed for the same reason: it costs nothing and it excludes a region
+        of parameter space that is certainly unphysical.
+
+    Both caps are the identity in the physically relevant window
+    ``[lower_onset, onset]`` and are continuously differentiable at the joins,
+    because ``\tanh'(0) = 1`` and ``\exp(0) = 1``:
+
+    .. math::
+
+        F \mapsto \begin{cases}
+          F_{\rm lo}\,e^{(F-F_{\rm lo})/F_{\rm lo}}, & F < F_{\rm lo},\\
+          F, & F_{\rm lo}\le F\le F_0,\\
+          F_0 + (F_{\max}-F_0)\tanh\frac{F-F_0}{F_{\max}-F_0}, & F > F_0 .
+        \end{cases}
+
+    The lower branch is strictly positive for every input, so ``e_xc \le 0``
+    holds for any coefficient vector whatsoever.
     """
 
-    if not 0.0 < onset < factor:
-        raise ValueError("require 0 < onset < factor for the Lieb-Oxford cap")
+    if not 0.0 < lower_onset < onset < factor:
+        raise ValueError("require 0 < lower_onset < onset < factor")
     lda = -0.75 * (3.0 / PI) ** (1.0 / 3.0) * torch.clamp(rho, min=eps).pow(4.0 / 3.0)
     enhancement = energy_density / torch.clamp(lda.abs(), min=eps) * torch.sign(lda)
     span = factor - onset
-    capped = onset + span * torch.tanh((enhancement - onset) / span)
-    return torch.where(enhancement <= onset, enhancement, capped) * lda
+    capped_above = onset + span * torch.tanh((enhancement - onset) / span)
+    # exp is evaluated on a clamped argument so the unused branch cannot overflow
+    below = torch.clamp((enhancement - lower_onset) / lower_onset, max=0.0)
+    capped_below = lower_onset * torch.exp(below)
+    bounded = torch.where(
+        enhancement > onset,
+        capped_above,
+        torch.where(enhancement < lower_onset, capped_below, enhancement),
+    )
+    return bounded * lda
 
 
 @dataclass(frozen=True)
 class RadialHoleResult:
-    """Outputs and constraint diagnostics of the local radial-hole functional."""
+    """Outputs and constraint diagnostics of the local radial-hole functional.
+
+    ``coefficients`` is ordered ``(uu, dd, os)``: the two same-spin channels and
+    the single opposite-spin channel.
+    """
 
     xc_energy: torch.Tensor
     xc_energy_density: torch.Tensor
@@ -506,15 +556,34 @@ class RadialHoleResult:
     same_spin_on_top: torch.Tensor
     opposite_spin_pair_factor: torch.Tensor
     cusp_residual: torch.Tensor
+    min_pair_factor: torch.Tensor
+    feasible_step: torch.Tensor
 
 
 class LocalRadialHoleTransport(nn.Module):
     r"""Constraint-exact local XC hole with attention-driven shape coefficients.
 
-    Four spin channels ``(up,up)``, ``(down,down)``, ``(up,down)``,
-    ``(down,up)`` each carry a coefficient vector in the radial basis.  A shared
-    network is evaluated on both spin orderings, so ``uu <-> dd`` and
-    ``ud <-> du`` under a spin-label swap and the energy is exactly invariant.
+    Three channels are carried: ``uu`` and ``dd`` for the two same-spin holes,
+    and a single ``os`` channel for the opposite-spin hole.  One opposite-spin
+    channel suffices because the local spherically-averaged pair factor is
+    *identical* for the two spin orders,
+
+    .. math::
+
+        \bar g^{\uparrow\downarrow}
+          = 1 + \frac{\bar h^{\uparrow\downarrow}}{n_\downarrow}
+          = 1 + \frac{1}{n\lambda_{\rm os}^3}\sum_k C_k B_k
+          = 1 + \frac{\bar h^{\downarrow\uparrow}}{n_\uparrow}
+          = \bar g^{\downarrow\uparrow},
+
+    because the partner density cancels against the ``chi`` prefactor.  Using
+    one channel therefore makes pair symmetry
+    ``P^{\sigma\sigma'}(r,r') = P^{\sigma'\sigma}(r',r)`` exact by construction
+    rather than merely approximate.
+
+    A shared network is evaluated on both spin orderings, so ``uu <-> dd`` under
+    a spin-label swap and the opposite-spin channel is fed the *average* of the
+    two orderings; the energy is then exactly spin-label invariant.
     """
 
     def __init__(
@@ -524,11 +593,14 @@ class LocalRadialHoleTransport(nn.Module):
         basis: RadialHoleBasis | None = None,
         gate_scale: float = 4.0,
         max_log_scale: float = 0.5,
-        deviation_scale: float = 0.35,
+        deviation_scale: float = 0.15,
         n_coupling_nodes: int = 3,
         nonlocal_block: nn.Module | None = None,
         enforce_lieb_oxford: bool = True,
+        enforce_positivity: bool = True,
         exchange_only: bool = False,
+        n_constraint_samples: int = 48,
+        constraint_range: float = 12.0,
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
@@ -536,6 +608,8 @@ class LocalRadialHoleTransport(nn.Module):
 
         if max_log_scale < 0.0 or deviation_scale < 0.0:
             raise ValueError("bounding scales must be non-negative")
+        if n_constraint_samples < 2 or constraint_range <= 0.0:
+            raise ValueError("the positivity sample grid must be non-trivial")
         basis = basis if basis is not None else make_radial_hole_basis()
         # Register the basis in the module's own floating dtype.  Hard-coding
         # float64 here leaves a module whose parameters are float32 and whose
@@ -553,6 +627,7 @@ class LocalRadialHoleTransport(nn.Module):
         self.max_log_scale = max_log_scale
         self.deviation_scale = deviation_scale
         self.enforce_lieb_oxford = enforce_lieb_oxford
+        self.enforce_positivity = enforce_positivity
         self.exchange_only = exchange_only
         self.eps = eps
         self.n_basis = basis.size
@@ -566,6 +641,59 @@ class LocalRadialHoleTransport(nn.Module):
         )
         self.register_buffer("lambda_nodes", nodes)
         self.register_buffer("lambda_weights", weights)
+
+        # Sample points for the pointwise positivity constraint, and the peak
+        # amplitude of each basis function.  Unit *charge* does not bound the
+        # pointwise hole: the peaks of the default basis span more than three
+        # orders of magnitude, so a single coefficient bound would permit wildly
+        # different hole excursions depending on which element the network
+        # loads.  Dividing the raw deviation by the peak makes one unit of
+        # network output mean the same fractional change in the hole for every
+        # element.
+        fine = torch.linspace(0.0, constraint_range, 4001, dtype=parameter_dtype)
+        peaks = basis.evaluate(fine).abs().amax(dim=0).clamp(min=eps)
+        samples = torch.linspace(0.0, constraint_range, n_constraint_samples, dtype=parameter_dtype)
+        self.register_buffer("basis_peak", peaks)
+        self.register_buffer("constraint_samples", samples)
+        sampled = basis.evaluate(samples)  # [M, K]
+        self.register_buffer("basis_at_samples", sampled)
+        # Least-squares map from a sampled radial shape onto basis coefficients.
+        # Used to seed the opposite-spin channel with an analytic pair factor
+        # instead of with zero: a minimum-norm solution of the equality
+        # constraints has no physical content and loads whichever elements have
+        # the largest constraint-row entries, which produces a hole that is far
+        # too deep at contact.
+        # The design matrix is augmented with the three analytic moment
+        # conditions -- charge, on-top value and cusp slope -- each given a
+        # large weight.  Fitting values alone is not enough: the basis Gram
+        # matrix has a condition number of ~5e10, so a fit that is accurate at
+        # every sample point can still have a badly wrong derivative at the
+        # origin, and the subsequent equality projection then makes a huge
+        # correction.  With the moments in the fit, that projection becomes a
+        # small correction to an already correct shape.
+        moment_weight = 30.0
+        # The normal equations are solved in float64 **whatever dtype the module
+        # runs in**.  The basis Gram matrix has a condition number of ~5e10, so
+        # a float32 solve returns noise: the seed then violates positivity by
+        # order one even though every downstream projection is exact.  Only the
+        # final cast follows the module dtype.
+        design64 = torch.cat(
+            [
+                basis.evaluate(samples.double()).double(),
+                moment_weight * torch.ones(1, self.n_basis, dtype=torch.float64),
+                moment_weight * basis.on_top.double().unsqueeze(0),
+                moment_weight * basis.on_top_slope.double().unsqueeze(0),
+            ],
+            dim=0,
+        )  # [M+3, K]
+        gram = design64.transpose(0, 1) @ design64
+        ridge = 1.0e-10 * torch.trace(gram) / gram.shape[0]
+        eye = torch.eye(gram.shape[0], dtype=torch.float64)
+        self.moment_weight = moment_weight
+        self.register_buffer(
+            "basis_pseudo_inverse",
+            torch.linalg.solve(gram + ridge * eye, design64.transpose(0, 1)).to(parameter_dtype),
+        )  # [K, M+3]
 
         # Scaling-invariant branch: drives the hole scale and the same-spin
         # (exchange-dominant) shape, so exact uniform scaling survives.
@@ -583,33 +711,36 @@ class LocalRadialHoleTransport(nn.Module):
         self.same_spin_correlation_head = nn.Linear(hidden_dim, self.n_basis)
         self.opposite_spin_head = nn.Linear(hidden_dim, self.n_basis)
         self.scale_head = nn.Linear(hidden_dim, 1)
+        self.opposite_scale_head = nn.Linear(hidden_dim, 1)
         for head in (
             self.same_spin_head,
             self.same_spin_correlation_head,
             self.opposite_spin_head,
             self.scale_head,
+            self.opposite_scale_head,
         ):
             nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
 
     # ------------------------------------------------------------------
-    # constraints
+    # equality constraints
     # ------------------------------------------------------------------
-    def _same_spin_constraints(self, log_scale_cube: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        r"""Charge ``sum_k C_k = -1`` and Pauli on-top ``sum_k C_k b_k =
-        -\ell^3/(6\pi^2)``.
+    def _same_spin_constraints(self, scale_cube: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        r"""Charge ``sum_k C_k = -1`` and Pauli on-top
+        ``sum_k C_k b_k = -\ell^3/(6\pi^2)``.
 
         Both rows and both targets are density free: with
         ``lambda_sigma = \ell/k_{F\sigma}`` one has ``n_sigma lambda^3 =
-        \ell^3/(6 pi^2)``.  This is exactly why the same-spin channel can be made
-        scaling exact.
+        \ell^3/(6 pi^2)``.  That is precisely why the same-spin channel can be
+        made exact under uniform coordinate scaling, and why its coefficients
+        stay bounded however small ``n_sigma`` becomes.
         """
 
         ones = torch.ones_like(self.basis_on_top)
         rows = torch.stack([ones, self.basis_on_top], dim=0)
-        constraint = rows.expand(*log_scale_cube.shape, 2, self.n_basis)
+        constraint = rows.expand(*scale_cube.shape, 2, self.n_basis)
         target = torch.stack(
-            [-torch.ones_like(log_scale_cube), -log_scale_cube / (6.0 * PI**2)],
+            [-torch.ones_like(scale_cube), -scale_cube / (6.0 * PI**2)],
             dim=-1,
         )
         return constraint, target
@@ -621,9 +752,8 @@ class LocalRadialHoleTransport(nn.Module):
 
         With ``\bar h^{\sigma\sigma'} = (\chi_{\sigma'}/\lambda^3)\sum C_k B_k``
         the pair factor is ``\bar g = 1 + \sum C_k B_k/(n\lambda^3)`` -- the
-        partner density cancels -- so
-        ``d\bar g/du|_0 = \kappa \bar g(0)`` becomes
-        ``sum_k C_k[b'_k - \kappa\lambda b_k] = \kappa n \lambda^4``.
+        partner density cancels -- so ``d\bar g/du|_0 = \kappa \bar g(0)``
+        becomes ``sum_k C_k[b'_k - \kappa\lambda b_k] = \kappa n \lambda^4``.
         """
 
         ones = torch.ones_like(self.basis_on_top).expand(*rho.shape, self.n_basis)
@@ -633,67 +763,248 @@ class LocalRadialHoleTransport(nn.Module):
         return constraint, target
 
     # ------------------------------------------------------------------
+    # inequality constraints: the pair density must be non-negative
+    # ------------------------------------------------------------------
+    def _inequalities(
+        self,
+        channel: str,
+        scale_cube: torch.Tensor,
+        rho_lambda_cube: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        r"""Return ``(rows, lower)`` with ``rows @ C >= lower`` for ``g >= 0``.
+
+        A pair density is non-negative by definition, so
+        ``\bar g^{\sigma\sigma'}(r,u) \ge 0`` for all ``u``.  Written out:
+
+        same spin
+            ``\bar g = 1 + (6\pi^2/\ell^3)\sum_k C_k B_k(x) \ge 0``
+            i.e.  ``sum_k C_k B_k(x) \ge -\ell^3/(6\pi^2)``  -- density free.
+        opposite spin
+            ``\bar g = 1 + (1/(n\lambda^3))\sum_k C_k B_k(x) \ge 0``
+            i.e.  ``sum_k C_k B_k(x) \ge -n\lambda^3``.
+
+        The opposite-spin channel carries one extra row.  Every ``g_\lambda(0)``
+        along the adiabatic connection lies in ``[0, 1]`` -- it equals one at
+        ``\lambda = 0`` and correlation only depletes the on-top pair density --
+        so the coupling-constant average obeys ``\bar g^{\uparrow\downarrow}(0)
+        \le 1``, that is ``sum_k C_k b_k \le 0``.  The same-spin on-top value is
+        already pinned to zero by the Pauli equality constraint.
+        """
+
+        samples = self.basis_at_samples  # [M, K]
+        if channel == "os":
+            rows = torch.cat([samples, -self.basis_on_top.unsqueeze(0)], dim=0)
+            lower = torch.cat(
+                [
+                    (-rho_lambda_cube).unsqueeze(-1).expand(*rho_lambda_cube.shape, samples.shape[0]),
+                    torch.zeros_like(rho_lambda_cube).unsqueeze(-1),
+                ],
+                dim=-1,
+            )
+            return rows, lower
+        rows = samples
+        bound = -scale_cube / (6.0 * PI**2)
+        return rows, bound.unsqueeze(-1).expand(*bound.shape, samples.shape[0])
+
+    @staticmethod
+    def _feasible_step(
+        prior: torch.Tensor,
+        deviation: torch.Tensor,
+        rows: torch.Tensor,
+        lower: torch.Tensor,
+    ) -> torch.Tensor:
+        r"""Largest ``s in [0,1]`` with ``rows @ (prior + s*deviation) >= lower``.
+
+        The feasible set ``{C : A C = t, R C \ge l}`` is convex, the prior lies
+        in it, and the deviation lies in the null space of ``A``.  Moving along
+        the segment from the prior therefore keeps every *equality* exact for
+        any ``s``, and the largest admissible ``s`` follows in closed form from
+        the one-dimensional conditions
+
+        ``p_m + s d_m \ge 0``,  ``p_m = (R C_{\rm prior})_m - l_m``,
+        ``d_m = (R \Delta C)_m``,
+
+        namely ``s^\* = \min_{m:\,d_m<0} (-p_m/d_m)`` clipped to ``[0,1]``.
+        This is exact -- not a penalty and not an iteration -- costs one
+        matrix product, and is differentiable almost everywhere.
+        """
+
+        p = torch.einsum("mk,...k->...m", rows, prior) - lower
+        d = torch.einsum("mk,...k->...m", rows, deviation)
+        # A relative tolerance is essential.  Some constraints are *active* at
+        # the prior -- the same-spin pair factor is exactly zero at contact --
+        # so p = 0 there.  Treating a numerically-zero d as blocking would then
+        # force s = 0 and switch the neural correction off everywhere.  The
+        # Pauli equality already guarantees the deviation cannot move that
+        # point, so only genuinely negative directions may bind.
+        floor = 1.0e-12 * d.abs().amax(dim=-1, keepdim=True).clamp(min=1.0e-30)
+        blocking = d < -floor
+        headroom = p.clamp(min=0.0)
+        ratio = torch.where(
+            blocking, headroom / torch.clamp(-d, min=1.0e-30), torch.full_like(d, float("inf"))
+        )
+        return ratio.amin(dim=-1).clamp(min=0.0, max=1.0)
+
+    # ------------------------------------------------------------------
     # energy
     # ------------------------------------------------------------------
     def _energy_density(
         self,
         rho_up: torch.Tensor,
         rho_down: torch.Tensor,
-        chi_up: torch.Tensor,
-        chi_down: torch.Tensor,
+        rho: torch.Tensor,
         lam_up: torch.Tensor,
         lam_down: torch.Tensor,
+        lam_os: torch.Tensor,
         channels: dict[str, torch.Tensor],
     ) -> torch.Tensor:
-        r"""``e_xc = 1/2 sum_sigma (n_sigma/lambda_sigma)[C^{ss}.mu +
-        chi_sbar C^{s sbar}.mu]``."""
+        r"""Closed-form XC energy density.
+
+        .. math::
+
+            e_{\rm xc} = \tfrac12\Big[\frac{n_\uparrow}{\lambda_\uparrow}
+            \mathbf C^{uu}\!\cdot\!\boldsymbol\mu
+            + \frac{n_\downarrow}{\lambda_\downarrow}
+            \mathbf C^{dd}\!\cdot\!\boldsymbol\mu\Big]
+            + \frac{n_\uparrow n_\downarrow}{n\,\lambda_{\rm os}}
+            \mathbf C^{os}\!\cdot\!\boldsymbol\mu .
+
+        The opposite-spin prefactor is ``n_\uparrow\chi_\downarrow =
+        n_\downarrow\chi_\uparrow = n_\uparrow n_\downarrow/n``, which is why the
+        two spin orders merge into one term with no factor of one half.
+        """
 
         moment = self.basis_energy_moment
         contract = lambda vector: torch.einsum("...k,k->...", vector, moment)  # noqa: E731
-        up = (rho_up / lam_up) * (contract(channels["uu"]) + chi_down * contract(channels["ud"]))
-        down = (rho_down / lam_down) * (
-            contract(channels["dd"]) + chi_up * contract(channels["du"])
+        same = 0.5 * (
+            (rho_up / lam_up) * contract(channels["uu"])
+            + (rho_down / lam_down) * contract(channels["dd"])
         )
-        return 0.5 * (up + down)
+        cross = (rho_up * rho_down / rho / lam_os) * contract(channels["os"])
+        return same + cross
 
     # ------------------------------------------------------------------
     # LSDA-exact anchor
     # ------------------------------------------------------------------
-    def _lsda_anchored_prior(
-        self,
-        rho_up: torch.Tensor,
-        rho_down: torch.Tensor,
-        chi_up: torch.Tensor,
-        chi_down: torch.Tensor,
-        lam_up: torch.Tensor,
-        lam_down: torch.Tensor,
-        constraints: dict[str, tuple[torch.Tensor, torch.Tensor]],
-        target_energy_density: torch.Tensor,
-        active: tuple[str, ...],
-    ) -> dict[str, torch.Tensor]:
-        r"""Constraint-exact coefficients whose energy density is exactly LSDA.
+    def _analytic_same_spin_seed(self, scale: torch.Tensor) -> torch.Tensor:
+        r"""Least-squares fit of a width-scaled uniform-gas Fermi hole.
 
-        Step 1  seed the same-spin channels with the exact Fermi hole
-                (coefficient ``-1`` on the ``fermi`` element) and the
-                opposite-spin channels with zero;
-        Step 2  project onto the constraint set -- a no-op for the same-spin
-                channels when ``\ell = 1``;
-        Step 3  add one *null-space* direction with a closed-form amplitude that
-                makes the energy density equal
-                ``e_x^{Slater} + n\,\varepsilon_c^{PZ81}`` pointwise.
+        A *pure* Fermi shape only satisfies both same-spin sum rules when the
+        hole scale equals the uniform-gas value.  Writing the pair factor as
+        ``\bar g^{\sigma\sigma}(x) = 1 - f(\ell x)^2`` fixes that: with
+        ``\lambda_\sigma = \ell/k_{F\sigma}`` its hole charge is
 
-        Because the direction lies in the null space, every constraint survives
-        step 3 exactly.  The consequence is the architectural guarantee
-        ``G = 0  ==>  E = E_LSDA``.
+        ``4\pi\int u^2 \bar h\,du = -n_\sigma\lambda^3 \cdot 6\pi^2/\ell^3 = -1``
+
+        for every ``\ell``, while ``f(0) = 1`` gives
+        ``\bar g(0) = 0`` -- the Pauli on-top condition -- also for every
+        ``\ell``.  And ``0 \le f^2 \le 1`` makes ``0 \le \bar g \le 1``
+        manifest, so the seed is physical by construction.
+
+        The coefficients follow from
+        ``\sum_k C_k B_k(x) = n_\sigma\lambda^3[\bar g - 1]
+        = -\ell^3 f(\ell x)^2/(6\pi^2)``.
         """
 
-        shape = rho_up.shape
-        dtype, device = rho_up.dtype, rho_up.device
-        fermi_seed = torch.zeros(*shape, self.n_basis, dtype=dtype, device=device)
-        fermi_seed[..., 0] = -1.0
+        cube = scale.pow(3)
+        argument = scale.unsqueeze(-1) * self.constraint_samples
+        shape_target = -(cube / (6.0 * PI**2)).unsqueeze(-1) * fermi_hole_shape_factor(
+            argument
+        ).pow(2)
+        weight = self.moment_weight
+        moments = torch.stack(
+            [
+                -weight * torch.ones_like(cube),          # hole charge  = -1
+                -weight * cube / (6.0 * PI**2),           # Pauli on-top
+                torch.zeros_like(cube),                   # f^2 has zero slope at 0
+            ],
+            dim=-1,
+        )
+        target = torch.cat([shape_target, moments], dim=-1)
+        return torch.einsum("km,...m->...k", self.basis_pseudo_inverse, target)
+
+    def _analytic_opposite_spin_seed(
+        self,
+        invariants: dict[str, torch.Tensor],
+        lam_os: torch.Tensor,
+        rho_lambda_cube: torch.Tensor,
+    ) -> torch.Tensor:
+        r"""Least-squares fit of the analytic coupling-averaged pair factor.
+
+        At every coupling strength Kato's condition gives
+        ``g_\lambda(u) = 1 - [1-g_\lambda(0)]e^{-\beta_\lambda u}`` with
+        ``\beta_\lambda = \lambda g_\lambda(0)/[1-g_\lambda(0)]`` and
+        ``g_\lambda(0) = 1 - \lambda[1 - 1/(1+r_s)]``.  Averaging over the
+        coupling-constant quadrature gives a physically shaped, QMC-free target
+        for ``\bar g^{\uparrow\downarrow}(u)``.  Since
+        ``\bar g = 1 + \sum_k C_k B_k(x)/(n\lambda^3)``, the coefficients that
+        reproduce it are the least-squares solution of
+
+        ``\sum_k C_k B_k(x_m) = n\lambda^3[\bar g(\lambda x_m) - 1]``.
+        """
+
+        rs = invariants["rs"]
+        g_star = torch.reciprocal(1.0 + rs)
+        view = (-1,) + (1,) * rs.ndim
+        lam_q = self.lambda_nodes.view(view)
+        w_q = self.lambda_weights.view(view)
+        g0 = 1.0 - lam_q * (1.0 - g_star.unsqueeze(0))
+        beta = lam_q * g0 / torch.clamp(1.0 - g0, min=self.eps)
+        u = lam_os.unsqueeze(-1) * self.constraint_samples          # [..., M]
+        depletion = (1.0 - g0).unsqueeze(-1) * torch.exp(-beta.unsqueeze(-1) * u.unsqueeze(0))
+        g_average = 1.0 - torch.sum(w_q.unsqueeze(-1) * depletion, dim=0)   # [..., M]
+        shape_target = rho_lambda_cube.unsqueeze(-1) * (g_average - 1.0)
+        # Analytic moments of the same prior:
+        #   on-top   gbar(0)      = sum_q w_q g_q(0)
+        #   slope    dgbar/du|_0  = sum_q w_q lambda_q g_q(0)   (Kato, averaged)
+        # and zero hole charge, which the exponential shape alone does not obey
+        # -- the fit trades the short-range shape against it, which is exactly
+        # the compromise we want.
+        on_top = torch.sum(w_q * g0, dim=0)
+        slope = torch.sum(w_q * lam_q * g0, dim=0)
+        weight = self.moment_weight
+        moments = torch.stack(
+            [
+                torch.zeros_like(on_top),                 # zero hole charge
+                weight * rho_lambda_cube * (on_top - 1.0),
+                weight * rho_lambda_cube * lam_os * slope,
+            ],
+            dim=-1,
+        )
+        target = torch.cat([shape_target, moments], dim=-1)
+        return torch.einsum("km,...m->...k", self.basis_pseudo_inverse, target)
+
+    def _physical_prior(
+        self,
+        shape: torch.Size,
+        dtype: torch.dtype,
+        device: torch.device,
+        constraints: dict[str, tuple[torch.Tensor, torch.Tensor]],
+        active: tuple[str, ...],
+        same_seed: dict[str, torch.Tensor],
+        opposite_seed: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        r"""Constraint-exact coefficients built from analytic hole shapes.
+
+        The same-spin channels are seeded with the exact uniform-gas Fermi hole
+        (coefficient ``-1`` on the ``fermi`` element), which reproduces
+        spin-Slater exchange exactly and satisfies ``0 <= g <= 1`` by
+        construction.  The opposite-spin channel is seeded with the analytic
+        coupling-averaged pair factor of
+        :meth:`_analytic_opposite_spin_seed`, which lies in ``[g_0, 1]``.
+
+        Both are then projected onto their equality constraints.  The projection
+        is a *small* correction to an already physical shape -- which is the
+        whole point.  An earlier version seeded the opposite-spin channel with
+        zero and let the minimum-norm projection satisfy the cusp; minimum norm
+        has no physical content, it loads whichever elements carry the largest
+        constraint-row entries, and the resulting pair factor reached ``-1.8``
+        at contact.
+        """
+
         zero_seed = torch.zeros(*shape, self.n_basis, dtype=dtype, device=device)
-        seeds = {"uu": fermi_seed, "dd": fermi_seed, "ud": zero_seed, "du": zero_seed}
-        projected = {
+        seeds = {"uu": same_seed["uu"], "dd": same_seed["dd"], "os": opposite_seed}
+        return {
             channel: (
                 project_onto_affine_constraints(
                     seeds[channel], constraints[channel][0], constraints[channel][1]
@@ -701,36 +1012,6 @@ class LocalRadialHoleTransport(nn.Module):
                 if channel in active
                 else zero_seed
             )
-            for channel in _CHANNELS
-        }
-
-        # A correlation-shaped null-space direction: short-range depletion
-        # compensated at longer range, orthogonalized against every constraint.
-        direction_seed = torch.zeros(self.n_basis, dtype=dtype, device=device)
-        gaussians = [i for i, kind in enumerate(self.kinds) if kind == "gaussian"]
-        shells = [i for i, kind in enumerate(self.kinds) if kind == "shell_gaussian"]
-        direction_seed[gaussians[-1]] = -1.0
-        direction_seed[shells[0]] = 1.0
-        direction_seed = direction_seed.expand(*shape, self.n_basis)
-        directions = {
-            channel: (
-                project_onto_constraint_null_space(direction_seed, constraints[channel][0])
-                if channel in active
-                else zero_seed
-            )
-            for channel in _CHANNELS
-        }
-
-        args = (rho_up, rho_down, chi_up, chi_down, lam_up, lam_down)
-        baseline = self._energy_density(*args, projected)
-        sensitivity = self._energy_density(*args, directions)
-        usable = sensitivity.abs() > 1.0e-12
-        safe = torch.where(usable, sensitivity, torch.ones_like(sensitivity))
-        amplitude = torch.where(
-            usable, (target_energy_density - baseline) / safe, torch.zeros_like(sensitivity)
-        )
-        return {
-            channel: projected[channel] + amplitude.unsqueeze(-1) * directions[channel]
             for channel in _CHANNELS
         }
 
@@ -781,27 +1062,33 @@ class LocalRadialHoleTransport(nn.Module):
                 )
                 h_corr[order] = h_corr[order] + context
                 h_scale[order] = h_scale[order] + context
+        # The opposite-spin channel is a single, spin-symmetric object, so it is
+        # driven by the average of the two spin orderings.
+        h_os = 0.5 * (h_corr["up"] + h_corr["down"])
 
-        # Hole scale lambda_sigma = exp(G * bounded)/k_F sigma.  The gate makes
-        # it exactly 1/k_F sigma in the uniform limit, for every parameter.
-        scale = {
-            order: torch.exp(
-                gate * self.max_log_scale * torch.tanh(self.scale_head(h_scale[order]).squeeze(-1))
-            )
-            for order in ("up", "down")
-        }
+        bounded_log = lambda head, h: (  # noqa: E731
+            gate * self.max_log_scale * torch.tanh(head(h).squeeze(-1))
+        )
+        scale = {order: torch.exp(bounded_log(self.scale_head, h_scale[order]))
+                 for order in ("up", "down")}
         lam_up = scale["up"] / invariants["kf_up"]
         lam_down = scale["down"] / invariants["kf_down"]
-        rho = invariants["rho"]
-        chi_up = invariants["rho_up"] / rho
-        chi_down = invariants["rho_down"] / rho
-        kappa = coupling_averaged_cusp_ratio(invariants, self.lambda_nodes, self.lambda_weights)
+        # The opposite-spin correlation length is set by the TOTAL density, not
+        # by the source spin's Fermi wavelength.  That is both the physically
+        # correct scale and the cure for a divergence: with lambda ~ 1/k_F sigma
+        # the cusp target kappa n lambda^4 blows up as one spin channel empties
+        # (measured: |C| ~ 4e4 at n_down = 1e-10), which poisons dE/dn_sigma in
+        # exactly the spin-polarized systems the functional must handle.
+        scale_os = torch.exp(bounded_log(self.opposite_scale_head, h_os))
+        kf_total = torch.clamp((3.0 * PI**2 * invariants["rho"]).pow(1.0 / 3.0), min=self.eps)
+        lam_os = scale_os / kf_total
 
+        rho = invariants["rho"]
+        kappa = coupling_averaged_cusp_ratio(invariants, self.lambda_nodes, self.lambda_weights)
         constraints = {
             "uu": self._same_spin_constraints(scale["up"].pow(3)),
             "dd": self._same_spin_constraints(scale["down"].pow(3)),
-            "ud": self._opposite_spin_constraints(rho, lam_up, kappa),
-            "du": self._opposite_spin_constraints(rho, lam_down, kappa),
+            "os": self._opposite_spin_constraints(rho, lam_os, kappa),
         }
 
         # In the exchange-only limit (lambda -> 0 of the adiabatic connection)
@@ -816,32 +1103,94 @@ class LocalRadialHoleTransport(nn.Module):
         else:
             active = _CHANNELS
             anchor = spin_lda_xc_energy_density(rho_up, rho_down, eps=self.eps)
-        prior = self._lsda_anchored_prior(
-            rho_up, rho_down, chi_up, chi_down, lam_up, lam_down, constraints, anchor, active
-        )
-        args = (rho_up, rho_down, chi_up, chi_down, lam_up, lam_down)
-        baseline_density = self._energy_density(*args, prior)
 
-        gated = gate.unsqueeze(-1)
-        bound = lambda head, h: self.deviation_scale * torch.tanh(head(h))  # noqa: E731
-        channels = {}
+        energy_args = (rho_up, rho_down, rho, lam_up, lam_down, lam_os)
+        rho_lambda_cube = rho * lam_os.pow(3)
+        opposite_seed = self._analytic_opposite_spin_seed(invariants, lam_os, rho_lambda_cube)
+        same_seed = {
+            "uu": self._analytic_same_spin_seed(scale["up"]),
+            "dd": self._analytic_same_spin_seed(scale["down"]),
+        }
+        prior = self._physical_prior(
+            rho_up.shape, rho_up.dtype, rho_up.device, constraints, active,
+            same_seed, opposite_seed,
+        )
+        baseline_density = self._energy_density(*energy_args, prior)
+
+        # Deviations are expressed in *pair-factor* units.  Two rescalings are
+        # needed and both matter:
+        #
+        #   1/peak_k   unit charge does not bound the pointwise hole -- the peak
+        #              amplitudes of the default basis span 3400x -- so without
+        #              this one unit of network output means wildly different
+        #              hole excursions depending on which element is loaded;
+        #   n lambda^3 the pair factor is g = 1 + (sum_k C_k B_k)/(n lambda^3),
+        #              and n lambda^3 is 1/(6 pi^2) x ell^3 for the same-spin
+        #              channel, so a coefficient of order one corresponds to a
+        #              pair-factor change of order 60.
+        #
+        # Together they make `deviation_scale` the maximum fractional change of
+        # the pair factor contributed by a single basis element, which is a
+        # quantity with physical meaning and a natural size of ~0.1.  Omitting
+        # the second factor leaves the deviation about a thousand times too
+        # large, and the positivity line search then clips it to s ~ 1e-3 and
+        # the model cannot learn.
+        peak = self.basis_peak
+        same_unit = {
+            "uu": (scale["up"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
+            "dd": (scale["down"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
+        }
+        bound = lambda head, h, unit: (  # noqa: E731
+            self.deviation_scale * unit * torch.tanh(head(h)) / peak
+        )
+        raw = {}
         for channel, order in (("uu", "up"), ("dd", "down")):
-            raw = bound(self.same_spin_head, h_scale[order])
+            value = bound(self.same_spin_head, h_scale[order], same_unit[channel])
             if not self.exchange_only:
-                raw = raw + bound(self.same_spin_correlation_head, h_corr[order])
-            channels[channel] = prior[channel] + gated * project_onto_constraint_null_space(
-                raw, constraints[channel][0]
-            )
-        for channel, order in (("ud", "up"), ("du", "down")):
+                value = value + bound(
+                    self.same_spin_correlation_head, h_corr[order], same_unit[channel]
+                )
+            raw[channel] = value
+        raw["os"] = (
+            torch.zeros_like(prior["os"])
+            if self.exchange_only
+            else bound(self.opposite_spin_head, h_os, rho_lambda_cube.unsqueeze(-1))
+        )
+
+        channels, steps = {}, []
+        for channel in _CHANNELS:
             if channel not in active:
                 channels[channel] = prior[channel]
                 continue
-            raw = bound(self.opposite_spin_head, h_corr[order])
-            channels[channel] = prior[channel] + gated * project_onto_constraint_null_space(
-                raw, constraints[channel][0]
+            deviation = gate.unsqueeze(-1) * project_onto_constraint_null_space(
+                raw[channel], constraints[channel][0]
             )
+            if self.enforce_positivity:
+                rows, lower = self._inequalities(
+                    channel,
+                    scale["up"].pow(3) if channel == "uu" else scale["down"].pow(3),
+                    rho_lambda_cube,
+                )
+                step = self._feasible_step(prior[channel], deviation, rows, lower)
+                steps.append(step)
+                deviation = step.unsqueeze(-1) * deviation
+            channels[channel] = prior[channel] + deviation
 
-        energy_density = self._energy_density(*args, channels)
+        hole_density = self._energy_density(*energy_args, channels)
+        # Gated uniform-limit correction.  The analytic hole shapes reproduce
+        # Slater exchange exactly but only approximate the uniform-gas
+        # correlation energy, so the energy is interpolated towards LSDA with
+        # the same gate that switches off the neural deviation:
+        #
+        #     e_xc = e_hole + (1 - G)(e_LSDA - e_hole).
+        #
+        # G vanishes if and only if s = 0 and alpha = 1, so the correction is
+        # active only for a genuinely uniform density and is identically zero
+        # for every inhomogeneous one.  This buys the exact uniform-gas limit
+        # without letting an energy-matching amplitude distort the hole: an
+        # earlier version solved for a scalar multiplier on a fixed shape, and
+        # the multiplier required to hit LSDA drove the pair factor negative.
+        energy_density = hole_density + (1.0 - gate) * (anchor - hole_density)
         if self.enforce_lieb_oxford:
             energy_density = smooth_lieb_oxford_bound(energy_density, rho, eps=self.eps)
         xc_energy = torch.sum(energy_density * quadrature_weights)
@@ -855,17 +1204,39 @@ class LocalRadialHoleTransport(nn.Module):
             ],
             dim=-1,
         )
-        pair_factor = 1.0 + contract(channels["ud"], self.basis_on_top) / (rho * lam_up.pow(3))
-        slope = contract(channels["ud"], self.basis_on_top_slope) / (rho * lam_up.pow(4))
+        pair_factor = 1.0 + contract(channels["os"], self.basis_on_top) / rho_lambda_cube
+        slope = contract(channels["os"], self.basis_on_top_slope) / (rho * lam_os.pow(4))
+        samples = self.basis_at_samples
+        min_same = torch.stack(
+            [
+                1.0
+                + torch.einsum("...k,mk->...m", channels[c], samples)
+                * (6.0 * PI**2)
+                / scale[o].pow(3).unsqueeze(-1)
+                for c, o in (("uu", "up"), ("dd", "down"))
+            ],
+            dim=-1,
+        ).amin(dim=(-1, -2))
+        min_os = (
+            1.0
+            + torch.einsum("...k,mk->...m", channels["os"], samples)
+            / rho_lambda_cube.unsqueeze(-1)
+        ).amin(dim=-1)
         return RadialHoleResult(
             xc_energy=xc_energy,
             xc_energy_density=energy_density,
             baseline_xc_energy=torch.sum(baseline_density * quadrature_weights),
             coefficients=coefficients,
-            hole_scale=torch.stack([lam_up, lam_down], dim=-1),
+            hole_scale=torch.stack([lam_up, lam_down, lam_os], dim=-1),
             inhomogeneity_gate=gate,
             hole_charge=coefficients.sum(dim=-1),
             same_spin_on_top=same_on_top,
             opposite_spin_pair_factor=pair_factor,
             cusp_residual=slope - kappa * pair_factor,
+            min_pair_factor=torch.minimum(min_same, min_os),
+            feasible_step=(
+                torch.stack(steps, dim=-1).amin(dim=-1)
+                if steps
+                else torch.ones_like(rho)
+            ),
         )
