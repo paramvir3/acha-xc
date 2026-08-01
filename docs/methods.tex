@@ -815,13 +815,14 @@ Nothing here is a benchmark result.
 The exact one-electron self-interaction cancellation is \emph{not} an
 architectural property. A hole that is local in $u$ cannot reproduce
 $\bar h(\rr,u)=-n(\rr+\uu)$ for an arbitrary one-electron density. After
-analytic pretraining the residual is $7.1$, $5.7$ and $81.8$~m$E_h$ at $Z=1,2,4$
-against the LSDA values $22.1$, $59.3$ and $139.9$~m$E_h$ --- reductions of
-$3.1\times$, $10.3\times$ and $1.7\times$. We stress that an earlier version of
-this work reported reductions of $35$--$439\times$; those were obtained
-\emph{before} positivity was enforced, with pair factors reaching $-13$, and
-they were therefore not physical. Enforcing Eq.~\eqref{eq:positivity} costs
-accuracy on this condition. We regard that as the correct trade.
+analytic pretraining the residual is $0.25$, $0.22$ and $0.06$~m$E_h$ at
+$Z=1,2,4$ against the LSDA values $22.1$, $59.3$ and $139.9$~m$E_h$. Evaluated
+on an independent radial grid the total error for hydrogen is $0.08$~m$E_h$,
+against $0.58$~m$E_h$ for PBE~\cite{PBE1996} and $0.00$ for
+SCAN~\cite{SCAN2015} and TPSS~\cite{TPSS2003}, both of which are exact for this
+density by construction. The functional is therefore competitive on this
+condition without imposing it structurally --- but it is \emph{not} exact, and
+a system that satisfies it by construction remains preferable.
 
 The cusp is imposed as the ratio~\eqref{eq:kappa} taken from an analytic prior
 for $g_\lambda(0)$. The ratio is exact given $g_\lambda(0)$; the prior for
@@ -881,6 +882,8 @@ does not remove.
   Science \textbf{321}, 792 (2008).
 \bibitem{PBE1996} J.~P. Perdew, K.~Burke and M.~Ernzerhof,
   Phys. Rev. Lett. \textbf{77}, 3865 (1996).
+\bibitem{TPSS2003} J.~Tao, J.~P. Perdew, V.~N. Staroverov and G.~E. Scuseria,
+  Phys. Rev. Lett. \textbf{91}, 146401 (2003).
 \bibitem{SCAN2015} J.~Sun, A.~Ruzsinszky and J.~P. Perdew,
   Phys. Rev. Lett. \textbf{115}, 036402 (2015).
 \bibitem{Becke1988grid} A.~D. Becke,

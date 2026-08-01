@@ -521,9 +521,17 @@ def smooth_lieb_oxford_bound(
     holds for any coefficient vector whatsoever.
     """
 
+    from .energy import screened_power
+
     if not 0.0 < lower_onset < onset < factor:
         raise ValueError("require 0 < lower_onset < onset < factor")
-    lda = -0.75 * (3.0 / PI) ** (1.0 / 3.0) * torch.clamp(rho, min=eps).pow(4.0 / 3.0)
+    # The reference must vanish in vacuum.  Using `clamp(rho, min=eps)` here
+    # reintroduces exactly the artefact that `screened_power` exists to remove:
+    # the lower branch of the cap maps F = 0 to F_lo/e ~ 0.074, so an empty cell
+    # acquires an energy density 0.074 * e_x^LDA(eps) != 0.  Multiplied by the
+    # far-tail quadrature weights of an unbounded radial grid (up to 1e10 a_0^3)
+    # that summed to -19 Ha for a hydrogen atom.
+    lda = -0.75 * (3.0 / PI) ** (1.0 / 3.0) * screened_power(rho, 4.0 / 3.0)
     enhancement = energy_density / torch.clamp(lda.abs(), min=eps) * torch.sign(lda)
     span = factor - onset
     capped_above = onset + span * torch.tanh((enhancement - onset) / span)
@@ -1192,7 +1200,14 @@ class LocalRadialHoleTransport(nn.Module):
         # the multiplier required to hit LSDA drove the pair factor negative.
         energy_density = hole_density + (1.0 - gate) * (anchor - hole_density)
         if self.enforce_lieb_oxford:
-            energy_density = smooth_lieb_oxford_bound(energy_density, rho, eps=self.eps)
+            # The *raw* total density, not the clamped `invariants["rho"]`.
+            # Feeding the clamped density here gives every vacuum cell the
+            # constant energy density F_lo/e * e_x^LDA(eps) = -2.5e-11, which is
+            # invisible on a normal grid and worth -19 Ha on a radial grid whose
+            # tail cells have volumes of order 1e11 a_0^3.
+            energy_density = smooth_lieb_oxford_bound(
+                energy_density, rho_up + rho_down, eps=self.eps
+            )
         xc_energy = torch.sum(energy_density * quadrature_weights)
 
         coefficients = torch.stack([channels[c] for c in _CHANNELS], dim=-2)
