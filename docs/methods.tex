@@ -9,6 +9,8 @@
 \newcommand{\norm}[1]{\left\lVert#1\right\rVert}
 \newcommand{\rr}{\mathbf r}
 \newcommand{\uu}{\mathbf u}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\CC}{\bm C}
 
 \begin{document}
 
@@ -97,6 +99,16 @@ $\bar h = \int_0^1 h_\lambda\,d\lambda$:
   \int d\uu\,\frac{\bar h^{\sigma\sigma'}(\rr,\uu)}{\abs\uu}.
   \label{eq:exc_from_hole}
 \end{equation}
+Equivalently, in terms of the interaction energy $W_\lambda$ at coupling
+strength $\lambda$,
+\begin{equation}
+  E_{\rm xc}[n]=\int_0^1 W_\lambda[n]\,\dd\lambda,
+  \qquad \frac{\partial W_\lambda}{\partial\lambda}\le0 ,
+  \label{eq:ac}
+\end{equation}
+the monotonicity following from the Hellmann--Feynman theorem together with the
+variational principle. Section~\ref{sec:ac} builds a functional directly on
+this representation.
 Here $\uu=\rr'-\rr$. Because the Coulomb kernel $1/\abs\uu$ is isotropic, only
 the \emph{spherical average} of $\bar h$ over the direction of $\uu$
 contributes to Eq.~\eqref{eq:exc_from_hole}. We may therefore work throughout
@@ -650,6 +662,305 @@ and the opposite-spin channel, which is driven by the average of the two
 orderings, is invariant. The energy is therefore exactly invariant; the measured
 residual is zero to machine precision.
 
+\section{One-electron exactness by construction}
+\label{sec:one_electron}
+
+A one-electron density has no correlation, and its exchange must cancel its
+self-repulsion exactly, Eq.~\eqref{eq:one_electron_target}. Earlier versions of
+this functional reached that limit by \emph{training} towards it. This section
+shows how it is instead made structural, so that it holds for every value of
+every parameter.
+
+Two things are required. The energy must come out right at the correct point,
+and nothing the network controls may move it afterwards.
+
+\subsection{Why the hole scale cannot be the calibration knob}
+
+It is tempting to fix the one-electron limit the way SCAN and TPSS fix theirs,
+by calibrating a single parameter in the $\alpha\to0$ limit. Here the obvious
+candidate is the same-spin hole scale $\ell$. It does not work, and the reason
+is worth stating because it is not obvious.
+
+The same-spin analytic prior of Sec.~\ref{sec:priors} is written in the reduced
+variable $x=u/\lambda_\sigma$ as $\bar g_{\sigma\sigma}(x)=1-f(\ell x)^2$, where
+$f$ is the Fermi function of Eq.~\eqref{eq:fermi_element}. Substituting the
+definition of the scale, $\lambda_\sigma=\ell/k_{F\sigma}$ from
+Eq.~\eqref{eq:same_spin_scale}, the argument becomes
+\begin{equation}
+  \ell x = \ell\,\frac{u}{\lambda_\sigma}
+         = \ell\,\frac{u\,k_{F\sigma}}{\ell}
+         = k_{F\sigma}u .
+  \label{eq:ell_cancels}
+\end{equation}
+The scale $\ell$ \emph{cancels identically}. Whatever value it takes, the prior
+describes the same pair function $1-f(k_{F\sigma}u)^2$ of the physical
+separation $u$, and therefore carries the same energy. The two places $\ell$
+appears --- the explicit factor $1/\lambda_\sigma$ in the energy and the
+$\ell^3$ in the Pauli on-top target of Eq.~\eqref{eq:pauli_rule} --- compensate
+exactly.
+
+So $\ell$ is not a knob at all for the prior; it is a reparametrization. What is
+needed instead is a direction in coefficient space that changes the energy while
+leaving every constraint untouched, that is, a vector in the null space
+of the equality rows.
+
+\subsection{The calibration direction}
+
+The shell-Gaussian family
+$\eta_\beta(x)\propto x^2e^{-\beta x^2}$ of Sec.~\ref{sec:basis} has
+$B(0)=B'(0)=0$: it vanishes quadratically at contact, so it carries no on-top
+value and no cusp. A \emph{difference} of two shell Gaussians additionally
+carries no charge. Such a difference therefore satisfies all three equality
+rows homogeneously and can be added to the prior in any amount without
+disturbing them, while changing the energy moment. This is the calibration
+direction $\dd$.
+
+Writing $\mu_k$ for the energy moments of Eq.~\eqref{eq:moments}, the amplitude
+is fixed in closed form,
+\begin{equation}
+  A = \theta_1\,\frac{\mu^{\rm target}-\mu^{\rm prior}}{\dd\cdot\bm\mu},
+  \qquad
+  \CC \leftarrow \CC + A\,\dd ,
+  \label{eq:calibration_amplitude}
+\end{equation}
+with $\theta_1$ the one-electron indicator defined below, and the target taken
+as the \emph{absolute} Slater moment rather than as a multiple of the fitted
+one. That distinction matters: the least-squares fit of the prior onto the
+basis (Sec.~\ref{sec:priors}) carries a residual of about $2.4\%$, and scaling
+the fitted moment would multiply that residual instead of removing it.
+
+\subsection{The universal enhancement constant}
+
+What target? For the hydrogenic density $n^Z_{1s}=(Z^3/\pi)e^{-2Zr}$, which is
+fully polarized, the required integral is elementary. Using
+$\int_0^\infty r^2e^{-ar}\dd r=2/a^3$ with $a=8Z/3$,
+\begin{equation}
+  \int \left(n^Z_{1s}\right)^{4/3}\dd\rr
+  = 4\pi\left(\frac{Z^3}{\pi}\right)^{4/3}\frac{27}{256Z^3}
+  = \frac{27\pi}{64}\,\pi^{-4/3}\,Z .
+  \label{eq:n43_integral}
+\end{equation}
+With the spin-polarized Slater energy density
+$e_x^{\rm S}=-\tfrac34(6/\pi)^{1/3}n_\uparrow^{4/3}$ this gives
+\begin{equation}
+  E_x^{\rm S}\!\left[n^Z_{1s}\right]
+  = -\frac{81}{256}\,6^{1/3}\pi^{-2/3}\,Z
+  = -0.2680375\,Z ,
+  \label{eq:slater_one_electron}
+\end{equation}
+against the exact $-5Z/16=-0.3125\,Z$. The ratio of the two is
+\begin{equation}
+  \boxed{\;
+  F_1 = \frac{5/16}{(81/256)\,6^{1/3}\pi^{-2/3}}
+      = \frac{80}{81}\,6^{-1/3}\pi^{2/3}
+      = 1.1658816\;}
+  \label{eq:F1}
+\end{equation}
+and the atomic number has cancelled. This is the whole point. Both energies are
+linear in $Z$ --- the exact one by Eq.~\eqref{eq:one_electron_target}, the
+Slater one by Eq.~\eqref{eq:slater_one_electron} --- because
+$n^Z(\rr)=Z^3n^1(Z\rr)$ is a uniform-scaling sequence and exchange scales
+linearly under it, Eq.~\eqref{eq:uniform_scaling}. Imposing the single number
+$F_1$ therefore makes \emph{every} hydrogenic one-electron density exact at
+once, with no free parameter and nothing fitted.
+
+\subsection{Switching the network off}
+
+The calibration is applied where the density is genuinely one-electron. The
+indicator is the product of two Gaussians,
+\begin{equation}
+  \theta_1=\exp\!\left[-\left(\frac{\alpha}{a_1}\right)^{2}\right]
+           \exp\!\left[-\left(\frac{1-\abs{\zeta}}{b_1}\right)^{2}\right],
+  \qquad a_1=b_1=0.30 ,
+  \label{eq:one_electron_indicator}
+\end{equation}
+and both factors are needed: a two-electron singlet also has $\alpha=0$ but
+$\zeta=0$ and has real correlation, while a spin-polarized many-electron region
+has $\abs{\zeta}=1$ but $\alpha\neq0$.
+
+Getting the energy right once is not enough; the network must not then move it.
+Everything the network controls is gated by
+\begin{equation}
+  G_{\rm net} = G(s,\alpha)\left(1-\theta_1\right),
+  \label{eq:learned_gate}
+\end{equation}
+with $G$ the inhomogeneity gate of Eq.~\eqref{eq:gate}. The gate must cover the
+hole \emph{scale} as well as the shape deviation. This is easy to get wrong:
+the same-spin energy goes as $1/\ell$, so leaving the scale free while freezing
+the shape still leaves the energy free, and measured errors of $44$ to
+$490$~m$E_h$ survive.
+
+One asymmetry deserves emphasis. The uniform-gas blend of
+Eq.~\eqref{eq:uniform_blend} keeps the \emph{ungated} $G$, not $G_{\rm net}$.
+The reason is quantitative: at a uniform density $\alpha=1$, and
+Eq.~\eqref{eq:one_electron_indicator} gives
+$\theta_1=e^{-(1/0.3)^2}=1.4945\times10^{-5}$, which is small but not zero.
+Gating the blend by $1-\theta_1$ would therefore corrupt the uniform-gas limit
+at the $10^{-5}$ level --- trading an exact condition for another exact
+condition. Since $\theta_1$ and $1-G$ have disjoint support in practice, the
+two conditions do not in fact compete, and each is imposed with the gate that
+makes it exact.
+
+\section{The strong-coupling limit}
+\label{sec:sce}
+
+The adiabatic connection of Eq.~\eqref{eq:ac} runs between two limits. The
+$\lambda\to0$ end is exchange. The $\lambda\to\infty$ end is the
+strictly-correlated-electron (SCE) limit, in which the electrons avoid each
+other perfectly and the interaction energy becomes a functional of the density
+alone~\cite{SeidlPerdewLevy1999,OTDFT}. It is a rigorous
+lower bound,
+\begin{equation}
+  W_\infty[n]\;\le\;E_{\rm xc}[n]\;\le\;W_0[n]=E_x[n],
+  \label{eq:ac_bounds}
+\end{equation}
+which follows from $\partial W_\lambda/\partial\lambda\le0$ alone.
+
+The point-charge-plus (PC) model gives the local estimate
+\begin{equation}
+  w_\infty^{\rm PC}(\rr)
+  = -\frac{9}{10}\left(\frac{4\pi}{3}\right)^{1/3}n(\rr)^{4/3}
+  = -1.4507928\,n^{4/3},
+  \label{eq:pc_model}
+\end{equation}
+which is exactly $-9/(10\,r_s)$ per electron; the Wigner calibration replaces
+$9/10$ by $0.89593$. Both are implemented.
+
+Because Eq.~\eqref{eq:ac_bounds} is a \emph{pointwise} statement about energy
+densities in the hole gauge, it can be imposed directly. It is also the
+density-resolved form of the Lieb--Oxford bound: the conjectured optimal
+Lieb--Oxford constant \emph{is} the low-density limit that $w_\infty$
+encodes~\cite{LiebOxford1981}, so imposing $e_{\rm xc}\ge w_\infty$ is strictly
+stronger than the global cap of Eq.~\eqref{eq:lo_cap} and replaces it.
+
+For two electrons in a spherical density the SCE problem is solved exactly by
+the co-motion function $f$ defined by $N_e(f(r))=N_e(r)\pm1$, with $N_e$ the
+cumulative electron number. The two electrons sit on opposite sides of the
+nucleus, so $\abs{\rr-f(\rr)}=r+f(r)$ and the interaction energy is a
+one-dimensional integral. This gives exact reference values at zero cost, on
+densities generated in process --- free training data that requires no
+electronic-structure calculation at all.
+
+\section{Adiabatic-connection interpolation}
+\label{sec:ac}
+
+Given both endpoints, the functional need not represent $E_{\rm xc}$ directly.
+It can instead represent the \emph{shape} of the curve between them, which is a
+far more constrained object.
+
+Take the one-parameter family
+\begin{equation}
+  w_\lambda(\rr)=w_\infty+(w_0-w_\infty)\,\varphi(\lambda),
+  \qquad \varphi(\lambda)=\frac{1}{\sqrt{1+a\lambda}} ,
+  \label{eq:ac_shape}
+\end{equation}
+which has $\varphi(0)=1$ and $\varphi(\infty)=0$, so both endpoints are
+reproduced for any $a>0$. Integrating over the coupling constant,
+\begin{equation}
+  \Phi(a)=\int_0^1\!\frac{\dd\lambda}{\sqrt{1+a\lambda}}
+        =\frac{2}{a}\left(\sqrt{1+a}-1\right)
+        =\frac{2}{1+\sqrt{1+a}} ,
+  \label{eq:phi_integral}
+\end{equation}
+where the last step follows on multiplying by
+$(\sqrt{1+a}+1)/(\sqrt{1+a}+1)$. The inverse is
+$a=(2/\Phi-1)^2-1$, and $a>0$ is equivalent to $\Phi<1$. The functional is then
+\begin{equation}
+  \boxed{\;
+  e_{\rm xc}(\rr)=w_\infty^{\rm eff}(\rr)
+    +\left[w_0(\rr)-w_\infty^{\rm eff}(\rr)\right]\Phi(\rr) \;}
+  \label{eq:ac_functional}
+\end{equation}
+and the network predicts nothing but the single bounded scalar field
+$\Phi\in(0,1)$. Because $\Phi$ is produced as a sigmoid, the bounds
+\eqref{eq:ac_bounds} hold identically --- not approximately, and not only after
+training.
+
+This is also what makes the result distillable. A neural checkpoint is not a
+functional the community can use; what gets adopted is a closed-form expression.
+Fitting the \emph{logit} of $\Phi$ by sparse regression means that any
+expression whatsoever maps back into $(0,1)$, so a sloppy symbolic fit degrades
+accuracy but never physics.
+
+\subsection{The correlation-strength descriptor}
+
+The natural dimensionless measure of how strongly correlated a region is is the
+relative gap between the two endpoints,
+\begin{equation}
+  \eta(\rr)=\frac{w_0(\rr)-w_\infty(\rr)}{\abs{w_0(\rr)}} ,
+  \label{eq:eta}
+\end{equation}
+which is small where exchange dominates and large where the strong-coupling
+limit is far below it. It is supplied to the network alongside the bounded
+scaling features of Eq.~\eqref{eq:scaling_features}.
+
+\subsection{A semilocal upper endpoint}
+\label{sec:semilocal_ac}
+
+Taking $w_0$ to be Fock exchange makes Eq.~\eqref{eq:ac_functional} a hybrid,
+with the cost that implies. The production path instead takes $w_0$ from the
+model's own exchange hole, evaluated in the exchange-only limit of
+Sec.~\ref{sec:energy}. That object is normalized, positive, Pauli-correct,
+exactly Slater for the uniform gas, and --- by Sec.~\ref{sec:one_electron} ---
+exactly $-5Z/16$ for every hydrogenic one-electron density. The entire
+functional is then semilocal and costs $O(N_g)$.
+
+What survives is worth stating precisely.
+
+\begin{itemize}
+\item \textbf{One-electron exactness.} As $\theta_1\to1$ the effective
+  strong-coupling endpoint is faded onto the upper one,
+  $w_\infty^{\rm eff}=w_0+(1-\theta_1)(w_\infty-w_0)$, so the span of the
+  interpolation closes and $e_{\rm xc}=w_0$ \emph{whatever} $\Phi$ does. The
+  condition is doubly protected: by the collapse of the endpoints and by the
+  gating of the network.
+\item \textbf{The lower bound $e_{\rm xc}\ge w_\infty$ remains rigorous.} It
+  follows from $\partial W_\lambda/\partial\lambda\le0$ and does not depend on
+  the quality of $w_0$ at all.
+\item \textbf{The upper bound is no longer a theorem.} With a model $w_0$,
+  $e_{\rm xc}\le w_0$ is exact wherever the model exchange is exact --- the
+  uniform gas and one-electron densities --- and is a controlled approximation
+  in between.
+\end{itemize}
+
+\subsection{What semilocality costs: fractional charge}
+\label{sec:fractional_charge}
+
+One condition is lost, and it is instructive to show that it \emph{cannot} be
+recovered at this cost rather than merely that this functional fails it.
+
+Perdew, Parr, Levy and Balduz showed that the exact energy is piecewise linear
+in the electron number~\cite{PPLB1982}. For the ensemble between $N=0$ and
+$N=1$ the density is $n=f\,n_{1s}$, and using $T_s[fn]=fT_s[n]$ for a single
+orbital together with $U[fn]=f^2U[n]$, linearity forces
+\begin{equation}
+  E_{\rm xc}\!\left[f\,n_{1s}\right]=-f^2\,U[n_{1s}]=-\frac{5Z}{16}f^2 .
+  \label{eq:fractional_charge}
+\end{equation}
+Now scale the density in the semilocal expression. The occupation leaves both
+$\alpha=0$ and $\abs{\zeta}=1$ unchanged, so the one-electron branch stays
+active and $E_{\rm xc}=F_1E_x^{\rm S}$; but
+$e_x^{\rm S}[fn]=f^{4/3}e_x^{\rm S}[n]$, so
+\begin{equation}
+  E_{\rm xc}^{\rm semilocal}\!\left[f\,n_{1s}\right]=-\frac{5Z}{16}f^{4/3} .
+  \label{eq:fractional_charge_semilocal}
+\end{equation}
+The exponents differ, and no choice of parameters can reconcile them: the exact
+condition involves $U[fn]=f^2U[n]$, a \emph{nonlocal} quantity, while every
+functional built from $n^{4/3}$ necessarily produces $f^{4/3}$. The resulting
+delocalization error is
+$\tfrac{5Z}{16}\left(f^{4/3}-f^2\right)$, maximized at
+$f=(2/3)^{3/2}=0.5443$ where it reaches $46.3$~m$E_h$ for $Z=1$. The measured
+values follow Eq.~\eqref{eq:fractional_charge_semilocal} to within the radial
+quadrature error, confirming the analysis.
+
+This is precisely why the exact-exchange form of Eq.~\eqref{eq:ac_functional}
+satisfies the condition to $10^{-11}$~m$E_h$: for a rank-one density matrix
+both endpoints collapse onto $-E_{\rm H}[fn]=-f^2U[n]$, and the correct
+$f^2$ appears because the Hartree energy is computed, not modelled. Fractional
+charge is therefore not a defect of this particular semilocal functional but a
+statement about what semilocal functionals can be.
+
 \section{Nonlocal context}
 \label{sec:context}
 
@@ -772,7 +1083,7 @@ analytic $-0.268053\,E_h$.
 \section{Verification}
 \label{sec:verification}
 
-The implementation is tested at the equation level; the suite contains $46$
+The implementation is tested at the equation level; the suite contains $78$
 tests. Tests of the exact conditions deliberately randomize the parameters to a
 large scale, because those properties are claimed for \emph{every} parameter
 value and not merely at initialization or after training.
@@ -792,9 +1103,57 @@ on-top bound, Eq.~\eqref{eq:on_top_bound} & satisfied \\
 exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $1.4\times10^{-16}$ rel. \\
 spin-label symmetry & $0$ \\
 $e_{\rm xc}\le0$ & satisfied \\
+one-electron energy, Eq.~\eqref{eq:one_electron_target} & $0.05$~m$E_h$ \\
+\quad spread over parameter draws & $<10^{-6}$~m$E_h$ \\
+AC bounds, Eq.~\eqref{eq:ac_bounds} & $\ge0$ pointwise \\
+vacuum contribution to $E_{\rm xc}$ & $\le10^{-12}\,E_h$ \\
 \hline
 \end{tabular}
 \end{center}
+
+The one-electron residual deserves comment, because it is now
+\emph{quadrature} error rather than functional error: the Slater reference
+evaluated on the same $80$-point radial grid is itself $1.6\times10^{-5}\,E_h$
+from its analytic value, Eq.~\eqref{eq:slater_one_electron}. The relevant
+number is the second row. Drawing every parameter from $\mathcal N(0,1.5^2)$
+moves the hydrogen energy by less than $10^{-6}$~m$E_h$, which is the
+quantitative statement that the condition is structural and not trained.
+
+On the same grid, and against the exact $-5Z/16$:
+
+\begin{center}
+\begin{tabular}{lrr}
+\hline
+functional & $E_{\rm xc}$ ($E_h$) & error (m$E_h$) \\
+\hline
+TPSS~\cite{TPSS2003}        & $-0.312500$ & $0.00$ \\
+SCAN~\cite{SCAN2015}        & $-0.312499$ & $0.00$ \\
+this work, hole             & $-0.312452$ & $0.05$ \\
+this work, semilocal AC     & $-0.312441$ & $0.06$ \\
+PBE~\cite{PBE1996}          & $-0.311917$ & $0.58$ \\
+M06-L                       & $-0.316052$ & $3.55$ \\
+LSDA                        & $-0.290180$ & $22.32$ \\
+\hline
+\end{tabular}
+\end{center}
+
+SCAN and TPSS are exact for this density by construction, as is this
+functional; PBE, M06-L and LSDA are not. The comparison shows only that the
+construction of Sec.~\ref{sec:one_electron} works, not that the functional is
+accurate for chemistry, which is untested.
+
+Two numerical failures found by these tests are worth recording, since both
+were silent. First, the analytic buffers were derived in whatever floating
+dtype happened to be the ambient default; the basis Gram matrix is conditioned
+at $\sim5\times10^{10}$, so a single-precision chain produced a pseudo-inverse
+$3\times10^{-4}$ from the exact one, and a later promotion to double precision
+widened that error rather than removing it. Everything is now derived from a
+float64 master and cast once. Second, $\tau_W=\abs{\nabla n}^2/(8n)$ evaluated
+as a ratio gives $0/0$ wherever the density tail underflows to exactly zero;
+for a one-electron density the closed form $\tau_W=Z^2n/2$ removes the division
+entirely. The lesson in both cases is that a quantity which is exact in
+principle can still be wrong in floating point, and only a test that varies the
+representation will find it.
 
 The basis moments are checked against brute-force quadrature. The Fermi element
 decays only algebraically, $s_F\to9\cos^2x/(6\pi^2x^4)$, so the test adds the
@@ -812,17 +1171,27 @@ remain bounded as one spin channel empties.
 This is a trainable functional core, not a trained production functional.
 Nothing here is a benchmark result.
 
-The exact one-electron self-interaction cancellation is \emph{not} an
-architectural property. A hole that is local in $u$ cannot reproduce
-$\bar h(\rr,u)=-n(\rr+\uu)$ for an arbitrary one-electron density. After
-analytic pretraining the residual is $0.25$, $0.22$ and $0.06$~m$E_h$ at
-$Z=1,2,4$ against the LSDA values $22.1$, $59.3$ and $139.9$~m$E_h$. Evaluated
-on an independent radial grid the total error for hydrogen is $0.08$~m$E_h$,
-against $0.58$~m$E_h$ for PBE~\cite{PBE1996} and $0.00$ for
-SCAN~\cite{SCAN2015} and TPSS~\cite{TPSS2003}, both of which are exact for this
-density by construction. The functional is therefore competitive on this
-condition without imposing it structurally --- but it is \emph{not} exact, and
-a system that satisfies it by construction remains preferable.
+The one-electron limit is now structural, Sec.~\ref{sec:one_electron}, but the
+statement should be read carefully. What is exact is the \emph{energy}, through
+the single universal constant $F_1$ of Eq.~\eqref{eq:F1}. The \emph{hole} is
+not: a hole local in $u$ still cannot reproduce
+$\bar h(\rr,u)=-n(\rr+\uu)$ for an arbitrary one-electron density. The
+construction imposes the correct integral of a hole whose shape remains
+approximate, which is enough for the energy and for every quantity derived from
+it by scaling, but is not the same as representing the exact hole.
+
+Fractional-charge linearity is violated, and Sec.~\ref{sec:fractional_charge}
+proves that it must be: the exponent is $f^{4/3}$ where the exact condition
+demands $f^2$, because $U[fn]=f^2U[n]$ is nonlocal. The delocalization error
+reaches $46$~m$E_h$ for hydrogen. This is a property of semilocal functionals,
+not a defect of this one, and it is the principal reason to expect barrier
+heights, charge-transfer energies and gaps to remain poor.
+
+The exact-exchange form of the interpolation, Eq.~\eqref{eq:ac_functional} with
+$w_0$ taken as Fock exchange, does satisfy fractional charge --- to
+$10^{-11}$~m$E_h$ --- but it is hybrid cost and is therefore not the production
+path. It is retained in the code as a reference implementation and as the
+object against which the semilocal endpoint is judged.
 
 The cusp is imposed as the ratio~\eqref{eq:kappa} taken from an analytic prior
 for $g_\lambda(0)$. The ratio is exact given $g_\lambda(0)$; the prior for
@@ -904,6 +1273,11 @@ does not remove.
   baseline in earlier versions of this code and no longer shipped.}
 \bibitem{e3nn} M.~Geiger and T.~Smidt,
   ``e3nn: Euclidean neural networks'', arXiv:2207.09453 (2022).
+\bibitem{SeidlPerdewLevy1999} M.~Seidl, J.~P.~Perdew and M.~Levy,
+  Phys. Rev. A \textbf{59}, 51 (1999).
+  \emph{The strictly-correlated-electron limit and the point-charge-plus model
+  used for $w_\infty$ in Sec.~\ref{sec:sce}.}
+
 \bibitem{OTDFT} G.~Buttazzo, L.~De Pascale and P.~Gori-Giorgi,
   Phys. Rev. A \textbf{85}, 062502 (2012).
   \emph{The Sinkhorn pair-density transport used in earlier versions of this
