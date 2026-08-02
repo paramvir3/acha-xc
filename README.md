@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 78 tests total.
+initialization. 118 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -32,6 +32,7 @@ initialization. 78 tests total.
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
 | exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `0` with attention on; `2.3e-5` once the Lieb–Oxford cap is applied |
 | spin-label symmetry | `0` |
+| **fractional charge `E_xc[f·n_1s] = -f²·5Z/16`** | `0.003 mEh` with `v_hartree` (`46 mEh` without) |
 | **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.05 mEh` (quadrature); spread over parameter draws `< 1e-6 mEh` |
 | **AC bounds `w_∞ ≤ e_xc ≤ w_0`** | `≥ 0` pointwise |
 | **vacuum contributes nothing to `E_xc`** | `≤ 1e-12 Eh` |
@@ -125,17 +126,33 @@ The 0.05 mEh is radial-quadrature error, not functional error — the Slater
 reference on the same 80-point grid is itself 1.6e-5 Eh from its analytic value.
 Randomizing every parameter moves the answer by less than 1e-6 mEh.
 
-### What semilocality costs
+### Fractional charge: broken semilocally, repaired by `v_H`
 
-Fractional-charge linearity is **violated, and provably must be**. The exact
-condition is `E_xc[f·n_1s] = -f²U[n_1s]`, but `e_x^Slater[f·n] = f^(4/3)
-e_x^Slater[n]`, and `U[f·n] = f²U[n]` is nonlocal — no functional of `n^{4/3}`
-can track it. The measured energies follow `-f^(4/3) U` to 8e-6 Eh, exactly as
-the scaling argument predicts, giving a delocalization error of
-`(5Z/16)(f^(4/3) - f²)`, maximal at `f = (2/3)^(3/2) = 0.5443` where it reaches
-**46.3 mEh** for hydrogen. This is a property of semilocal functionals, not a
-defect of this one, and it is the main reason to expect barrier heights,
-charge-transfer energies and gaps to stay poor.
+Piecewise linearity of `E(N)` requires `E_xc[f·n_1s] = -f²U[n_1s]`, but
+`e_x^Slater[f·n] = f^(4/3) e_x^Slater[n]`, and `U[f·n] = f²U[n]` is nonlocal.
+**No functional of `n^(4/3)` can satisfy it** — the semilocal error reaches
+`46 mEh` at `f = (2/3)^(3/2)`.
+
+The fix is not exact exchange. A one-electron density has a rank-one density
+matrix, so its exchange hole is exactly `-n(r')` and
+
+```text
+w_0(r) = -n(r) v_H(r) / 2
+```
+
+Because `v_H` is **linear** in the density, `-½(fn)(f v_H) = -f²(½ n v_H)` —
+exactly the exponent required. Supplying `v_hartree` therefore makes fractional
+charge exact:
+
+| f | with `v_H` | exact `-f²U` | without (`f^(4/3)`) |
+| --- | --- | --- | --- |
+| 0.25 | −0.019531 | −0.019531 | −0.049216 |
+| 0.50 | −0.078124 | −0.078125 | −0.124016 |
+| 1.00 | −0.312497 | −0.312500 | −0.312500 |
+
+**46 mEh → 0.003 mEh**, and `v_H` is a pure functional of the density, so this
+is not a hybrid. Every SCF code already builds it for the Hartree energy; the
+dataset builder emits it, and `--architecture semilocal-ac` consumes it.
 
 ### Adiabatic-connection interpolation
 
@@ -157,7 +174,7 @@ Two variants ship:
 
 | class | `w_0` | cost | fractional charge |
 | --- | --- | --- | --- |
-| **`SemilocalACFunctional`** | the model's own exchange hole | `O(N)`, **production** | `f^(4/3)`, 46 mEh error |
+| **`SemilocalACFunctional`** | the model's own exchange hole | `O(N)`, **production** | **exact with `v_hartree`**; `f^(4/3)` without |
 | `ACInterpolationFunctional` | Fock exchange | hybrid, reference only | exact to `1e-11 mEh` |
 
 The semilocal variant measures **3.2 µs/grid point** at N = 32768 and needs no
@@ -166,7 +183,11 @@ orbitals beyond the meta-GGA variables.
 ```python
 from attn_dft import SemilocalACFunctional
 
-model = SemilocalACFunctional(hidden_dim=128, num_layers=3, nonlocal_mode="attf")
+model = SemilocalACFunctional(
+    hidden_dim=128, num_layers=3,
+    nonlocal_mode="density",   # density-anchored: keeps E_xc a functional of n
+    lambda_nodes=8,            # >0: transformer over the coupling constant
+)
 out = model(rho_up=..., rho_down=..., ...)   # same signature as the hole model
 out.xc_energy          # scalar; use model.energy(...).total_xc_energy for the
                        # standard XCResult wrapper used by the training scripts
@@ -175,7 +196,50 @@ out.lower_bound_residual   # e_xc - w_inf_eff, >= 0 by construction
 out.correlation_strength   # eta = (w_0 - w_inf)/|w_0|
 ```
 
-Full derivations: [`docs/methods.tex`](docs/methods.tex).
+### Three-point interpolation
+
+The shape already carries the correct `λ^(-1/2)` strong-coupling tail, so
+matching its coefficient to the zero-point term **determines** `a` outright:
+
+```text
+a = ((w_0 - w_inf) / w'_inf)^2 ,    w'_inf = (3/2)(4π/3)^(1/2) n^(3/2)
+```
+
+Both endpoints *and* the leading approach to the strong-coupling one are then
+satisfied together. `w'_inf` follows from the point-charge-plus model: Gauss's
+law inside a uniformly charged sphere gives a purely harmonic well, so
+`ω = (4πn/3)^(1/2)` and the 3-D zero-point energy is `(3/2)ω` per electron. The
+`n^(3/2)` exponent is fixed independently by uniform scaling.
+
+> The **prefactor** is this project's own harmonic derivation, not a looked-up
+> value; published PC values differ by convention on how the zero-point energy
+> splits between the kinetic and interaction parts of `W_λ`. It enters only as a
+> *descriptor*, never as an imposed constraint, so it can cost accuracy but can
+> never violate an exact condition. Check it against Seidl–Perdew–Kurth before
+> production use.
+
+### A transformer over the coupling constant
+
+With `lambda_nodes > 0` the scalar head is replaced by a transformer that
+predicts the whole curve `W_λ` on a Gauss–Legendre grid, with **both exact
+endpoints as frozen input tokens** — the network is never asked to produce them,
+so it cannot violate them.
+
+```text
+W_λq = w_0 - (w_0 - w_inf) S_q ,   S_q = Σ_{p≤q} s_p ,   s ~ softmax over Q+1 logits
+```
+
+The extra logit absorbs the remainder, so `s_p > 0` and `Σ s_p < 1`. Hence for
+**any** parameters: `S_q` is non-decreasing so `∂W_λ/∂λ ≤ 0` (what
+Hellmann–Feynman plus the variational principle require); `w_inf ≤ W_λ ≤ w_0`;
+and `W_0 = w_0`. Not clipping — the parametrization.
+
+The output is a *difference* of two quadratures on identical nodes, so the rule's
+error cancels identically and the uniform-gas limit stays exact in closed form.
+Cost: 3.56 → 6.69 µs/grid point.
+
+Full derivations, and the machine-learning architecture in full detail:
+[`docs/methods.tex`](docs/methods.tex).
 
 ## Install and test
 
@@ -247,6 +311,9 @@ dataset = {
             "quadrature_weights": torch.tensor([N]), # Bohr^3
             "atom_positions": torch.tensor([A, 3]),  # Bohr
             "atomic_numbers": torch.tensor([A]).long(),
+            "v_hartree": torch.tensor([N]),          # optional; Hartree potential
+                                                     # on the grid, in Hartree.
+                                                     # Makes fractional charge exact.
         },
     },
     "reactions": [
@@ -300,7 +367,11 @@ PYTHONPATH=src python scripts/pretrain_exact_conditions.py \
   --output acha-xc-0.1.pt --epochs 400 --hidden-dim 128 --num-layers 3
 ```
 
-**Stage 2 — frozen-density reaction energies.**
+**Stage 2 — frozen-density reaction energies.** Pass `--architecture
+semilocal-ac` to train the adiabatic-connection functional; it consumes the
+`v_hartree` the dataset builder emits, which is what makes fractional charge
+exact. `--nonlocal-mode density` keeps `E_xc` a functional of the density alone,
+and `--lambda-nodes 8` enables the coupling-constant transformer.
 
 ```bash
 PYTHONPATH=src python scripts/train_acha.py \
@@ -308,6 +379,7 @@ PYTHONPATH=src python scripts/train_acha.py \
   --validation-dataset work/tae25/acha_tae25_valid.pt \
   --output acha-xc-tae25.pt \
   --init-checkpoint acha-xc-0.1.pt \
+  --architecture semilocal-ac --nonlocal-mode density --lambda-nodes 8 \
   --hidden-dim 128 --num-layers 3 \
   --epochs 1000 --batch-size 8 --patience 100 --loss weighted
 ```
