@@ -561,6 +561,9 @@ class SemilocalACFunctional(nn.Module):
             )
         else:
             self.nonlocal_block = None
+        # sigmoid(0)*2 - 1 = 0, so the anchor starts as the pure uniform-gas
+        # value and the untrained functional reduces to LSDA exactly
+        self.isi_mixing = nn.Parameter(torch.zeros(()))
         self.dispersion = LearnedDampedDispersion() if use_dispersion else None
 
     def forward(
@@ -668,6 +671,41 @@ class SemilocalACFunctional(nn.Module):
             torch.full_like(span, 0.5),
         ).clamp(1.0e-6, 1.0 - 1.0e-6)
 
+        # Anchor on PHYSICS where the density is inhomogeneous, on LSDA only
+        # where it must be.
+        #
+        # Anchoring Phi on the LSDA-reproducing value everywhere pins the
+        # untrained functional to LSDA no matter how good the endpoints get --
+        # measured, improving w_0 by the full gradient expansion moved the
+        # atomization error not at all, because the anchor simply re-solved for
+        # the same answer.  The three-point value Phi_ISI is instead a
+        # parameter-free prediction from three exact limits (w_0, w_inf and the
+        # strong-coupling slope w'_inf), so it carries real information.
+        #
+        # The two are blended on the LOGIT, weighted by the inhomogeneity gate:
+        # at G = 0 the uniform-gas anchor is recovered exactly, so the LSDA
+        # limit survives untouched; at G = 1 the interpolation is pure ISI.
+        # Working on the logit keeps the blend inside (0, 1) for free.
+        logit_uniform = torch.log(anchor) - torch.log1p(-anchor)
+        safe_isi = phi_isi.clamp(1.0e-6, 1.0 - 1.0e-6)
+        logit_isi = torch.log(safe_isi) - torch.log1p(-safe_isi)
+        # The mixing is LEARNED, not asserted, and initialized at zero.
+        #
+        # Hard-blending all the way to ISI was measured and is worse: 34.20 ->
+        # 44.75 kcal/mol.  That is not surprising, since w'_inf carries a
+        # zero-point prefactor derived in this work rather than taken from the
+        # literature, so Phi_ISI is a prediction of uncertain accuracy.  But it
+        # is genuine information the LSDA anchor does not contain, and which
+        # combination is right is an empirical question.
+        #
+        # So the blend weight is a parameter initialized to zero: the untrained
+        # functional is exactly the LSDA-anchored one, and training may move
+        # towards ISI if the data support it.  This is the appropriate division
+        # of labour -- the exact limits are imposed, the uncertain interpolation
+        # between them is learned.
+        mix = torch.sigmoid(self.isi_mixing) * 2.0 - 1.0
+        logit_anchor = logit_uniform + gate * mix * (logit_isi - logit_uniform)
+
         h = None
         for swap in (False, True):
             rs = invariants["rs"]
@@ -722,8 +760,7 @@ class SemilocalACFunctional(nn.Module):
         else:
             descent = None
             deviation = self.deviation_scale * torch.tanh(self.head(h).squeeze(-1))
-        logit = torch.log(anchor) - torch.log1p(-anchor)
-        phi = torch.sigmoid(logit + gate * (1.0 - theta) * deviation)
+        phi = torch.sigmoid(logit_anchor + gate * (1.0 - theta) * deviation)
 
         energy_density = w_inf_eff + span * phi
         xc_energy = torch.sum(energy_density * quadrature_weights)
