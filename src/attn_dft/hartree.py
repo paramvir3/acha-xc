@@ -225,7 +225,6 @@ def single_orbital_indicator(
     :math:`\abs{\zeta}=1` in addition would restrict the exact endpoint to the
     fully polarized case and switch it off for He, H\ :sub:`2` and every other
     closed-shell two-electron system, where it is equally exact.
-    """
 
     .. warning::
 
