@@ -1729,6 +1729,138 @@ permutation and refinement of the grid, that the module is internally consistent
 in both single and double precision, and that the opposite-spin coefficients
 remain bounded as one spin channel empties.
 
+\section{The on-top pair density}
+\label{sec:ontop}
+
+The opposite-spin channel is seeded with an analytic coupling-averaged pair
+factor built from
+\begin{equation}
+  g_\lambda(0)=1-\lambda\left[1-g_\star\right],
+  \qquad g_\star=\frac{1}{1+r_s},
+  \label{eq:ontop_prior}
+\end{equation}
+and Sec.~\ref{sec:limitations} already noted that the cusp \emph{ratio} is exact
+given $g_\lambda(0)$ while $g_\lambda(0)$ itself is not. This section reports
+how wrong it is, and what replaces it.
+
+\subsection{Measured against full configuration interaction}
+
+For a two-electron singlet the pair density is
+\begin{equation}
+  P(\rr_1,\rr_2)=\sum_{pqrs}\Gamma_{pqrs}
+    \varphi_p(\rr_1)\varphi_q(\rr_1)\varphi_r(\rr_2)\varphi_s(\rr_2),
+  \label{eq:pair_density_fci}
+\end{equation}
+with $\Gamma$ the two-body reduced density matrix, so the opposite-spin on-top
+factor is $g_{\rm os}(0)=2P(\rr,\rr)/n(\rr)^2$: unity for an uncorrelated
+singlet, and falling to zero as the electrons localize. Evaluated from full CI
+in a cc-pVDZ basis and averaged with weight $n\,w$:
+
+\begin{center}
+\begin{tabular}{lrrr}
+\hline
+system & exact & Eq.~\eqref{eq:ontop_prior} & ratio \\
+\hline
+He              & $0.7048$ & $0.4634$ & $1.52$ \\
+H$_2$ ($R_e$)   & $0.5464$ & $0.3754$ & $1.46$ \\
+H$_2$ ($2R_e$)  & $0.3616$ & $0.3260$ & $1.11$ \\
+H$_2$ ($4\,a_0$)& $0.1671$ & $0.3169$ & $0.53$ \\
+\hline
+\end{tabular}
+\end{center}
+
+Two things follow, and the second is the important one. The prior is roughly
+$50\%$ too small at equilibrium geometries, in the direction of too much
+correlation. And \emph{the sign of the error reverses}: at $4\,a_0$ the exact
+on-top collapses towards $0.01$ as the electrons localize on separate atoms,
+while a function of $r_s$ alone returns $0.32$ and rises.
+
+That collapse is static correlation. It is the same physics the
+symmetry-broken self-interaction-correction literature describes as electrons
+localizing on opposite sides of a trap, and Eq.~\eqref{eq:ontop_prior}, being
+local in the density, cannot see it. This is not a deficiency of one particular
+ansatz: \emph{no} local function of $n$ can supply $g(0)$ at dissociation,
+because two densities that agree locally can differ in whether the electrons
+they describe are localized apart.
+
+\subsection{Where the correction belongs}
+
+An obvious response is to let the network predict $g(0)$ inside the hole. In the
+adiabatic-connection functional that is the wrong place, and instructively so:
+$w_0$ is by definition the $\lambda\to0$ \emph{exchange} endpoint, its
+sub-model runs with the opposite-spin channel inactive, and a head attached
+there is inert --- correctly, since the on-top pair factor is a correlation
+quantity and in this construction correlation lives entirely in $\Phi$.
+
+The right observation is that $\Phi$ and the coupling average
+\begin{equation}
+  \left\langle g(0)\right\rangle=\int_0^1 g_\lambda(0)\,\dd\lambda
+  = 1-\tfrac12\left[1-g_\star\right]
+  = \frac{2+r_s}{2\left(1+r_s\right)}
+  \label{eq:coupling_averaged_ontop}
+\end{equation}
+are the same kind of object: dimensionless, confined to $(0,1)$, tending to one
+when the electrons are uncorrelated and to zero under strong correlation. So
+$\langle g(0)\rangle$ is a candidate \emph{anchor} for $\Phi$ rather than merely
+a descriptor of it.
+
+Taken literally, Eq.~\eqref{eq:coupling_averaged_ontop} is a function of $r_s$
+and adds nothing. The content is the nonlocal correction, which enters through
+the embedding $\bm h$ carrying the message of Sec.~\ref{sec:nonlocal_blocks}:
+\begin{equation}
+  \mathrm{logit}\left\langle g(0)\right\rangle_\theta
+  = \mathrm{logit}\,\frac{2+r_s}{2(1+r_s)}
+  + c\,\tanh\!\left(\bm w\cdot\bm h\right),
+  \label{eq:learned_ontop}
+\end{equation}
+which is bounded in $(0,1)$ by construction. It joins the anchor with its own
+learned weight,
+\begin{equation}
+  \mathrm{logit}\,\Phi_{\rm anchor}
+  = \mathrm{logit}\,\Phi_{\rm UEG}
+  + G\left[m_{\rm isi}\Delta_{\rm ISI}+m_{\rm ot}\Delta_{\rm ot}\right],
+  \qquad m=2\sigma(p)-1 ,
+  \label{eq:three_anchor}
+\end{equation}
+with every $p$ initialized to zero, so an untrained functional is exactly the
+uniform-gas-anchored one and the LSDA limit is untouched.
+
+\subsection{Measured effect}
+
+Held-out atomization energies on a CCSD(T)/cc-pVDZ set of ten molecules, three
+reactions never seen in training, twenty epochs, three paired seeds differing
+only in whether the head of Eq.~\eqref{eq:learned_ontop} and its weight
+$m_{\rm ot}$ are trained:
+
+\begin{center}
+\begin{tabular}{crrr}
+\hline
+seed & learned & frozen & difference \\
+\hline
+$0$ & $15.76$ & $43.70$ & $-27.94$ \\
+$1$ & $37.30$ & $46.82$ & $-9.52$ \\
+$2$ & $15.32$ & $45.17$ & $-29.85$ \\
+\hline
+mean & $22.79$ & $45.23$ & $-22.44$ \\
+\hline
+\end{tabular}
+\end{center}
+
+All in kcal/mol. Three seeds of three, mean paired difference
+$-22.44$ with a standard error of $6.5$ and a paired $t$ of $-3.5$ on two
+degrees of freedom. The effect is fourteen times the seed spread of the frozen
+arm.
+
+\paragraph{On the necessity of paired seeds.}
+That last comparison is not a formality. On this dataset the held-out error of a
+single run ranges from $11$ to $217$~kcal/mol depending only on the random
+initialization, a standard deviation of order $10^2$ against effects of order
+$10$. Two earlier comparisons in the development of this functional were
+reported as improvements and later retracted, both because they rested on
+single runs drawn from that distribution. No architectural claim here rests on
+fewer than three paired seeds, and the paired difference is the only statistic
+quoted.
+
 \section{Limitations}
 \label{sec:limitations}
 
@@ -1757,6 +1889,32 @@ $w_0$ taken as Fock exchange, does satisfy fractional charge --- to
 $10^{-11}$~m$E_h$ --- but it is hybrid cost and is therefore not the production
 path. It is retained in the code as a reference implementation and as the
 object against which the semilocal endpoint is judged.
+
+The Hartree endpoint of Sec.~\ref{sec:vh} carries a scope restriction that must
+be stated plainly, because it is easy to miss. The expression
+$w_0^{\rm SIC}=-\tfrac12\sum_\sigma n_\sigma v_{\rm H}[n_\sigma]$ assumes the
+same-spin hole is $-n_\sigma(\rr')$, which integrates to $-N_\sigma$; the exact
+hole integrates to $-1$. It therefore overcounts by exactly the number of
+electrons in the spin channel --- sevenfold in a nitrogen atom --- and is valid
+only where $N_\sigma=1$. No semilocal indicator can detect that condition,
+because $\alpha\to0$ in the core of \emph{every} atom, where the local $1s$
+orbital dominates: an $\alpha$ gate identifies single-orbital \emph{regions},
+not single-electron \emph{systems}. Measured, the unrestricted endpoint places
+N$_2$ $3.7\,E_h$ below LSDA and every first-row atom hundreds of kcal/mol too
+low. The endpoint is therefore off by default and must be enabled deliberately,
+for systems that are globally one- or two-electron. The exact one- and
+two-electron limits reported in Sec.~\ref{sec:vh} are real and do not
+generalize beyond that set. This is the same restriction the
+self-interaction-correction literature states as exactness for one-electron
+densities and for collections of non-overlapped, spin-polarized one-electron
+densities.
+
+Nothing in this work has been trained on a production dataset. The atomization
+energies quoted in Sec.~\ref{sec:ontop} come from a ten-molecule set with
+CCSD(T)/cc-pVDZ references, seven reactions in training and three held out.
+They establish that a stated architectural change survives a controlled
+comparison; they are not benchmark accuracies, and the absolute numbers are not
+comparable between training runs that used different schedules.
 
 The cusp is imposed as the ratio~\eqref{eq:kappa} taken from an analytic prior
 for $g_\lambda(0)$. The ratio is exact given $g_\lambda(0)$; the prior for

@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 118 tests total.
+initialization. 128 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -269,6 +269,71 @@ Cost: 3.56 → 6.69 µs/grid point.
 
 Full derivations, and the machine-learning architecture in full detail:
 [`docs/methods.tex`](docs/methods.tex).
+
+## The on-top pair density
+
+The opposite-spin channel was seeded with `g_λ(0) = 1 − λ(1 − g_*)`,
+`g_* = 1/(1+r_s)`. Measured against **exact full-CI** on-top pair densities
+`g_os(0) = 2P(r,r)/n(r)²`:
+
+| system | exact | `1/(1+r_s)` | ratio |
+| --- | --- | --- | --- |
+| He | 0.7048 | 0.4634 | 1.52 |
+| H₂ (Rₑ) | 0.5464 | 0.3754 | 1.46 |
+| H₂ (2Rₑ) | 0.3616 | 0.3260 | 1.11 |
+| H₂ (4 a₀) | **0.1671** | 0.3169 | **0.53** |
+
+~50% too small at equilibrium — and **the sign reverses at dissociation**. At
+4 a₀ the exact on-top collapses toward 0.01 as the electrons localize on
+separate atoms, while a function of `r_s` alone returns 0.32 and rises. That
+collapse *is* static correlation, and no local function of `n` can see it.
+
+### The fix, and where it belongs
+
+`Φ` and the coupling average are the same kind of object — dimensionless, in
+`(0,1)`, → 1 uncorrelated, → 0 strongly correlated:
+
+```text
+<g(0)> = ∫₀¹ g_λ(0) dλ = 1 − (1 − g_*)/2 = (2 + r_s)/[2(1 + r_s)]
+```
+
+so `<g(0)>` is a candidate **anchor** for `Φ`, not just a descriptor. Taken
+literally it is a function of `r_s` and adds nothing; the content is the
+nonlocal correction, supplied through the embedding that carries the attention
+message. It joins the anchor with its own learned weight:
+
+```text
+logit Φ_anchor = logit Φ_UEG + G[ m_isi ΔISI + m_ot Δ_ontop ],   m = 2σ(p) − 1
+```
+
+with every `p` initialized to zero, so an untrained model is exactly the
+uniform-gas-anchored one.
+
+> **Placement matters.** Attaching `g(0)` to the exchange sub-model leaves it
+> inert — correctly, since `w_0` is by definition the λ→0 *exchange* endpoint
+> while the on-top factor is a *correlation* quantity. In this construction
+> correlation lives entirely in `Φ`.
+
+### Measured, three paired seeds
+
+Held-out atomization MAE (kcal/mol), CCSD(T)/cc-pVDZ set, 7 reactions training
+/ 3 held out, 20 epochs, identical except whether the head trains:
+
+| seed | learned | frozen | difference |
+| --- | --- | --- | --- |
+| 0 | 15.76 | 43.70 | −27.94 |
+| 1 | 37.30 | 46.82 | −9.52 |
+| 2 | 15.32 | 45.17 | −29.85 |
+| **mean** | **22.79** | **45.23** | **−22.44** |
+
+3/3 seeds, mean −22.44 ± 6.48, paired *t* = −3.5 — **14× the frozen arm's seed
+spread**.
+
+> **On paired seeds.** A single run's held-out error on this set ranges from 11
+> to 217 kcal/mol depending only on initialization. Two earlier comparisons in
+> this project were reported as improvements and retracted, both because they
+> rested on single runs. No claim here rests on fewer than three paired seeds.
+> `experiments/ablate_ontop_anchor_ac.py` is the harness.
 
 ## Install and test
 
