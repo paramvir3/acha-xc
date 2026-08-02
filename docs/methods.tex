@@ -1246,6 +1246,74 @@ T})^{-1}A$ of Eq.~\eqref{eq:null_projection}, and the step is shortened if
 necessary to keep the pair density non-negative. The network therefore cannot
 violate charge, on-top or cusp conditions no matter what it outputs.
 
+\subsection{What the hole scale is, and what it is not}
+\label{sec:ell_meaning}
+
+The quantity $\ell_\sigma$ is called the hole scale throughout, and the name is
+misleading in a way worth stating plainly, because it has twice prompted
+attempts to calibrate it as though it were the width of the same-spin hole.
+
+Write the same-spin analytic prior in the reduced variable $x=u/\lambda_\sigma$
+with $\lambda_\sigma=\ell/k_{F\sigma}$:
+\begin{equation}
+  \bar g_{\sigma\sigma}(x)=1-f(\ell x)^2 .
+  \label{eq:prior_reduced}
+\end{equation}
+Substituting the definition of the scale,
+\begin{equation}
+  \ell x=\ell\cdot\frac{u}{\lambda_\sigma}
+        =\ell\cdot\frac{u\,k_{F\sigma}}{\ell}
+        =k_{F\sigma}u ,
+  \label{eq:ell_cancels_again}
+\end{equation}
+so $\ell$ \emph{cancels identically}. The prior is the same function of the
+physical separation $u$, and therefore carries the same energy, for every value
+of $\ell$; numerically the energy moment agrees to ten decimal places across a
+factor of ten in $\ell$.
+
+The apparent $1/\ell$ in the energy does not rescue it. The prefactor
+$n_\sigma/\lambda_\sigma$ scales as $1/\ell$, but the coefficients are fixed by
+constraints whose targets also carry $\ell$ --- the Pauli row is
+$\sum_kC_kb_k=-\ell^3/6\pi^2$ --- and the two dependences cancel. This is simply
+a change of variables: rescaling $u\to x=u/\lambda$ cannot alter
+$\int f(u)\,\dd u$, since the factor enters once through the Jacobian and once
+through the integrand.
+
+What $\ell$ does set is the length scale on which the \emph{learned correction}
+lives. That is deliberate, and it buys a guarantee: because
+Eq.~\eqref{eq:prior_reduced} is the exact uniform-gas hole for any $\ell$, the
+network cannot break the uniform-gas limit by driving the width --- not after
+poor training, not for adversarial parameters.
+
+Nothing is lost by this. The width of the \emph{total} hole remains a genuine
+degree of freedom: the correction carries zero net charge and zero on-top change,
+but it may freely move weight from small to large $u$, which is a widening, and
+which changes $\int u\,h\,\dd u$ and hence the energy. What is lost is only the
+possibility of using $\ell$ as a calibration knob, and that loss is total: in a
+one-electron region the correction is gated off by $1-\theta_1$, so only the
+$\ell$-independent prior survives and $\partial E/\partial\ell$ vanishes
+exactly. The one-electron condition is therefore imposed along a null-space
+direction, Sec.~\ref{sec:one_electron}, and not through the scale.
+
+This applies to the same-spin channels only. Their two constraint rows are
+density free, which is simultaneously why same-spin exchange is exactly
+scaling covariant and why $\ell$ is inert there. The opposite-spin scale is
+different and genuinely physical: its cusp target $\kappa\,n\,\lambda_{\rm os}^4$
+carries the density explicitly, so $\lambda_{\rm os}$ is a real correlation
+length rather than a coordinate label.
+
+\paragraph{A soft degeneracy.}
+Because $\ell$ sets the scale of the correction and the correction also carries
+an amplitude, the pair $(\ell,\Delta\CC)$ has a nearly flat direction: a
+stretched correction of reduced amplitude is close to an unstretched one of
+larger amplitude. This is not an error --- the two are not exactly equivalent,
+since stretching changes the shape as well as the scale --- but it can slow
+optimization. The signature is $\abs{\log\ell}$ drifting towards its bound
+$L_{\max}$ while the loss plateaus, which is reported by
+\texttt{scale\_saturation}, and the remedy is a little extra weight decay on
+the scale heads alone, which breaks the degeneracy in favour of the smaller
+$\abs{\log\ell}$.
+
 \section{Nonlocal blocks}
 \label{sec:nonlocal_blocks}
 

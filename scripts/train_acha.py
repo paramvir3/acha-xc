@@ -101,6 +101,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr-after-decay", default=3.0e-5, type=float)
     parser.add_argument("--decay-epoch", default=150, type=int)
     parser.add_argument("--weight-decay", default=1.0e-6, type=float)
+    parser.add_argument(
+        "--scale-weight-decay", default=1.0e-6, type=float,
+        help="weight decay for the hole-scale heads alone.  Raise it if ell "
+             "drifts to its bounds while the loss plateaus, which is the "
+             "signature of the soft (ell, Delta C) degeneracy",
+    )
     parser.add_argument("--grad-clip", default=1.0, type=float)
     parser.add_argument("--loss", default="weighted", type=_loss_name, metavar="{weighted,mse,mae}")
     parser.add_argument("--energy-floor", default=1.0e-4, type=float)
@@ -173,7 +179,30 @@ def main() -> None:
     if args.init_checkpoint is not None:
         checkpoint = torch.load(args.init_checkpoint, map_location="cpu")
         model.load_state_dict(checkpoint["state_dict"])
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    # The pair (ell, Delta C) has a soft flat direction: a stretched correction
+    # with a reduced amplitude is nearly the same hole as an unstretched one
+    # with a larger amplitude.  That is not a physics error, but it can slow
+    # optimization, the symptom being ell drifting towards its bounds while the
+    # loss plateaus.  Putting the scale heads in their own group with a little
+    # extra weight decay removes the degeneracy by preferring smaller |log ell|.
+    transport = getattr(model, "transport", None)
+    scale_parameters = (
+        list(transport.scale_head_parameters())
+        if transport is not None and hasattr(transport, "scale_head_parameters")
+        else []
+    )
+    if scale_parameters and args.scale_weight_decay != args.weight_decay:
+        scale_ids = {id(p) for p in scale_parameters}
+        groups = [
+            {"params": [p for p in model.parameters() if id(p) not in scale_ids],
+             "weight_decay": args.weight_decay},
+            {"params": scale_parameters, "weight_decay": args.scale_weight_decay},
+        ]
+        optimizer = torch.optim.AdamW(groups, lr=args.lr)
+    else:
+        optimizer = torch.optim.AdamW(
+            model.parameters(), lr=args.lr, weight_decay=args.weight_decay
+        )
     print("epoch,split,loss,mae_hartree,mae_kcal_mol,rmse_hartree,n_reactions")
     best_metric = float("inf")
     best_epoch = 0

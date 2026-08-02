@@ -602,6 +602,16 @@ class RadialHoleResult:
     xc_energy_density: torch.Tensor
     baseline_xc_energy: torch.Tensor
     coefficients: torch.Tensor
+    #: ``[N, 3]`` -- the raw dimensionless scale factors
+    #: ``(ell_up, ell_down, ell_os)``, i.e. ``lambda_sigma k_{F sigma}``.  These
+    #: are what the network actually emits, bounded to
+    #: ``[exp(-L_max), exp(+L_max)]``; :meth:`LocalRadialHoleTransport.scale_saturation`
+    #: measures how close they sit to those bounds.
+    scale_factor: torch.Tensor
+    #: ``[N, 3]`` -- the three length scales ``(lambda_up, lambda_down,
+    #: lambda_os)``.  See :attr:`correction_length_scale` for what these
+    #: actually control; the name ``hole_scale`` is kept only for
+    #: compatibility and is misleading for the same-spin entries.
     hole_scale: torch.Tensor
     inhomogeneity_gate: torch.Tensor
     hole_charge: torch.Tensor
@@ -610,6 +620,40 @@ class RadialHoleResult:
     cusp_residual: torch.Tensor
     min_pair_factor: torch.Tensor
     feasible_step: torch.Tensor
+
+    @property
+    def correction_length_scale(self) -> torch.Tensor:
+        r"""The same thing as :attr:`hole_scale`, under its accurate name.
+
+        For the **same-spin** channels ``lambda_sigma = ell/k_{F sigma}`` does
+        *not* set the width of the hole.  The analytic prior is written as
+        ``gbar = 1 - f(ell x)^2`` in the reduced variable ``x = u/lambda``, so
+        the argument is ``ell x = ell (u k_F/ell) = k_F u`` and **``ell``
+        cancels identically**: the prior is the same function of the physical
+        separation ``u``, and carries the same energy, for every ``ell``.
+        Verified numerically -- the energy moment agrees to ten decimals across
+        a factor of ten in ``ell``.
+
+        What ``ell`` actually sets is the length scale on which the *learned
+        correction* lives.  The width of the total hole remains a genuine
+        degree of freedom, expressed through the correction, which can move
+        weight from small to large ``u`` at fixed charge and fixed on-top
+        value.  Nothing is lost; but ``ell`` cannot be used to calibrate an
+        energy, because in a one-electron region the correction is gated off
+        and only the ``ell``-independent prior survives.
+
+        The **opposite-spin** entry is different and genuinely physical: its
+        cusp target ``kappa n lambda_os^4`` carries the density explicitly, so
+        ``lambda_os`` is a real correlation length rather than a coordinate
+        label.
+
+        This distinction is recorded because it has already prompted two
+        attempts to calibrate ``ell`` as though it were the hole width.
+        """
+
+        return self.hole_scale
+
+
 
 
 class LocalRadialHoleTransport(nn.Module):
@@ -803,6 +847,43 @@ class LocalRadialHoleTransport(nn.Module):
             "basis_pseudo_inverse",
             cast(torch.linalg.solve(gram + ridge * eye, design.transpose(0, 1))),
         )  # [K, M+3]
+
+    def scale_head_parameters(self):
+        """Yield the parameters of the two scale heads.
+
+        ``(ell, Delta C)`` has a soft flat direction: a stretched correction
+        with a reduced amplitude is nearly the same hole as an unstretched one
+        with a larger amplitude.  This is not a physics error, but it can slow
+        optimization, the symptom being ``ell`` drifting towards its bounds
+        while the loss plateaus.  Exposing these parameters lets a trainer put
+        them in their own group with a little extra weight decay, which removes
+        the degeneracy by preferring the smaller ``|log ell|``.
+        """
+
+        yield from self.scale_head.parameters()
+        yield from self.opposite_scale_head.parameters()
+
+    def scale_saturation(self, result: "RadialHoleResult") -> dict[str, float]:
+        r"""Report how close the learned scales sit to their bounds.
+
+        ``ell`` is produced as ``exp[G_net * L_max * tanh(.)]``, so
+        ``|log ell| / (G_net L_max) -> 1`` means the ``tanh`` has saturated and
+        the head has stopped receiving gradient.  A ``saturated_fraction``
+        creeping up while the loss plateaus is the signature of the
+        ``(ell, Delta C)`` degeneracy described in
+        :meth:`scale_head_parameters`.
+        """
+
+        # the RAW factors, not lambda = ell/k_F: log(lambda) also carries
+        # log(1/k_F), which spans orders of magnitude across a molecule and has
+        # nothing to do with saturation of the head.
+        log_scale = torch.log(result.scale_factor.clamp(min=1.0e-30)).abs()
+        normalized = (log_scale / max(self.max_log_scale, 1.0e-30)).clamp(max=1.0)
+        return {
+            "mean_abs_log_scale": float(log_scale.mean()),
+            "max_abs_log_scale": float(log_scale.max()),
+            "saturated_fraction": float((normalized > 0.95).to(log_scale.dtype).mean()),
+        }
 
     def _apply(self, fn, recurse: bool = True):
         """Re-derive the analytic buffers after any dtype or device change.
@@ -1232,6 +1313,16 @@ class LocalRadialHoleTransport(nn.Module):
         bounded_log = lambda head, h: (  # noqa: E731
             learned_gate * self.max_log_scale * torch.tanh(head(h).squeeze(-1))
         )
+        # NOTE ON WHAT THIS CONTROLS.  ell is *not* the width of the same-spin
+        # hole.  The prior is gbar = 1 - f(ell x)^2 with x = u/lambda and
+        # lambda = ell/k_F, so the argument is ell x = k_F u and ell cancels
+        # identically: the prior is the same function of the physical
+        # separation for every ell, and carries the same energy.  What ell sets
+        # is the length scale of the LEARNED CORRECTION.  That is deliberate --
+        # it makes the uniform-gas limit hold for any ell, so the network can
+        # never break it by driving the width -- but it also means ell cannot
+        # calibrate an energy, since the correction is gated off exactly where
+        # one would want to calibrate.  See RadialHoleResult.correction_length_scale.
         scale = {order: torch.exp(bounded_log(self.scale_head, h_scale[order]))
                  for order in ("up", "down")}
         lam_up = scale["up"] / invariants["kf_up"]
@@ -1459,6 +1550,7 @@ class LocalRadialHoleTransport(nn.Module):
             xc_energy_density=energy_density,
             baseline_xc_energy=torch.sum(baseline_density * quadrature_weights),
             coefficients=coefficients,
+            scale_factor=torch.stack([scale["up"], scale["down"], scale_os], dim=-1),
             hole_scale=torch.stack([lam_up, lam_down, lam_os], dim=-1),
             inhomogeneity_gate=gate,
             hole_charge=coefficients.sum(dim=-1),
