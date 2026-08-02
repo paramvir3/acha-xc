@@ -1026,6 +1026,460 @@ has not been trained on chemistry; every number reported here comes from
 analytic conditions and randomized parameters, so its usefulness is at present a
 design argument rather than a measurement.
 
+\subsection{Exact fractional charge from the Hartree potential}
+\label{sec:vh}
+
+Section~\ref{sec:fractional_charge} showed that no semilocal functional can
+satisfy Eq.~\eqref{eq:fractional_charge}, because the exact condition needs
+$f^2$ while any functional of $n^{4/3}$ delivers $f^{4/3}$. The natural
+conclusion --- that exact exchange is the only remedy --- is wrong.
+
+In the hole gauge a one-electron density has an exactly known exchange energy
+density. Its density matrix has rank one,
+$\rho(\rr,\rr')=\varphi(\rr)\varphi(\rr')$, so
+$\abs{\rho(\rr,\rr')}^2=n(\rr)n(\rr')$ and the exchange hole is exactly
+$-n(\rr')$. Hence
+\begin{equation}
+  w_0^{\rm SIC}(\rr)=-\tfrac12\,n(\rr)\,v_{\rm H}(\rr),
+  \qquad
+  v_{\rm H}(\rr)=\int\frac{n(\rr')}{\abs{\rr-\rr'}}\,\dd\rr' .
+  \label{eq:vh_endpoint}
+\end{equation}
+The Hartree potential is \emph{linear} in the density, so under $n\to fn$ both
+factors scale and the product carries the square:
+\begin{equation}
+  -\tfrac12(fn)(fv_{\rm H})=-f^2\,\tfrac12nv_{\rm H}
+  \;\;\Longrightarrow\;\;
+  E_{\rm xc}[f\,n_{1s}]=-f^2\,U[n_{1s}] ,
+  \label{eq:vh_fractional}
+\end{equation}
+which is exactly Eq.~\eqref{eq:fractional_charge}. The endpoint is blended in
+where the density is genuinely one-electron,
+$w_0\leftarrow w_0+\theta_1^{\rm SIC}\big(w_0^{\rm SIC}-w_0\big)$, and since
+$w_\infty^{\rm eff}\to w_0$ there as well, the interpolation collapses and
+$e_{\rm xc}=w_0$ whatever $\Phi$ does.
+
+Three points deserve emphasis.
+
+First, $v_{\rm H}$ is a functional of the density alone, so the construction
+stays a genuine density functional --- unlike an atom-centered feature, and
+unlike exact exchange, which is a functional of the orbitals.
+
+Second, it is \emph{free}. Every self-consistent code already builds
+$v_{\rm H}$ for the Hartree energy. Standalone it is one Poisson solve,
+$O(N\log N)$, against $O(N^2)$--$O(N^3)$ for exact exchange. In a Gaussian basis
+it is analytic,
+$v_{\rm H}(\rr)=\sum_{\mu\nu}D_{\mu\nu}V_{\mu\nu}(\rr)$ with
+$V_{\mu\nu}(\rr)=\int\chi_\mu\chi_\nu/\abs{\rr-\rr'}$, so no Coulomb
+singularity is ever quadratured; verified against the self-consistent Hartree
+energy to $10^{-9}\,E_h$.
+
+Third, the indicator gating this endpoint must be \emph{sharper} than the one of
+Eq.~\eqref{eq:one_electron_indicator}. At a uniform density $\theta_1$ is
+$1.5\times10^{-5}$, negligible against a quantity the size of $e_x$ but not
+against $-\tfrac12nv_{\rm H}$, which is Hartree-sized and larger than $e_x$ by
+roughly the number of electrons in the region. Narrowing the widths from $0.30$
+to $0.10$ makes the indicator $3.7\times10^{-44}$ at $\alpha=1$, which is zero in
+double precision.
+
+Measured with randomized parameters on a hydrogenic density, the error falls
+from $46$~m$E_h$ to $0.003$~m$E_h$:
+
+\begin{center}
+\begin{tabular}{lrrr}
+\hline
+$f$ & with $v_{\rm H}$ & exact $-f^2U$ & semilocal $-f^{4/3}U$ \\
+\hline
+$0.25$ & $-0.019531$ & $-0.019531$ & $-0.049216$ \\
+$0.50$ & $-0.078124$ & $-0.078125$ & $-0.124016$ \\
+$0.75$ & $-0.175779$ & $-0.175781$ & $-0.212944$ \\
+$1.00$ & $-0.312497$ & $-0.312500$ & $-0.312500$ \\
+\hline
+\end{tabular}
+\end{center}
+
+The residual is the density tail, where $\tau$ and $\tau_{\rm unif}$ both reach
+the numerical floor so $\alpha$ returns to one and the endpoint reverts to its
+semilocal form.
+
+Gating a semilocal energy density by an iso-orbital indicator to remove
+one-electron self-interaction is the Perdew--Zunger idea in orbital-free
+form~\cite{PerdewZunger1981}. What is new here is narrower: the object is used as
+the $\lambda\to0$ \emph{endpoint of an adiabatic connection} whose other endpoint
+is the strictly-correlated-electron limit, so the exactness survives the
+interpolation instead of being an additive correction that must then be damped.
+
+\section{The machine-learning architecture}
+\label{sec:ml}
+
+This section describes the network in full. The guiding idea is simple to
+state: \emph{the network is only allowed to move in directions that no exact
+condition constrains}. Everything it produces is passed through a projection
+that removes any component violating a sum rule, and is then multiplied by
+gates that vanish wherever the physics is already known. What follows makes
+each of those steps explicit.
+
+\subsection{What the network predicts}
+
+The network never predicts an energy. It predicts either
+\begin{itemize}
+\item the coefficients $\CC^{\sigma\sigma'}$ of the hole in the radial basis of
+  Sec.~\ref{sec:basis}, together with the hole widths $\ell_\sigma$; or
+\item the single bounded field $\Phi\in(0,1)$ of Sec.~\ref{sec:ac}.
+\end{itemize}
+In the second case the network output is one number per grid point. That is a
+deliberate choice: a small, bounded output is what symbolic regression can later
+turn into a closed-form expression, and a bounded output cannot break the
+adiabatic-connection inequalities however badly it is trained.
+
+\subsection{Descriptors}
+
+Everything begins with quantities that are invariant under uniform coordinate
+scaling. Writing $n=n_\uparrow+n_\downarrow$,
+\begin{align}
+  k_F &= \left(3\pi^2n\right)^{1/3}, &
+  s &= \frac{\abs{\nabla n}}{2k_Fn}, \nonumber\\
+  \alpha &= \frac{\tau-\tau_W}{\tau_{\rm unif}}, &
+  \zeta &= \frac{n_\uparrow-n_\downarrow}{n},
+  \label{eq:descriptors}
+\end{align}
+with $\tau_W=\abs{\nabla n}^2/8n$ the von Weizs\"acker kinetic energy density and
+$\tau_{\rm unif}=\tfrac{3}{10}(6\pi^2)^{2/3}\big(n_\uparrow^{5/3}
++n_\downarrow^{5/3}\big)$. Under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$ the three
+quantities $s$, $\alpha$ and $\zeta$ are unchanged while
+$r_s\to r_s/\gamma$; this is why $r_s$ is withheld from the branch that must
+respect exchange scaling.
+
+Raw descriptors are unbounded, which makes a network hard to train and easy to
+extrapolate badly. Each is therefore squashed into $[0,1]$ or $[-1,1]$ by a
+M\"obius map, giving the five-component \emph{scaling feature vector}
+\begin{equation}
+  \bm x_\sigma=\left(
+    \frac{s^2}{1+s^2},\;
+    \frac{1-\alpha}{1+\alpha},\;
+    \zeta,\;
+    \frac{s_\sigma^2}{1+s_\sigma^2},\;
+    \frac{s_{\bar\sigma}^2}{1+s_{\bar\sigma}^2}
+  \right),
+  \label{eq:features}
+\end{equation}
+and the six-component \emph{correlation feature vector}
+$\bm y_\sigma=(\bm x_\sigma,\;r_s/(1+r_s))$. The maps are monotone and
+invertible, so no information is discarded --- only its range is controlled. The
+correlation branch is the only place $r_s$ appears, because correlation
+genuinely is not scaling covariant while exchange is.
+
+\subsection{The encoder}
+
+Each feature vector is embedded by a small residual multilayer perceptron. With
+$L$ hidden layers of width $D$ and $\varsigma$ the SiLU nonlinearity
+$\varsigma(t)=t\,\sigma(t)$,
+\begin{equation}
+  \bm h = \mathrm{LN}\!\left[
+    W_{L+1}\,\varsigma\!\left(\cdots\varsigma\left(W_1\bm x+\bm b_1\right)\cdots\right)
+    + S\bm x
+  \right],
+  \label{eq:encoder}
+\end{equation}
+where $S$ is a linear skip (the identity when the widths match) and
+$\mathrm{LN}$ is layer normalization. SiLU is chosen over ReLU because the
+functional derivative $\delta E_{\rm xc}/\delta n$ is needed for
+self-consistency, and a ReLU network has a discontinuous derivative that shows
+up as noise in the potential.
+
+Two encoders are used: a \emph{scaling branch} fed by $\bm x_\sigma$, which
+drives the hole width and the same-spin exchange shape, and a \emph{correlation
+branch} fed by $\bm y_\sigma$.
+
+\subsection{Spin-label symmetry, imposed by averaging}
+
+The exact functional obeys
+$E_{\rm xc}[n_\uparrow,n_\downarrow]=E_{\rm xc}[n_\downarrow,n_\uparrow]$. Rather
+than hope a network learns this, the same weights are evaluated on both spin
+orderings and the results averaged:
+\begin{equation}
+  \bm h = \tfrac12\left[\,\bm h(\bm x_\uparrow)+\bm h(\bm x_\downarrow)\,\right].
+  \label{eq:spin_symmetry}
+\end{equation}
+Because $\bm x_\downarrow$ is exactly $\bm x_\uparrow$ with $\zeta\to-\zeta$ and
+the two spin-resolved entries exchanged, the average is invariant under the swap
+by construction, and the residual is zero to machine precision.
+
+\subsection{Heads, and how their outputs are bounded}
+
+Each head is a single linear map, initialized to zero so that an untrained model
+is exactly the analytic prior. The hole width is produced in the exponent, which
+keeps it positive without a clamp:
+\begin{equation}
+  \ell_\sigma=\exp\!\left[G_{\rm net}\,\ell_{\max}\tanh\!
+    \left(\bm w_\ell\!\cdot\!\bm h_\sigma\right)\right],
+  \label{eq:scale_head}
+\end{equation}
+so $\ell_\sigma\in[e^{-\ell_{\max}},e^{+\ell_{\max}}]$ always. The shape
+deviations are bounded in the same way and then rescaled so that one unit of
+network output means the same fractional change of the hole for every basis
+element:
+\begin{equation}
+  \Delta C_k = \frac{\Lambda\,U}{\max_u\abs{B_k(u)}}\,
+  \tanh\!\left(\bm w_k\!\cdot\!\bm h\right).
+  \label{eq:deviation_head}
+\end{equation}
+Here $U$ carries the physical units of the channel --- $\ell^3/6\pi^2$ for the
+same-spin channels and $n\lambda_{\rm os}^3$ for the opposite-spin one --- and
+the division by the peak amplitude $\max_u\abs{B_k}$ matters because the peaks of
+the default basis span three orders of magnitude; without it a single bound would
+permit wildly different excursions depending on which element the network loaded.
+
+The gate $G_{\rm net}$ appearing in Eq.~\eqref{eq:scale_head} is
+\begin{equation}
+  G_{\rm net}=G(s,\alpha)\left(1-\theta_1\right),
+  \label{eq:net_gate}
+\end{equation}
+with $G$ the inhomogeneity gate of Eq.~\eqref{eq:gate} and $\theta_1$ the
+one-electron indicator of Eq.~\eqref{eq:one_electron_indicator}. It is zero for a
+uniform density and zero in a one-electron region, which is precisely why those
+two limits are exact for \emph{any} parameters.
+
+Finally the deviation is projected onto the null space of the constraint rows,
+$\CC=\CC_{\rm prior}+\Pi_0\Delta\CC$ with $\Pi_0=I-A^{\mathsf T}(AA^{\mathsf
+T})^{-1}A$ of Eq.~\eqref{eq:null_projection}, and the step is shortened if
+necessary to keep the pair density non-negative. The network therefore cannot
+violate charge, on-top or cusp conditions no matter what it outputs.
+
+\section{Nonlocal blocks}
+\label{sec:nonlocal_blocks}
+
+Semilocal descriptors know nothing beyond a point. Two blocks supply context;
+both cost $O(N_g M)$ with $M\ll N_g$, and both feed the correlation branch only,
+for the reason given in Sec.~\ref{sec:nonlocal_placement}.
+
+\subsection{Atom-centered factorized attention}
+
+This block follows the architecture of Ref.~\cite{DataDrivenNonlocal2026},
+Eqs.~(6)--(13), to which the credit belongs; it is reproduced here in full
+because the manuscript should be readable without it.
+
+Messages travel between grid points and nuclei within a cutoff $R_c$. For each
+grid--atom pair $(i,A)$ inside the cutoff, write
+$\uu_{iA}=\rr_i-\mathbf R_A$, $u_{iA}=\abs{\uu_{iA}}$ and
+$\hat\uu_{iA}=\uu_{iA}/u_{iA}$. The pair carries real spherical harmonics up to
+$\ell=2$,
+$\mathbf Y(\hat\uu)=\big(Y_{00},\,Y_{1m},\,Y_{2m}\big)$, and a learned radial
+profile multiplied by a quintic cutoff,
+\begin{equation}
+  \bm R(u)=\mathrm{MLP}(u)\,f_{\rm cut}(u),
+  \qquad
+  f_{\rm cut}(u)=1-6t^5+15t^4-10t^3,\quad t=u/R_c,
+  \label{eq:quintic}
+\end{equation}
+which has $f_{\rm cut}(R_c)=f_{\rm cut}'(R_c)=f_{\rm cut}''(R_c)=0$, so the
+message and its first two derivatives go to zero smoothly at the cutoff and the
+forces stay continuous.
+
+The grid embedding is compressed, $\bm q_i=\varsigma(W_{\rm down}\bm h_i)$, and
+each edge forms a tensor product of that latent vector with the harmonics,
+\begin{equation}
+  \bm Q^{(\ell)}_{iA}
+  = \bm q_i\otimes\mathbf Y^{(\ell)}(\hat\uu_{iA})\odot\bm R(u_{iA}).
+  \label{eq:edge_tensor}
+\end{equation}
+These are accumulated on the atoms with the quadrature weights, which is what
+makes the block an integral rather than a sum over an arbitrary point set:
+\begin{equation}
+  \bm H^{(\ell)}_A=\sum_{i\in\mathcal N(A)}w_i\,\bm Q^{(\ell)}_{iA}.
+  \label{eq:atom_accumulate}
+\end{equation}
+The return leg contracts the atom tensors back against the same harmonics,
+producing two rotationally \emph{invariant} scalars per edge,
+\begin{equation}
+  g_{iA}=\sum_\ell\frac{\bm Q^{(\ell)}_{iA}\cdot\bm H^{(\ell)}_A}{\sqrt{2\ell+1}},
+  \qquad
+  \bm z_{iA}=\sum_\ell\frac{\bm H^{(\ell)}_A\cdot\mathbf Y^{(\ell)}(\hat\uu_{iA})}
+                           {\sqrt{2\ell+1}} ,
+  \label{eq:invariant_contract}
+\end{equation}
+the first acting as a gate and the second as the payload. The message is
+\begin{equation}
+  \bm m_i=\sum_{A\in\mathcal N(i)}
+    \bm R(u_{iA})\,\tilde w_{iA}\,
+    \varsigma\!\left(f_{\rm cut}(u_{iA})\,g_{iA}\right)\,\bm z_{iA},
+  \label{eq:attf_message}
+\end{equation}
+with $\tilde w_{iA}$ a per-grid-point normalized envelope, and the block returns
+$W_{\rm up}\,\varsigma(W_{\rm post}\bm m_i)\,d_i$.
+
+Because the quantity being predicted is a set of \emph{scalar} radial
+coefficients, only invariant outputs are needed, so the general tensor-product
+machinery of Ref.~\cite{e3nn} collapses to Eq.~\eqref{eq:invariant_contract}.
+The block is equivariant by construction: rotating the molecule rotates
+$\mathbf Y$, and the contractions in Eq.~\eqref{eq:invariant_contract} are
+rotational scalars.
+
+The damping factor $d_i$ replaces the $e^{-n}$ of the original formulation, which
+exponentiates a quantity carrying units of $a_0^{-3}$ and is therefore neither
+dimensionless nor scaling covariant. The replacement compares the local Fermi
+wavelength with a trainable length $L$,
+\begin{equation}
+  d_i=\frac{1}{1+\left(k_F(\rr_i)\,L\right)^2}\in(0,1],
+  \label{eq:damping}
+\end{equation}
+which is dimensionless, smooth and monotone in the density.
+
+\subsection{Density-anchored attention}
+
+Attending to nuclei makes $E_{\rm xc}$ depend on $\{\mathbf R_A,Z_A\}$. For
+Coulombic matter this is formally harmless, because Kato's cusp theorem,
+\begin{equation}
+  \left.\frac{\partial\bar n}{\partial r}\right|_{r\to R_A}=-2Z_A\,n(\mathbf R_A),
+  \label{eq:kato_nuclear}
+\end{equation}
+makes the nuclear framework a functional of the density. It is not harmless in
+practice: the functional stops applying to jellium, to model Hamiltonians and to
+effective-core potentials, where there is no cusp and $Z_{\rm eff}\neq Z$; the
+forces acquire an explicit $\partial E_{\rm xc}/\partial\mathbf R_A$; and an
+atom-typed model can memorize chemical environments, which is a force field's
+failure mode rather than a functional's.
+
+The object one would like instead is the two-point integral shared by the
+van der Waals functionals,
+\begin{equation}
+  E^{\rm nl}=\iint n(\rr)\,\Phi(\rr,\rr')\,n(\rr')\,\dd\rr\,\dd\rr',
+  \label{eq:two_point}
+\end{equation}
+which costs $O(N_g^2)$. On a uniform mesh a separable kernel could be applied by
+fast Fourier transform in $O(N_g\log N_g)$; molecular quadratures are Becke
+grids, radially bunched and atom-partitioned, so an FFT would require an
+interpolation whose error would dominate. The kernel is therefore factored
+through $M\ll N_g$ anchors,
+\begin{equation}
+  \Phi(\rr,\rr')\approx\sum_{c=1}^{M}K(\rr,\mathbf X_c)\,K(\mathbf X_c,\rr'),
+  \label{eq:nystrom}
+\end{equation}
+the Nystr\"om low-rank approximation, which costs $O(N_gM)$ and never forms an
+$N_g\times N_g$ object.
+
+The anchors are determined by the density alone. Space is partitioned into cubic
+cells of side $L_c$; each occupied cell contributes one anchor at its
+charge-weighted centroid, carrying the enclosed charge,
+\begin{equation}
+  q_c=\sum_{i\in c}w_i\,n_i,
+  \qquad
+  \mathbf X_c=\frac{1}{q_c}\sum_{i\in c}w_i\,n_i\,\rr_i .
+  \label{eq:anchors}
+\end{equation}
+Both are functionals of $n$, so $E_{\rm xc}$ remains a density functional. The
+kernel is a learned sum of Gaussians times the same quintic cutoff,
+$K_k(u)=e^{-\beta_ku^2}f_{\rm cut}(u)$ with $\beta_k=e^{\vartheta_k}>0$, and the
+two legs are
+\begin{equation}
+  \bm A^{(k)}_c=\sum_i w_i\,n_i\,K_k(u_{ic})\,\bm q_i,
+  \qquad
+  \bm m_i=\sum_{c,k}q_c\,K_k(u_{ic})\,W^{(k)}\bm A^{(k)}_c .
+  \label{eq:anchor_message}
+\end{equation}
+Gaussians are used because they are the separable family: the same expansion is
+what would permit an FFT on a uniform mesh, so a future uniform-grid backend can
+reuse these parameters unchanged.
+
+Measured on a hydrogen atom the anchors recover $99.99\%$ of the electron and the
+heaviest lands within one cell of the nucleus. The atom-centered inductive bias
+is thus \emph{recovered without being assumed}, and it disappears by itself in a
+uniform gas, where every cell carries the same charge.
+
+\section{A transformer over the coupling constant}
+\label{sec:lambda_transformer}
+
+The interpolation of Sec.~\ref{sec:ac} compresses the whole curve $W_\lambda$
+into one number. It need not. The curve can be predicted at $Q$
+Gauss--Legendre nodes $\lambda_q\in(0,1)$ with weights $v_q$,
+$\sum_qv_q=1$, and the energy taken as the quadrature
+$E_{\rm xc}=\sum_qv_qW_{\lambda_q}$.
+
+\subsection{Constraints built into the parametrization}
+
+Write the curve as a descent from the exchange endpoint,
+\begin{equation}
+  W_{\lambda_q}=w_0-(w_0-w_\infty)\,S_q,
+  \qquad
+  S_q=\sum_{p\le q}s_p ,
+  \label{eq:descent}
+\end{equation}
+and take the increments from a softmax over $Q+1$ logits, the extra logit
+absorbing whatever is left over:
+\begin{equation}
+  s_p=\frac{e^{z_p}}{\sum_{p'=1}^{Q+1}e^{z_{p'}}}
+  \;\;\Longrightarrow\;\;
+  s_p>0,\qquad \sum_{p=1}^{Q}s_p<1 .
+  \label{eq:softmax_increments}
+\end{equation}
+Three exact properties follow for \emph{any} parameters. $S_q$ is
+non-decreasing, so $\partial W_\lambda/\partial\lambda\le0$, which is what the
+Hellmann--Feynman theorem together with the variational principle require of the
+exact curve. $0\le S_q\le1$ gives $w_\infty\le W_{\lambda_q}\le w_0$. And
+$S\to0$ as $\lambda\to0$, so $W_0=w_0$. None of this is enforced by clipping; it
+is the parametrization.
+
+\subsection{The tokens}
+
+There are $Q+2$ tokens per grid point: one per coupling node and one frozen
+token at each endpoint. The node tokens combine the pointwise embedding with a
+learned position,
+$\bm t_q=W_{\rm ctx}\bm h+\bm p_q$, and the endpoint tokens carry the
+dimensionless correlation strength
+\begin{equation}
+  \eta=\frac{w_0-w_\infty}{\abs{w_0}},
+  \qquad
+  \bm t_{0,\infty}=\bm e_{0,\infty}+W_\eta\,\eta ,
+  \label{eq:endpoint_tokens}
+\end{equation}
+so the representation is invariant under uniform coordinate scaling. The
+endpoints are \emph{inputs}, never outputs: the network is never asked to
+produce them, so it cannot violate them.
+
+One pre-norm self-attention layer and a position-wise feed-forward layer follow,
+\begin{align}
+  \mathbf T &\leftarrow \mathbf T
+    + \mathrm{MHA}\!\left(\mathrm{LN}\,\mathbf T,\;\mathrm{LN}\,\mathbf T,\;
+      \mathrm{LN}\,\mathbf T\right), \nonumber\\
+  \mathbf T &\leftarrow \mathbf T + \mathrm{FFN}\!\left(\mathrm{LN}\,\mathbf T\right),
+  \label{eq:transformer_block}
+\end{align}
+with the usual scaled dot-product attention
+$\mathrm{softmax}\!\left(QK^{\mathsf T}/\sqrt{d_k}\right)V$ over $H$ heads. Since
+$Q$ is small --- eight by default --- this is a $10\times10$ attention problem
+per grid point and the cost stays linear in the grid,
+$O\!\left(N_g(Q+2)^2d\right)$.
+
+\subsection{Why the output is a difference}
+
+The uniform-gas limit is exact because $\Phi$ is anchored on the closed-form
+value that reproduces LSDA. Replacing that anchor by a $Q$-node quadrature of
+$(1+a\lambda)^{-1/2}$ would inject the quadrature error into an exact condition.
+The eight-point rule is in error by $2\times10^{-16}$, $3\times10^{-9}$,
+$5\times10^{-5}$ and $9\times10^{-4}$ at $a=0.5$, $3$, $20$ and $100$; the
+integrand develops a boundary layer near $\lambda=0$ as $a$ grows, so at large
+$a$ the uniform gas would be corrupted in the fourth decimal.
+
+The module therefore returns the \emph{difference} of two quadratures on
+identical nodes,
+\begin{equation}
+  d=\sum_qv_q\left(S^{\rm net}_q-S^{\rm anchor}_q\right),
+  \qquad
+  S^{\rm anchor}(\lambda)=1-\left(1+a\lambda\right)^{-1/2},
+  \label{eq:curve_difference}
+\end{equation}
+so any bias of the rule is common to both terms and cancels identically. When
+the network reproduces the analytic shape, $d$ is zero to the last bit, and the
+host applies $d$ as a bounded correction to the closed-form anchor. By
+construction $d\in(-1,1)$, since both sums lie in $[0,1]$.
+
+One remark on floating point. In exact arithmetic the partial sums of
+Eq.~\eqref{eq:softmax_increments} are strictly below one, but a saturated
+softmax accumulates to $1+2\times10^{-16}$, which would place $W_\lambda$ just
+below $w_\infty$. The cumulative sum is clamped to $[0,1]$; this is exact rather
+than approximate, since it restores a value the arithmetic was only able to
+leave by rounding.
+
 \section{Training}
 \label{sec:training}
 
@@ -1222,12 +1676,13 @@ construction imposes the correct integral of a hole whose shape remains
 approximate, which is enough for the energy and for every quantity derived from
 it by scaling, but is not the same as representing the exact hole.
 
-Fractional-charge linearity is violated, and Sec.~\ref{sec:fractional_charge}
-proves that it must be: the exponent is $f^{4/3}$ where the exact condition
-demands $f^2$, because $U[fn]=f^2U[n]$ is nonlocal. The delocalization error
-reaches $46$~m$E_h$ for hydrogen. This is a property of semilocal functionals,
-not a defect of this one, and it is the principal reason to expect barrier
-heights, charge-transfer energies and gaps to remain poor.
+Fractional-charge linearity is violated by the purely semilocal form, and
+Sec.~\ref{sec:fractional_charge} proves that it must be. It is \emph{repaired}
+by supplying the Hartree potential, Sec.~\ref{sec:vh}, which reduces the error
+from $46$ to $0.003$~m$E_h$ at no extra cost. The repair is conditional on the
+host code passing $v_{\rm H}$; without it the functional reverts to the
+$f^{4/3}$ behaviour, and barrier heights, charge-transfer energies and gaps
+should be expected to suffer accordingly.
 
 The exact-exchange form of the interpolation, Eq.~\eqref{eq:ac_functional} with
 $w_0$ taken as Fock exchange, does satisfy fractional charge --- to
