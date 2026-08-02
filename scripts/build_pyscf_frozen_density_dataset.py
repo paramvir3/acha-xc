@@ -174,8 +174,12 @@ def run_parent_pyscf(
         # contracted with the total density matrix), so no Coulomb singularity
         # is ever quadratured, and it costs one contraction rather than the
         # matrix triple product per spin that exact exchange needs.
+        # SPIN-RESOLVED, shape [2, N].  The exact single-orbital exchange
+        # energy density is -(1/2) sum_sigma n_sigma v_H[n_sigma]; using the
+        # total density and potential is right only when one spin channel is
+        # empty, and is too large by a factor of two for a closed-shell singlet.
         "v_hartree": hartree_potential_from_pyscf(
-            mol, coords, dm_total, dtype=dtype
+            mol, coords, dm, spin_resolved=True, dtype=dtype
         ) if not args.no_hartree_potential else None,
         "atom_positions": torch.as_tensor(mol.atom_coords().copy(), dtype=dtype),
         "atomic_numbers": torch.as_tensor(mol.atom_charges().copy(), dtype=torch.long),
@@ -246,7 +250,7 @@ def main() -> None:
             "basis": args.basis,
             "grid_level": args.grid_level,
             "base_energy": "Ts + V_ne + J + E_nn from the parent density matrix",
-            "v_hartree": "Hartree potential on the grid; enables exact fractional charge",
+            "v_hartree": "spin-resolved Hartree potential [2, N]; gives exact one- and two-electron exchange and exact fractional charge",
             "reaction": "molecule_to_separated_neutral_atoms",
             "n_reactions": len(reactions),
             "n_molecules": len(molecules),

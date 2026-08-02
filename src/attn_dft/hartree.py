@@ -156,18 +156,80 @@ def hartree_potential_direct(
 
 
 def self_interaction_energy_density(
-    rho: torch.Tensor, v_hartree: torch.Tensor
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    v_hartree_up: torch.Tensor,
+    v_hartree_down: torch.Tensor,
 ) -> torch.Tensor:
-    r"""Return :math:`w_0^{\rm SIC}=-\tfrac12 n\,v_{\rm H}`.
+    r"""Return the exact single-orbital exchange energy density.
 
-    Exact for any one-electron density at any occupation.  Non-positive
-    wherever the density is, since :math:`v_{\rm H}\ge0` for a non-negative
-    density.
+    .. math::
+
+        w_0^{\rm SIC}(\mathbf r)
+        = -\tfrac12\sum_\sigma n_\sigma(\mathbf r)\,
+          v_{\rm H}[n_\sigma](\mathbf r).
+
+    This is exact whenever **each spin channel holds at most one electron**, so
+    it covers two cases at once.
+
+    ``one electron`` (:math:`\zeta=\pm1`)
+        :math:`n_\downarrow=0`, so the sum reduces to
+        :math:`-\tfrac12 n v_{\rm H}[n]` and
+        :math:`E_{\rm xc}=-U[n]`, the complete cancellation of the
+        self-repulsion.
+    ``two-electron singlet`` (:math:`\zeta=0`)
+        :math:`n_\uparrow=n_\downarrow=n/2`, and since :math:`v_{\rm H}` is
+        linear, :math:`v_{\rm H}[n/2]=\tfrac12 v_{\rm H}[n]`.  Then
+
+        .. math::
+
+            w_0^{\rm SIC}=-\tfrac12\cdot2\cdot\frac n2\cdot\frac{v_{\rm H}[n]}2
+                         =-\tfrac14 n\,v_{\rm H}[n],
+            \qquad
+            E_x=-\tfrac14\!\int\! n v_{\rm H}=-\tfrac12 U[n],
+
+        which is the exact two-electron exchange energy.  Equivalently, the
+        same-spin pair density vanishes identically: with
+        :math:`\rho_\sigma(\mathbf r,\mathbf r')=\varphi(\mathbf r)\varphi(\mathbf r')`
+        one has :math:`h_x^{\sigma\sigma}=-n_\sigma(\mathbf r')`, so
+        :math:`P^{\sigma\sigma}=n_\sigma(n_\sigma+h_x^{\sigma\sigma})=0` --- the
+        two electrons have opposite spins and there is no same-spin pair at all.
+
+    Using the *total* density and potential instead, :math:`-\tfrac12 nv_{\rm H}[n]`,
+    is correct only in the fully polarized case; for a singlet it is too large by
+    exactly a factor of two.
     """
 
-    if rho.shape != v_hartree.shape:
-        raise ValueError("rho and v_hartree must have matching shape")
-    return -0.5 * rho * v_hartree
+    for name, value in (("rho_down", rho_down), ("v_hartree_up", v_hartree_up),
+                        ("v_hartree_down", v_hartree_down)):
+        if value.shape != rho_up.shape:
+            raise ValueError(f"{name} must match the shape of rho_up")
+    return -0.5 * (rho_up * v_hartree_up + rho_down * v_hartree_down)
+
+
+def single_orbital_indicator(
+    invariants: dict[str, torch.Tensor], alpha_width: float = 0.10
+) -> torch.Tensor:
+    r"""Smooth indicator that each spin channel holds a single orbital.
+
+    .. math::  \theta_{\rm SIC}=\exp\!\left[-(\alpha/a)^2\right].
+
+    The iso-orbital indicator :math:`\alpha=(\tau-\tau_W)/\tau_{\rm unif}`
+    vanishes precisely when the occupied orbitals are all proportional, i.e.
+    when the density comes from a *single spatial orbital*.  That is true both
+    for one electron and for a two-electron singlet, and false for every
+    many-electron region.
+
+    No polarization factor appears, and that is the difference from
+    :func:`attn_dft.radial_hole.one_electron_indicator`.  Requiring
+    :math:`\abs{\zeta}=1` in addition would restrict the exact endpoint to the
+    fully polarized case and switch it off for He, H\ :sub:`2` and every other
+    closed-shell two-electron system, where it is equally exact.
+    """
+
+    if alpha_width <= 0.0:
+        raise ValueError("alpha_width must be positive")
+    return torch.exp(-(invariants["alpha"] / alpha_width).pow(2))
 
 
 def hartree_energy(
@@ -182,6 +244,7 @@ def hartree_potential_from_pyscf(
     mol,
     coords,
     dm,
+    spin_resolved: bool = False,
     chunk_size: int = 512,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
@@ -211,13 +274,18 @@ def hartree_potential_from_pyscf(
     device = torch.device(device)
     coords = np.asarray(coords)
     density = np.asarray(dm)
-    if density.ndim == 3:
-        density = density.sum(axis=0)
-    if density.ndim != 2:
-        raise ValueError("dm must be [n_ao, n_ao] or [2, n_ao, n_ao]")
-    total = torch.as_tensor(density, dtype=dtype, device=device)
+    if spin_resolved:
+        if density.ndim != 3 or density.shape[0] != 2:
+            raise ValueError("spin_resolved requires dm of shape [2, n_ao, n_ao]")
+        blocks = torch.as_tensor(density, dtype=dtype, device=device)
+    else:
+        if density.ndim == 3:
+            density = density.sum(axis=0)
+        if density.ndim != 2:
+            raise ValueError("dm must be [n_ao, n_ao] or [2, n_ao, n_ao]")
+        blocks = torch.as_tensor(density, dtype=dtype, device=device).unsqueeze(0)
 
-    out = torch.zeros(coords.shape[0], dtype=dtype, device=device)
+    out = torch.zeros(blocks.shape[0], coords.shape[0], dtype=dtype, device=device)
     for start in range(0, coords.shape[0], chunk_size):
         stop = min(start + chunk_size, coords.shape[0])
         potential = torch.as_tensor(
@@ -225,5 +293,5 @@ def hartree_potential_from_pyscf(
             dtype=dtype,
             device=device,
         )
-        out[start:stop] = torch.einsum("gmn,mn->g", potential, total)
-    return out
+        out[:, start:stop] = torch.einsum("gmn,smn->sg", potential, blocks)
+    return out if spin_resolved else out[0]

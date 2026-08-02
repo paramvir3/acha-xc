@@ -112,6 +112,7 @@ def molecule_total_energy(
     # The Hartree potential on the grid.  Supplying it turns fractional-charge
     # linearity from a 46 mEh error into an exact condition (see attn_dft.hartree),
     # so it is forwarded whenever the dataset carries it and the model accepts it.
+    # shape [N] (total, fully polarized only) or [2, N] (spin resolved)
     if record.get("v_hartree") is not None and getattr(
         model, "accepts_hartree_potential", False
     ):

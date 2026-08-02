@@ -89,7 +89,10 @@ class HartreePotentialTests(unittest.TestCase):
             energy = float(
                 torch.sum(
                     self_interaction_energy_density(
-                        occupation * case["rho_up"], occupation * potential
+                        occupation * case["rho_up"],
+                        torch.zeros_like(case["rho_up"]),
+                        occupation * potential,
+                        torch.zeros_like(potential),
                     )
                     * case["quadrature_weights"]
                 )
@@ -177,3 +180,134 @@ class FractionalChargeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TwoElectronExactnessTests(unittest.TestCase):
+    r"""``E_x = -U[n]/2`` for a closed-shell two-electron singlet.
+
+    Each spin channel holds exactly one electron, so
+    :math:`\rho_\sigma(\mathbf r,\mathbf r')=\varphi(\mathbf r)\varphi(\mathbf r')`
+    is rank one and the same-spin pair density vanishes identically.  Then
+
+    .. math::
+
+        E_x=-\tfrac12\sum_\sigma\iint\frac{n_\sigma n_\sigma'}{|\mathbf r-\mathbf r'|}
+           =-2U[n/2]=-\tfrac12U[n].
+    """
+
+    @staticmethod
+    def _singlet(n_grid: int = 400):
+        """A synthetic closed-shell singlet: one orbital, both spins equal.
+
+        ``n_up = n_dn = n/2`` and ``tau = tau_W``, so ``alpha = 0`` and
+        ``zeta = 0`` -- the signature of a single spatial orbital holding two
+        electrons of opposite spin.
+        """
+
+        radius = torch.linspace(1.0e-4, 12.0, n_grid, dtype=torch.float64)
+        step = float(radius[1] - radius[0])
+        weights = 4.0 * math.pi * radius.pow(2) * step
+        orbital_density = torch.exp(-2.0 * radius) / math.pi      # |phi|^2, one electron
+        gradient = -2.0 * orbital_density
+        case = {
+            "rho_up": orbital_density,
+            "rho_down": orbital_density.clone(),
+            "grad_rho_up": torch.stack([gradient, torch.zeros_like(radius),
+                                        torch.zeros_like(radius)], dim=-1),
+            "grad_rho_down": torch.stack([gradient, torch.zeros_like(radius),
+                                          torch.zeros_like(radius)], dim=-1),
+            # tau_W for a single orbital of density n_sigma
+            "tau_up": 0.5 * orbital_density,
+            "tau_down": 0.5 * orbital_density,
+            "quadrature_weights": weights,
+            "grid_positions": torch.stack(
+                [radius, torch.zeros_like(radius), torch.zeros_like(radius)], dim=-1
+            ),
+        }
+        potential = hydrogenic_hartree_potential(radius, 1.0)
+        return case, torch.stack([potential, potential.clone()])
+
+    def test_the_indicator_is_one_for_a_singlet(self):
+        """``alpha = 0`` must switch the exact endpoint ON at ``zeta = 0``.
+
+        The general one-electron indicator multiplies by a polarization factor
+        and therefore returns ``3.7e-44`` here, switching the exact endpoint
+        off for He, H2 and every closed-shell two-electron system.
+        """
+
+        from attn_dft.hartree import single_orbital_indicator
+        from attn_dft.radial_hole import one_electron_indicator
+
+        invariants = {
+            "alpha": torch.tensor([0.0], dtype=torch.float64),
+            "zeta": torch.tensor([0.0], dtype=torch.float64),
+        }
+        self.assertAlmostEqual(float(single_orbital_indicator(invariants, 0.10)), 1.0, places=14)
+        self.assertLess(float(one_electron_indicator(invariants, 0.10, 0.10)), 1.0e-40)
+
+    def test_energy_density_gives_minus_half_the_hartree_energy(self):
+        r"""``-1/2 sum_sigma n_sigma v_H[n_sigma]`` integrates to ``-U[n]/2``."""
+
+        case, potential = self._singlet()
+        total = case["rho_up"] + case["rho_down"]
+        total_potential = potential[0] + potential[1]
+        hartree = 0.5 * float(
+            torch.sum(total * total_potential * case["quadrature_weights"])
+        )
+        energy = float(
+            torch.sum(
+                self_interaction_energy_density(
+                    case["rho_up"], case["rho_down"], potential[0], potential[1]
+                )
+                * case["quadrature_weights"]
+            )
+        )
+        self.assertAlmostEqual(energy / (-0.5 * hartree), 1.0, places=10)
+
+    def test_the_functional_is_exact_for_a_singlet(self):
+        """End to end, for any parameters."""
+
+        case, potential = self._singlet()
+        total = case["rho_up"] + case["rho_down"]
+        hartree = 0.5 * float(
+            torch.sum(total * (potential[0] + potential[1]) * case["quadrature_weights"])
+        )
+        with torch.no_grad():
+            for seed in range(3):
+                result = _randomized(seed)(**case, v_hartree=potential)
+                exchange = float(
+                    torch.sum(result.exchange_energy_density * case["quadrature_weights"])
+                )
+                self.assertLess(abs(exchange + 0.5 * hartree), 1.0e-5)
+
+    def test_the_total_potential_form_is_wrong_by_a_factor_of_two(self):
+        """Documents why the spin-resolved input is required.
+
+        Passing the *total* potential is correct only when one spin channel is
+        empty.  For a singlet it double counts, and the test pins that so a
+        future change cannot silently reintroduce it.
+        """
+
+        case, potential = self._singlet()
+        total_potential = potential[0] + potential[1]
+        spin_resolved = float(
+            torch.sum(
+                self_interaction_energy_density(
+                    case["rho_up"], case["rho_down"], potential[0], potential[1]
+                )
+                * case["quadrature_weights"]
+            )
+        )
+        naive = float(
+            torch.sum(
+                self_interaction_energy_density(
+                    case["rho_up"] + case["rho_down"],
+                    torch.zeros_like(case["rho_up"]),
+                    total_potential,
+                    torch.zeros_like(total_potential),
+                )
+                * case["quadrature_weights"]
+            )
+        )
+        # -1/2 (2 n_s)(2 v_s) = -2 n_s v_s against -1/2 (2 n_s v_s) = -n_s v_s
+        self.assertAlmostEqual(naive / spin_resolved, 2.0, places=10)
