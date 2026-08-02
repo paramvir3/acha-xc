@@ -83,6 +83,35 @@ of `n` — consistent for a fixed molecular framework, but not universal. And it
 has **never been trained**: every number here comes from analytic conditions and
 randomized parameters.
 
+### What `ℓ` is, and is not
+
+`ℓ` is **not** the width of the same-spin hole. The prior is
+`ḡ = 1 − f(ℓx)²` with `x = u/λ` and `λ = ℓ/k_F`, so the argument is
+`ℓx = ℓ(u k_F/ℓ) = k_F u` — **`ℓ` cancels identically**. The prior is the same
+function of the physical separation `u`, with the same energy, for every `ℓ`
+(verified: the energy moment agrees to ten decimals across a factor of ten
+in `ℓ`).
+
+What `ℓ` sets is the length scale of the *learned correction*. This is
+deliberate: it makes the uniform-gas limit hold for **any** `ℓ`, so the network
+can never break it by driving the width. Nothing is lost — the width of the
+*total* hole is still free, expressed through a correction that can move weight
+from small to large `u` at fixed charge and on-top value.
+
+But it does mean **`ℓ` cannot calibrate an energy**: in a one-electron region
+the correction is gated off and only the `ℓ`-independent prior survives. The
+one-electron calibration therefore uses a null-space direction (a difference of
+two shell Gaussians, with zero charge, zero on-top and zero cusp) instead.
+
+The opposite-spin `λ_os` is different and genuinely physical: its cusp target
+`κ n λ_os⁴` carries the density explicitly.
+
+> `(ℓ, ΔC)` has a soft flat direction — a stretched correction with reduced
+> amplitude is nearly the same hole as an unstretched one with larger
+> amplitude. Watch `transport.scale_saturation(result)`; if
+> `saturated_fraction` climbs while the loss plateaus, raise
+> `--scale-weight-decay`.
+
 ### Assembly
 
 Coefficients are assembled as `C = C_prior + G(s,α) · Π₀[ΔC_θ]`, where
