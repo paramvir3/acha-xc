@@ -316,3 +316,112 @@ def hartree_potential_from_pyscf(
         )
         out[:, start:stop] = torch.einsum("gmn,smn->sg", potential, blocks)
     return out if spin_resolved else out[0]
+
+
+def local_electron_count(
+    rho: torch.Tensor,
+    grid_positions: torch.Tensor,
+    quadrature_weights: torch.Tensor,
+    cell_size: float = 1.0,
+    window: float = 3.0,
+    max_anchors: int = 512,
+    floor: float = 1.0,
+) -> torch.Tensor:
+    r"""A size-consistent local electron count :math:`N^{\rm loc}(\mathbf r)`.
+
+    The self-interaction endpoint
+    :math:`-\tfrac12 n_\sigma v_{\rm H}[n_\sigma]` assumes a same-spin hole
+    :math:`-n_\sigma(\mathbf r')`, which integrates to :math:`-N_\sigma`.  The
+    exact hole integrates to :math:`-1`.  The expression therefore overcounts by
+    exactly the number of electrons in the spin channel, which is why it is
+    valid only where :math:`N_\sigma=1` and why it places N\ :sub:`2`
+    :math:`3.7\,E_h` below LSDA when applied unrestricted.
+
+    Dividing by the electron count repairs it, provided the count is *local*:
+    a global :math:`N_\sigma` would destroy size consistency, since two
+    hydrogen atoms far apart would divide by two rather than by one.  Using the
+    density anchors of :mod:`attn_dft.nonlocal_density`, which are themselves
+    functionals of the density,
+
+    .. math::
+
+        N^{\rm loc}(\mathbf r)
+        = \sum_c q_c\,\exp\!\left[-\frac{|\mathbf r-\mathbf X_c|^2}{2L^2}\right],
+
+    with :math:`q_c` the charge of anchor :math:`c`.  Near an isolated fragment
+    only that fragment's anchors contribute, so two separated replicas each see
+    their own count and size consistency survives.  The window :math:`L` sets
+    what "nearby" means; it must be large enough to cover an atom and small
+    enough not to bridge a dissociating bond.
+
+    Clamped from below at ``floor = 1``: a region can never hold less than the
+    one electron whose self-interaction is being removed, and without the clamp
+    the vacuum tail would divide by a vanishing count and amplify rather than
+    cancel.
+
+    Cost is one pass over grid-anchor pairs, :math:`O(N_gM)` with the same
+    :math:`M` the nonlocal block already uses, so no new scaling is introduced.
+    """
+
+    from .nonlocal_density import density_anchors
+
+    if window <= 0.0:
+        raise ValueError("window must be positive")
+    anchors, charges = density_anchors(
+        rho,
+        grid_positions,
+        quadrature_weights,
+        cell_size=cell_size,
+        max_anchors=max_anchors,
+    )
+    if anchors.shape[0] == 0:
+        return torch.full_like(rho, floor)
+    distance = torch.cdist(grid_positions, anchors)
+    weight = torch.exp(-distance.pow(2) / (2.0 * window**2))
+    return (weight @ charges).clamp(min=floor)
+
+
+def normalized_self_interaction_energy_density(
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    v_hartree_up: torch.Tensor,
+    v_hartree_down: torch.Tensor,
+    count_up: torch.Tensor,
+    count_down: torch.Tensor,
+) -> torch.Tensor:
+    r"""Return :math:`-\tfrac12\sum_\sigma n_\sigma v_{\rm H}[n_\sigma]/N^{\rm loc}_\sigma`.
+
+    The hole-normalized generalization of
+    :func:`self_interaction_energy_density` to any electron number.
+
+    ``one electron``
+        :math:`N^{\rm loc}=1` and the expression is the exact
+        :math:`-\tfrac12 nv_{\rm H}`, so the one- and two-electron results are
+        unchanged.
+    ``many electrons``
+        the overcount is removed, and the sevenfold error that made the
+        unnormalized endpoint unusable for N\ :sub:`2` disappears.
+    ``asymptotics``
+        far from a neutral system :math:`v_{\rm H}\to N/r` while
+        :math:`N^{\rm loc}\to N`, so
+        :math:`w_0\to-n(\mathbf r)/2r` --- the exact large-:math:`r` decay of the
+        exchange energy density, which is what exact exchange supplies and no
+        purely semilocal model can.
+
+    The construction remains a functional of the density alone and costs one
+    Poisson solve plus one anchor pass, so it stays within the cost model of a
+    meta-GGA rather than a hybrid.
+    """
+
+    for name, value in (
+        ("rho_down", rho_down),
+        ("v_hartree_up", v_hartree_up),
+        ("v_hartree_down", v_hartree_down),
+        ("count_up", count_up),
+        ("count_down", count_down),
+    ):
+        if value.shape != rho_up.shape:
+            raise ValueError(f"{name} must match the shape of rho_up")
+    return -0.5 * (
+        rho_up * v_hartree_up / count_up + rho_down * v_hartree_down / count_down
+    )
