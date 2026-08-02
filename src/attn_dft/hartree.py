@@ -227,6 +227,28 @@ def single_orbital_indicator(
     closed-shell two-electron system, where it is equally exact.
     """
 
+    .. warning::
+
+       **This indicator identifies single-orbital REGIONS, not single-electron
+       SYSTEMS, and that distinction is fatal for many-electron molecules.**
+       :math:`\alpha\to0` near *every* nucleus, because the core 1s orbital
+       dominates locally.  The endpoint then fires there and applies
+       :math:`-\tfrac12\sum_\sigma n_\sigma v_{\rm H}[n_\sigma]`, in which
+       :math:`v_{\rm H}[n_\sigma]` is the potential of the *entire* spin
+       density -- seven electrons' worth in a nitrogen atom, not one orbital's.
+       Measured on N\ :sub:`2` this puts the energy 3.7 Eh below LSDA.
+
+       The construction is therefore exact only for systems that are *globally*
+       one- or two-electron (H, He, H\ :sub:`2`, and fractional occupations of
+       them), which is exactly the set the tests covered.  Applying it to a
+       many-electron molecule requires an orbital- or region-resolved Hartree
+       potential, which is what Perdew--Zunger SIC uses orbitals for; a
+       semilocal indicator cannot supply it.
+
+       Until that is resolved, ``v_hartree`` should be passed only for globally
+       one- and two-electron systems.
+    """
+
     if alpha_width <= 0.0:
         raise ValueError("alpha_width must be positive")
     return torch.exp(-(invariants["alpha"] / alpha_width).pow(2))
