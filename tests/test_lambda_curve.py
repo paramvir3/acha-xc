@@ -105,14 +105,26 @@ class CurveConstraintTests(unittest.TestCase):
             self.assertTrue(torch.all(curve >= w_inf.unsqueeze(-1) - 1.0e-15))
             self.assertTrue(torch.all(curve[:, 1:] <= curve[:, :-1] + 1.0e-15))
 
-    def test_correction_is_bounded(self):
-        """``d`` lies in ``(-1, 1)``, since both quadratures lie in ``[0, 1]``."""
+    def test_correction_is_finite(self):
+        r"""The raw difference lies in ``(-1, 1)``; the returned value is scaled.
+
+        Both quadratures lie in ``[0, 1]``, so their difference is bounded by
+        one.  The module multiplies it by a learnable output gain -- zero at
+        initialization, so an untrained model reduces exactly to LSDA -- and
+        the returned correction is therefore *not* bounded by one once that
+        gain has grown.  That is harmless: the host feeds it through
+        ``Phi = sigmoid(...)``, which keeps ``w_inf <= e_xc <= w_0`` whatever
+        the correction is.
+        """
 
         for seed in range(4):
             model, h, eta, shape = self._draw(seed)
             with torch.no_grad():
-                correction, _ = model(h, eta, shape)
-            self.assertLess(float(correction.abs().max()), 1.0)
+                correction, descent = model(h, eta, shape)
+                raw = torch.sum(
+                    model.weights * (descent - anchor_descent(shape, model.nodes)), dim=-1
+                )
+            self.assertLess(float(raw.abs().max()), 1.0)
             self.assertTrue(torch.all(torch.isfinite(correction)))
 
     def test_quadrature_bias_cancels_exactly(self):
@@ -130,6 +142,8 @@ class CurveConstraintTests(unittest.TestCase):
 
         model, h, eta, shape = self._draw(0)
         echo = Echo(embedding_dim=16, n_nodes=8).double()
+        with torch.no_grad():
+            echo.output_gain.fill_(1.0)
         echo._shape = shape
         with torch.no_grad():
             correction, _ = echo(h, eta, shape)

@@ -122,11 +122,12 @@ class LambdaCurveTransformer(nn.Module):
     is a :math:`10\times10` problem per grid point: the cost is
     :math:`O(N\,(Q+2)^2 d)` and stays linear in the grid.
 
-    The final linear layer is zero-initialized, so at initialization every
-    logit is equal, the increments are uniform, and the returned correction is
-    the difference between a uniform descent and the analytic one -- a fixed,
-    finite number that the host multiplies by a gate that is itself zero
-    wherever an exact condition applies.
+    The correction is multiplied by an output gain initialized to zero, so an
+    untrained module returns exactly zero and the host functional reduces to
+    whatever it would be with the scalar head -- which for the adiabatic
+    connection is exactly LSDA.  This is not the same as zero-initializing the
+    logit layer: a softmax of zeros is *uniform*, which is a perfectly ordinary
+    descent and gives a large correction.
     """
 
     def __init__(
@@ -168,6 +169,19 @@ class LambdaCurveTransformer(nn.Module):
         self.leftover = nn.Parameter(torch.zeros(model_dim))
         nn.init.zeros_(self.logits.weight)
         nn.init.zeros_(self.logits.bias)
+        # Zero-initialised logits do NOT give a zero correction.  A softmax of
+        # zeros is UNIFORM, s_p = 1/(Q+1), which is a uniform descent
+        # S = (0.111, 0.222, ..., 0.889) -- nothing like the analytic anchor
+        # S = (0.006, 0.028, ..., 0.201).  Since the module returns the
+        # DIFFERENCE of the two, the correction starts around 0.3 rather than
+        # zero, and an untrained host functional is then far from the LSDA it
+        # is supposed to reduce to: measured -1.68 Eh on N2, and a 522 kcal/mol
+        # atomization error before a single gradient step.
+        #
+        # The output gain fixes it in the standard way: initialised to zero, so
+        # the correction is exactly zero at initialisation whatever the softmax
+        # does, and training grows it.
+        self.output_gain = nn.Parameter(torch.zeros(()))
 
     def descent(self, h: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
         r"""Return the cumulative descent :math:`S_q`, shape ``[N, Q]``."""
@@ -212,7 +226,8 @@ class LambdaCurveTransformer(nn.Module):
 
         descent = self.descent(h, eta)
         anchor = anchor_descent(shape, self.nodes)
-        return torch.sum(self.weights * (descent - anchor), dim=-1), descent
+        correction = torch.sum(self.weights * (descent - anchor), dim=-1)
+        return self.output_gain * correction, descent
 
 
 def curve_from_descent(
