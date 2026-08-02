@@ -19,7 +19,8 @@ from attn_dft.stages import hydrogenic_one_electron_density, uniform_gas_cell
 def _randomized(mode: str, seed: int = 0) -> SemilocalACFunctional:
     torch.manual_seed(seed)
     model = SemilocalACFunctional(
-        hidden_dim=16, num_layers=1, nonlocal_mode=mode, use_dispersion=False
+        hidden_dim=16, num_layers=1, nonlocal_mode=mode,
+        use_dispersion=False, use_hartree_endpoint=True,
     ).double()
     generator = torch.Generator().manual_seed(seed)
     with torch.no_grad():

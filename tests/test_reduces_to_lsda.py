@@ -134,3 +134,68 @@ class ReducesToLSDATests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HartreeEndpointScopeTests(unittest.TestCase):
+    r"""The Hartree endpoint is valid only for globally 1- or 2-electron systems.
+
+    :math:`w_0^{\rm SIC}=-\tfrac12\sum_\sigma n_\sigma v_{\rm H}[n_\sigma]`
+    assumes the same-spin hole is :math:`-n_\sigma(\mathbf r')`, which
+    integrates to :math:`-N_\sigma`.  The exact hole integrates to :math:`-1`,
+    so the expression overcounts by exactly the number of electrons in the spin
+    channel.  No semilocal indicator can detect this, because :math:`\alpha\to0`
+    in the core of every atom, where the local 1s orbital dominates.
+    """
+
+    def test_the_endpoint_is_off_by_default(self):
+        model = SemilocalACFunctional(
+            hidden_dim=16, num_layers=1, nonlocal_mode="local", use_dispersion=False
+        ).double()
+        self.assertFalse(model.use_hartree_endpoint)
+        self.assertFalse(model.accepts_hartree_potential)
+
+    def test_supplying_the_potential_is_inert_unless_enabled(self):
+        case = _molecule_like(0)
+        potential = torch.stack(
+            [torch.rand_like(case["rho_up"]) * 5.0, torch.rand_like(case["rho_up"]) * 5.0]
+        )
+        torch.manual_seed(0)
+        model = SemilocalACFunctional(
+            hidden_dim=16, num_layers=1, nonlocal_mode="local", use_dispersion=False
+        ).double()
+        with torch.no_grad():
+            self.assertAlmostEqual(
+                float(model(**case, v_hartree=potential).xc_energy),
+                float(model(**case).xc_energy),
+                places=14,
+            )
+
+    def test_enabling_it_changes_the_answer_where_it_should(self):
+        """It must still act when switched on -- and only where alpha ~ 0.
+
+        ``_molecule_like`` deliberately has ``tau >> tau_W``, so ``alpha`` is
+        large, ``theta_SIC`` is zero and the endpoint is inert there.  That is
+        correct behaviour, not a failure: the endpoint fires only in
+        single-orbital regions.  A hydrogenic density has ``alpha = 0`` exactly.
+        """
+
+        from attn_dft.hartree import hydrogenic_hartree_potential
+        from attn_dft.stages import hydrogenic_one_electron_density
+
+        case = hydrogenic_one_electron_density(1.0, n_radial=48)
+        radius = torch.linalg.norm(case["grid_positions"], dim=-1)
+        potential = torch.stack(
+            [hydrogenic_hartree_potential(radius, 1.0), torch.zeros_like(radius)]
+        )
+        torch.manual_seed(0)
+        model = SemilocalACFunctional(
+            hidden_dim=16, num_layers=1, nonlocal_mode="local",
+            use_dispersion=False, use_hartree_endpoint=True,
+        ).double()
+        self.assertTrue(model.accepts_hartree_potential)
+        with torch.no_grad():
+            supplied = float(model(**case, v_hartree=potential).xc_energy)
+            omitted = float(model(**case).xc_energy)
+        self.assertGreater(abs(supplied - omitted), 1.0e-9)
+        # and it moves onto the exact one-electron energy
+        self.assertLess(abs(supplied + 0.3125), 1.0e-5)

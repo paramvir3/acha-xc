@@ -432,7 +432,9 @@ class SemilocalACFunctional(nn.Module):
     #: ``molecule_total_energy`` forwards ``v_hartree`` only to models that
     #: advertise this, so a dataset carrying the potential stays compatible
     #: with models that cannot use it.
-    accepts_hartree_potential = True
+    #: Set per instance from ``use_hartree_endpoint``; the training loop only
+    #: forwards ``v_hartree`` to models that advertise it.
+    accepts_hartree_potential = False
 
     def __init__(
         self,
@@ -448,6 +450,7 @@ class SemilocalACFunctional(nn.Module):
         polarization_width: float = 0.30,
         sic_alpha_width: float = 0.10,
         sic_polarization_width: float = 0.10,
+        use_hartree_endpoint: bool = False,
         use_dispersion: bool = True,
         lambda_nodes: int = 0,
         eps: float = DEFAULT_EPS,
@@ -478,6 +481,18 @@ class SemilocalACFunctional(nn.Module):
         # which is zero in double precision.
         self.sic_alpha_width = sic_alpha_width
         self.sic_polarization_width = sic_polarization_width
+        # OFF by default.  The endpoint -(1/2) sum_sigma n_sigma v_H[n_sigma]
+        # assumes the same-spin hole is -n_sigma(r'), which integrates to
+        # -N_sigma.  The exact hole integrates to -1, so the expression
+        # overcounts by exactly the number of electrons in the spin channel:
+        # sevenfold in a nitrogen atom.  It is valid only for systems that are
+        # GLOBALLY one- or two-electron, and no semilocal indicator can detect
+        # that, because alpha -> 0 in the core of every atom.  Enable it
+        # deliberately for H, He, H2 and fractional occupations of them; leave
+        # it off otherwise, where the bounded one-electron calibration of
+        # ONE_ELECTRON_ENHANCEMENT carries the same limit correctly.
+        self.use_hartree_endpoint = use_hartree_endpoint
+        self.accepts_hartree_potential = use_hartree_endpoint
         self.eps = eps
         self.nonlocal_mode = nonlocal_mode
 
@@ -592,7 +607,7 @@ class SemilocalACFunctional(nn.Module):
         # linearity of E(N) demands, so fractional-charge linearity -- provably
         # unreachable with any functional of n^{4/3} -- becomes exact, at the
         # cost of one Poisson solve that self-consistent codes already perform.
-        if v_hartree is not None:
+        if v_hartree is not None and self.use_hartree_endpoint:
             # Accept either the spin-resolved potentials, [2, N], or the total
             # potential, [N].  The total form is exact only when one spin
             # channel is empty; for a closed-shell singlet it is too large by
