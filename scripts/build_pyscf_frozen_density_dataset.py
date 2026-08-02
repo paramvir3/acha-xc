@@ -9,6 +9,8 @@ from pathlib import Path
 
 import torch
 
+from attn_dft.hartree import hartree_potential_from_pyscf
+
 from attn_dft.skala_data import (
     TAE25_RECORD_DOI,
     TAE25Molecule,
@@ -45,6 +47,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--parent-xc", default="b3lyp")
     parser.add_argument("--basis", default="def2-qzvp")
+    parser.add_argument(
+        "--no-hartree-potential",
+        action="store_true",
+        help="skip v_H; fractional-charge linearity then reverts to the f^(4/3) error",
+    )
     parser.add_argument("--grid-level", default=5, type=int)
     parser.add_argument("--limit", default=None, type=int)
     # float64 is the default: v2/v3 cancel E_pair against E_H and v4 solves
@@ -161,6 +168,15 @@ def run_parent_pyscf(
         "grid_positions": torch.as_tensor(coords.copy(), dtype=dtype),
         "quadrature_weights": torch.as_tensor(weights.copy(), dtype=dtype),
         "hf_exchange_energy": torch.tensor(hf_exchange_energy, dtype=dtype),
+        # The Hartree potential on the grid.  This is what makes
+        # fractional-charge linearity exact instead of a 46 mEh error; see
+        # attn_dft.hartree.  It is analytic in the basis (PySCF's int1e_grids
+        # contracted with the total density matrix), so no Coulomb singularity
+        # is ever quadratured, and it costs one contraction rather than the
+        # matrix triple product per spin that exact exchange needs.
+        "v_hartree": hartree_potential_from_pyscf(
+            mol, coords, dm_total, dtype=dtype
+        ) if not args.no_hartree_potential else None,
         "atom_positions": torch.as_tensor(mol.atom_coords().copy(), dtype=dtype),
         "atomic_numbers": torch.as_tensor(mol.atom_charges().copy(), dtype=torch.long),
         "charge": int(charge),
@@ -230,6 +246,7 @@ def main() -> None:
             "basis": args.basis,
             "grid_level": args.grid_level,
             "base_energy": "Ts + V_ne + J + E_nn from the parent density matrix",
+            "v_hartree": "Hartree potential on the grid; enables exact fractional charge",
             "reaction": "molecule_to_separated_neutral_atoms",
             "n_reactions": len(reactions),
             "n_molecules": len(molecules),
