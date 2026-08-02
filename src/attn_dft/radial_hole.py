@@ -578,6 +578,7 @@ def coupling_averaged_cusp_ratio(
     invariants: dict[str, torch.Tensor],
     lambda_nodes: torch.Tensor,
     lambda_weights: torch.Tensor,
+    on_top: torch.Tensor | None = None,
 ) -> torch.Tensor:
     r"""``kappa = [sum_q w_q lambda_q g_q(0)]/[sum_q w_q g_q(0)]``.
 
@@ -595,7 +596,7 @@ def coupling_averaged_cusp_ratio(
     """
 
     rs = invariants["rs"]
-    g_star = torch.reciprocal(1.0 + rs)
+    g_star = torch.reciprocal(1.0 + rs) if on_top is None else on_top
     view = (-1,) + (1,) * rs.ndim
     lam = lambda_nodes.to(dtype=rs.dtype, device=rs.device).view(view)
     weight = lambda_weights.to(dtype=rs.dtype, device=rs.device).view(view)
@@ -824,6 +825,7 @@ class LocalRadialHoleTransport(nn.Module):
         self.n_constraint_samples = n_constraint_samples
         self.constraint_range = constraint_range
         self.moment_weight = 30.0
+        self.on_top_scale = 2.0
         self._build_analytic_buffers(torch.get_default_dtype(), torch.device("cpu"))
 
         # Scaling-invariant branch: drives the hole scale and the same-spin
@@ -843,12 +845,22 @@ class LocalRadialHoleTransport(nn.Module):
         self.opposite_spin_head = nn.Linear(hidden_dim, self.n_basis)
         self.scale_head = nn.Linear(hidden_dim, 1)
         self.opposite_scale_head = nn.Linear(hidden_dim, 1)
+        # The on-top pair factor g(0).  Measured against exact FCI, the analytic
+        # prior g_* = 1/(1+r_s) is ~50% too small at equilibrium geometries and
+        # has the WRONG SIGN at dissociation: at H2 stretched to 4 a0 the exact
+        # on-top collapses towards 0.01 as the electrons localize on separate
+        # atoms, while a function of r_s alone returns 0.32 and rises.  That
+        # collapse is static correlation, and no local function of the density
+        # can see it -- so this head reads h_os, the branch that carries the
+        # nonlocal message.
+        self.on_top_head = nn.Linear(hidden_dim, 1)
         for head in (
             self.same_spin_head,
             self.same_spin_correlation_head,
             self.opposite_spin_head,
             self.scale_head,
             self.opposite_scale_head,
+            self.on_top_head,
         ):
             nn.init.zeros_(head.weight)
             nn.init.zeros_(head.bias)
@@ -1186,6 +1198,7 @@ class LocalRadialHoleTransport(nn.Module):
         invariants: dict[str, torch.Tensor],
         lam_os: torch.Tensor,
         rho_lambda_cube: torch.Tensor,
+        on_top: torch.Tensor | None = None,
     ) -> torch.Tensor:
         r"""Least-squares fit of the analytic coupling-averaged pair factor.
 
@@ -1202,7 +1215,7 @@ class LocalRadialHoleTransport(nn.Module):
         """
 
         rs = invariants["rs"]
-        g_star = torch.reciprocal(1.0 + rs)
+        g_star = torch.reciprocal(1.0 + rs) if on_top is None else on_top
         view = (-1,) + (1,) * rs.ndim
         lam_q = self.lambda_nodes.view(view)
         w_q = self.lambda_weights.view(view)
@@ -1463,7 +1476,20 @@ class LocalRadialHoleTransport(nn.Module):
         lam_os = scale_os / kf_total
 
         rho = invariants["rho"]
-        kappa = coupling_averaged_cusp_ratio(invariants, self.lambda_nodes, self.lambda_weights)
+        # g(0) is produced as a sigmoid about the analytic anchor, so it lies in
+        # (0, 1) identically -- the positivity floor and the "no more correlated
+        # than uncorrelated" ceiling both hold for any parameters -- and the
+        # head is zero-initialised, so an untrained model is exactly the old
+        # analytic prior.  The gate switches it off at the uniform gas.
+        analytic_on_top = torch.reciprocal(1.0 + invariants["rs"])
+        on_top = torch.sigmoid(
+            torch.log(analytic_on_top) - torch.log1p(-analytic_on_top)
+            + learned_gate * self.on_top_scale
+            * torch.tanh(self.on_top_head(h_os).squeeze(-1))
+        )
+        kappa = coupling_averaged_cusp_ratio(
+            invariants, self.lambda_nodes, self.lambda_weights, on_top=on_top
+        )
         constraints = {
             "uu": self._same_spin_constraints(scale["up"].pow(3)),
             "dd": self._same_spin_constraints(scale["down"].pow(3)),
@@ -1485,7 +1511,9 @@ class LocalRadialHoleTransport(nn.Module):
 
         energy_args = (rho_up, rho_down, rho, lam_up, lam_down, lam_os)
         rho_lambda_cube = rho * lam_os.pow(3)
-        opposite_seed = self._analytic_opposite_spin_seed(invariants, lam_os, rho_lambda_cube)
+        opposite_seed = self._analytic_opposite_spin_seed(
+            invariants, lam_os, rho_lambda_cube, on_top=on_top
+        )
         same_seed = {
             "uu": self._analytic_same_spin_seed(scale["up"]),
             "dd": self._analytic_same_spin_seed(scale["down"]),
