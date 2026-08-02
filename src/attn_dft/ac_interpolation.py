@@ -564,6 +564,24 @@ class SemilocalACFunctional(nn.Module):
         # sigmoid(0)*2 - 1 = 0, so the anchor starts as the pure uniform-gas
         # value and the untrained functional reduces to LSDA exactly
         self.isi_mixing = nn.Parameter(torch.zeros(()))
+        # The coupling-averaged on-top pair factor as a second candidate anchor.
+        #
+        # Phi and <g(0)> = int_0^1 g_lambda(0) dlambda are the same kind of
+        # object: dimensionless, in (0,1), tending to 1 when the electrons are
+        # uncorrelated and to 0 under strong correlation.  For the analytic
+        # prior g_lambda(0) = 1 - lambda(1 - g_*) the integral is exact,
+        #
+        #     <g(0)> = 1 - (1 - g_*)/2 = (2 + r_s) / [2 (1 + r_s)],
+        #
+        # so on its own it is a function of r_s and adds nothing.  What makes it
+        # informative is the nonlocal correction: FCI shows the exact on-top
+        # collapses towards 0.01 at H2/4a0 while any function of r_s returns
+        # 0.32 and rises, and that collapse is static correlation.
+        self.on_top_head = nn.Linear(hidden_dim, 1)
+        nn.init.zeros_(self.on_top_head.weight)
+        nn.init.zeros_(self.on_top_head.bias)
+        self.on_top_mixing = nn.Parameter(torch.zeros(()))
+        self.on_top_scale = 2.0
         self.dispersion = LearnedDampedDispersion() if use_dispersion else None
 
     def forward(
@@ -741,6 +759,19 @@ class SemilocalACFunctional(nn.Module):
                     quadrature_weights=quadrature_weights,
                     damping=damping,
                 )
+
+        # The on-top anchor, built from h so that it carries the nonlocal
+        # message, bounded in (0,1) by the sigmoid and zero-initialised so the
+        # untrained functional is unchanged.
+        analytic_on_top = torch.reciprocal(1.0 + invariants["rs"])
+        coupling_averaged = 0.5 * (1.0 + analytic_on_top)
+        safe_ot = coupling_averaged.clamp(1.0e-6, 1.0 - 1.0e-6)
+        logit_on_top = (
+            torch.log(safe_ot) - torch.log1p(-safe_ot)
+            + self.on_top_scale * torch.tanh(self.on_top_head(h).squeeze(-1))
+        )
+        mix_ot = torch.sigmoid(self.on_top_mixing) * 2.0 - 1.0
+        logit_anchor = logit_anchor + gate * mix_ot * (logit_on_top - logit_uniform)
 
         # The interpolation field is gated by G *and* by (1 - theta_1): the
         # uniform gas must return LSDA and a one-electron region must return the
