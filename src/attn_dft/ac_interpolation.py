@@ -95,7 +95,7 @@ from .radial_hole import (
     inhomogeneity_gate,
     semilocal_invariants,
 )
-from .hartree import self_interaction_energy_density
+from .hartree import self_interaction_energy_density, single_orbital_indicator
 from .lambda_curve import LambdaCurveTransformer
 from .sce import (
     correlation_strength,
@@ -593,12 +593,29 @@ class SemilocalACFunctional(nn.Module):
         # unreachable with any functional of n^{4/3} -- becomes exact, at the
         # cost of one Poisson solve that self-consistent codes already perform.
         if v_hartree is not None:
-            if v_hartree.shape != rho.shape:
-                raise ValueError("v_hartree must match the density grid")
-            theta_sic = one_electron_indicator(
-                invariants, self.sic_alpha_width, self.sic_polarization_width
-            )
-            w0 = w0 + theta_sic * (self_interaction_energy_density(rho, v_hartree) - w0)
+            # Accept either the spin-resolved potentials, [2, N], or the total
+            # potential, [N].  The total form is exact only when one spin
+            # channel is empty; for a closed-shell singlet it is too large by
+            # exactly a factor of two, so the spin-resolved input is required
+            # for two-electron exactness.
+            if v_hartree.ndim == 2 and v_hartree.shape[0] == 2:
+                if v_hartree.shape[1] != rho.shape[0]:
+                    raise ValueError("v_hartree must match the density grid")
+                v_up, v_down = v_hartree[0], v_hartree[1]
+            elif v_hartree.shape == rho.shape:
+                # legacy/one-electron: the whole density sits in one channel
+                v_up, v_down = v_hartree, v_hartree
+            else:
+                raise ValueError("v_hartree must have shape [N] or [2, N]")
+            # The gate is alpha alone.  alpha = 0 says the occupied orbitals are
+            # all proportional -- a single spatial orbital -- which is true both
+            # for one electron and for a two-electron singlet.  Demanding
+            # |zeta| = 1 as well would switch the exact endpoint off for He, H2
+            # and every closed-shell two-electron system, where it is equally
+            # exact.
+            theta_sic = single_orbital_indicator(invariants, self.sic_alpha_width)
+            exact = self_interaction_energy_density(rho_up, rho_down, v_up, v_down)
+            w0 = w0 + theta_sic * (exact - w0)
         w_inf = sce_energy_density(rho, calibration=self.sce_calibration, eps=self.eps)
         theta = one_electron_indicator(
             invariants, self.alpha_width, self.polarization_width
