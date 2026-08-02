@@ -56,7 +56,8 @@ class TrainingWiringTests(unittest.TestCase):
         """
 
         model = SemilocalACFunctional(
-            hidden_dim=16, num_layers=1, nonlocal_mode="local", use_dispersion=False
+            hidden_dim=16, num_layers=1, nonlocal_mode="local",
+            use_dispersion=False, use_hartree_endpoint=True,
         ).double()
         record = _record()
         stripped = dict(record)
