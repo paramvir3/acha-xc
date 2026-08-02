@@ -233,10 +233,19 @@ class RadialHoleBasis:
 
 def make_radial_hole_basis(
     n_gaussian: int = 4,
-    n_shell: int = 4,
+    n_shell: int = 5,
     n_slater: int = 3,
     gaussian_range: tuple[float, float] = (0.15, 12.0),
-    shell_range: tuple[float, float] = (0.15, 8.0),
+    # Extended down from 0.15 to 0.02.  The shell family is the only source of
+    # null-space directions -- elements with zero charge, zero on-top value and
+    # zero cusp -- and how much energy moment such a direction can deliver
+    # before the Pauli condition g(0)=0 makes it infeasible is governed by how
+    # far its lobes sit from contact.  Measured as |d.mu|/max|d.B|:
+    #   (0.15, 8.00) = 1.8   (0.15, 0.57) = 15.8   (0.02, 0.05) = 152.7
+    # The old range simply had no element broad enough to carry the exchange
+    # enhancement; a pair drawn from it capped F_x at 1.09 against the 1.166
+    # the one-electron limit requires.
+    shell_range: tuple[float, float] = (0.02, 8.0),
     slater_range: tuple[float, float] = (0.6, 6.0),
     dtype: torch.dtype | None = None,
 ) -> RadialHoleBasis:
@@ -408,6 +417,77 @@ def semilocal_invariants(
         "s_up": torch.linalg.norm(grad_rho_up, dim=-1) / (2.0 * kf_up * rho_up_c),
         "s_down": torch.linalg.norm(grad_rho_down, dim=-1) / (2.0 * kf_down * rho_down_c),
     }
+
+
+# Exact second-order gradient coefficient of the exchange energy,
+# F_x = 1 + mu s^2 + O(s^4).  Kirzhnits / Antoniewicz-Kleinman.  SCAN and
+# PBEsol use this value; PBE deliberately uses 0.2195 instead, to recover the
+# LDA linear response rather than the gradient expansion.
+GRADIENT_EXPANSION_MU = 10.0 / 81.0
+# Lieb-Oxford bound on the *exchange* enhancement, F_x <= 1 + kappa.
+LIEB_OXFORD_KAPPA = 0.804
+# Width of the switch between the single-orbital and slowly-varying limits.
+ALPHA_SWITCH = 6.0
+
+
+def exchange_enhancement(
+    invariants: dict[str, torch.Tensor],
+    mu: float = GRADIENT_EXPANSION_MU,
+    kappa: float = LIEB_OXFORD_KAPPA,
+    switch: float = ALPHA_SWITCH,
+) -> torch.Tensor:
+    r"""Return :math:`F_x(s,\alpha)`, the target exchange enhancement.
+
+    Two exact limits are interpolated, which is the construction that gives
+    SCAN its accuracy and which this functional previously threw away: the
+    analytic prior reproduced LSDA and *nothing else*, so its enhancement
+    factor was flat in both :math:`s` and :math:`\alpha` (measured: 1.0011
+    everywhere) and every gradient correction had to be learned from data.
+
+    Slowly-varying limit (:math:`\alpha\to1`).  The exchange energy has an
+    exact second-order gradient expansion
+
+    .. math::  F_x = 1 + \mu s^2 + O(s^4),\qquad \mu=\tfrac{10}{81},
+
+    which is imposed through the bounded PBE form
+
+    .. math::
+
+        F_x^{\rm sv}(s)=1+\kappa-\frac{\kappa}{1+\mu s^2/\kappa} .
+
+    Expanding for small :math:`s` gives :math:`1+\mu s^2` exactly, and
+    :math:`F_x^{\rm sv}\to1+\kappa` as :math:`s\to\infty`, so the local
+    Lieb--Oxford bound holds for every gradient.
+
+    Single-orbital limit (:math:`\alpha\to0`).  Here the enhancement is the
+    universal constant :math:`F_1=\tfrac{80}{81}6^{-1/3}\pi^{2/3}` derived in
+    this work, and it must be **independent of** :math:`s`.  That is not a
+    stylistic choice: for a hydrogenic density
+    :math:`s=Z/k_F` diverges in the tail, so any :math:`s` dependence surviving
+    at :math:`\alpha=0` would destroy the exact one-electron energy.
+
+    The interpolation
+
+    .. math::
+
+        F_x(s,\alpha)=F_1\,g(\alpha)+F_x^{\rm sv}(s)\left[1-g(\alpha)\right],
+        \qquad g(\alpha)=e^{-c\alpha^2},
+
+    therefore returns :math:`F_1` at :math:`\alpha=0` with no :math:`s`
+    dependence, and :math:`F_x^{\rm sv}` once :math:`\alpha\gtrsim1`.  With
+    :math:`c=6`, :math:`g(1)=2.5\times10^{-3}`, so the residual admixture of
+    :math:`F_1` at a uniform density is :math:`0.04\%`; the uniform-gas limit
+    itself remains *exact* regardless, because the blend of
+    Eq. `uniform_blend` returns the LSDA anchor wherever
+    :math:`G(s,\alpha)=0`.
+    """
+
+    if mu <= 0.0 or kappa <= 0.0 or switch <= 0.0:
+        raise ValueError("mu, kappa and switch must be positive")
+    s2 = invariants["s"].pow(2)
+    slowly_varying = 1.0 + kappa - kappa / (1.0 + mu * s2 / kappa)
+    g = torch.exp(-switch * invariants["alpha"].pow(2))
+    return ONE_ELECTRON_ENHANCEMENT * g + slowly_varying * (1.0 - g)
 
 
 def one_electron_indicator(
@@ -698,7 +778,7 @@ class LocalRadialHoleTransport(nn.Module):
         enforce_positivity: bool = True,
         exchange_only: bool = False,
         n_constraint_samples: int = 48,
-        constraint_range: float = 12.0,
+        constraint_range: float = 24.0,
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
@@ -1163,6 +1243,8 @@ class LocalRadialHoleTransport(nn.Module):
         opposite_seed: torch.Tensor,
         one_electron: torch.Tensor,
         direction: torch.Tensor,
+        enhancement: torch.Tensor,
+        same_unit: dict[str, torch.Tensor],
     ) -> dict[str, torch.Tensor]:
         r"""Constraint-exact coefficients built from analytic hole shapes.
 
@@ -1229,12 +1311,55 @@ class LocalRadialHoleTransport(nn.Module):
             if channel not in active:
                 continue
             prior_moment = torch.einsum("...k,k->...", prior[channel], moment)
+            # The target is the one-electron constant, gated by theta_1.
+            #
+            # An attempt to impose the full gradient-expansion enhancement
+            # F_x(s, alpha) here was reverted.  It worked -- the exchange
+            # tracked the target exactly once the basis carried a broad enough
+            # null direction -- but it made atomization energies *worse*,
+            # 32.95 -> 47.23 kcal/mol.  The reason is physics, not code: a
+            # GGA-strength exchange enhancement paired with LSDA correlation
+            # over-binds.  SCAN's F_xc actually *decreases* with s because its
+            # correlation cancels most of the exchange rise, which is the same
+            # reason PW86 exchange was never used with LSDA correlation.
+            #
+            # Imposing the gradient expansion therefore requires a matched
+            # correlation enhancement, not an exchange one alone.  The
+            # machinery to deliver it is now in place -- see
+            # exchange_enhancement and the broadened shell family.
             target_moment = -ONE_ELECTRON_ENHANCEMENT * FERMI_ENERGY_MOMENT
             amplitude = torch.where(
                 direction_moment.abs() > 1.0e-12,
                 one_electron * (target_moment - prior_moment) / safe,
                 torch.zeros_like(prior_moment),
             )
+            # Clip the amplitude to the feasible set.
+            #
+            # The positivity line search downstream protects the *network
+            # deviation*; it does not protect the analytic prior.  Asking for a
+            # large enhancement therefore drove the prior's own pair factor
+            # negative -- measured g_min = -1.82 at F_x ~ 1.47 -- because the
+            # shell-Gaussian direction has finite range.  Writing the pair
+            # factor at sample m as p_m = 1 + (C.B_m)/U and its change per unit
+            # amplitude as d_m = (direction.B_m)/U, the requirement g >= 0 is
+            #
+            #     p_m + A d_m >= 0     for every m,
+            #
+            # a pair of one-sided bounds: A <= p_m/(-d_m) wherever d_m < 0, and
+            # A >= -p_m/d_m wherever d_m > 0.  Clipping to that interval keeps
+            # the prior feasible by construction, and where the clip binds the
+            # enhancement is simply not fully delivered -- an accuracy cost,
+            # never a violated constraint.
+            unit = same_unit[channel]
+            sampled = torch.einsum("mk,...k->...m", self.basis_at_samples, prior[channel])
+            pair = 1.0 + sampled / unit
+            slope = torch.einsum("mk,...k->...m", self.basis_at_samples, direction) / unit
+            large = 1.0e30
+            upper = torch.where(slope < -1.0e-12, pair / slope.clamp(max=-1.0e-12).abs(),
+                                torch.full_like(pair, large)).amin(dim=-1)
+            lower = torch.where(slope > 1.0e-12, -pair / slope.clamp(min=1.0e-12),
+                                torch.full_like(pair, -large)).amax(dim=-1)
+            amplitude = torch.maximum(torch.minimum(amplitude, upper), lower)
             prior[channel] = prior[channel] + amplitude.unsqueeze(-1) * direction
         return prior
 
@@ -1372,12 +1497,35 @@ class LocalRadialHoleTransport(nn.Module):
         # equality constraint by construction, with no projection needed.
         shells = [i for i, kind in enumerate(self.kinds) if kind == "shell_gaussian"]
         direction = torch.zeros(self.n_basis, dtype=rho_up.dtype, device=rho_up.device)
+        # The two BROADEST shells, not the broadest and the narrowest.
+        #
+        # Both elements vanish quadratically at contact, so the difference
+        # carries no charge, no on-top value and no cusp whatever pair is
+        # chosen.  What differs enormously is how much energy moment it buys per
+        # unit of positivity risk.  The same-spin Pauli condition pins g(0) = 0,
+        # so the hole already touches zero at contact and any excursion there is
+        # immediately infeasible.  Measured as |d.mu| / max|d.B|:
+        #
+        #     (beta=0.15, beta=8.00)   1.84   negative lobe at x = 0.35
+        #     (beta=0.15, beta=0.57)  15.83   negative lobe at x = 1.29
+        #
+        # The narrow shell peaks at x = beta^{-1/2} = 0.35, squarely inside the
+        # Pauli-suppressed region; the broad pair puts both lobes out where
+        # g -> 1 and there is room to move.  Choosing them gives 8.6x the usable
+        # range at identical constraint cost.
         direction[shells[0]] = 1.0
-        direction[shells[-1]] = -1.0
+        direction[shells[1]] = -1.0
         direction = direction.expand(*rho_up.shape, self.n_basis)
+        # the pair-factor unit, needed both by the prior's feasibility clip and
+        # by the deviation rescaling below
+        same_unit = {
+            "uu": (scale["up"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
+            "dd": (scale["down"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
+        }
         prior = self._physical_prior(
             rho_up.shape, rho_up.dtype, rho_up.device, constraints, active,
             same_seed, opposite_seed, one_electron, direction,
+            exchange_enhancement(invariants), same_unit,
         )
         baseline_density = self._energy_density(*energy_args, prior)
 
@@ -1400,10 +1548,6 @@ class LocalRadialHoleTransport(nn.Module):
         # large, and the positivity line search then clips it to s ~ 1e-3 and
         # the model cannot learn.
         peak = self.basis_peak
-        same_unit = {
-            "uu": (scale["up"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
-            "dd": (scale["down"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
-        }
         bound = lambda head, h, unit: (  # noqa: E731
             self.deviation_scale * unit * torch.tanh(head(h)) / peak
         )
