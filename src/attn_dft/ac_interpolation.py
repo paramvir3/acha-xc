@@ -165,6 +165,18 @@ class ACInterpolationResult:
     lower_bound_residual: torch.Tensor
     upper_bound_residual: torch.Tensor
 
+    @property
+    def total_xc_energy(self) -> torch.Tensor:
+        """Alias for :attr:`xc_energy`.
+
+        ``attn_dft.training.molecule_total_energy`` reads ``total_xc_energy``
+        from whatever the model returns, which is the name
+        :class:`~attn_dft.energy.XCResult` uses.  Exposing it here lets the
+        adiabatic-connection functionals be trained by the existing loop with
+        no special casing.
+        """
+
+        return self.xc_energy
 
 class ACInterpolationFunctional(nn.Module):
     r"""Learn one bounded scalar field between two exactly known endpoints.
@@ -417,6 +429,10 @@ class SemilocalACFunctional(nn.Module):
 
     uses_external_hartree = False
     requires_exchange_energy_density = False
+    #: ``molecule_total_energy`` forwards ``v_hartree`` only to models that
+    #: advertise this, so a dataset carrying the potential stays compatible
+    #: with models that cannot use it.
+    accepts_hartree_potential = True
 
     def __init__(
         self,

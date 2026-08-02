@@ -176,3 +176,54 @@ def hartree_energy(
     r""":math:`U[n]=\tfrac12\int n\,v_{\rm H}`."""
 
     return 0.5 * torch.sum(rho * v_hartree * quadrature_weights)
+
+
+def hartree_potential_from_pyscf(
+    mol,
+    coords,
+    dm,
+    chunk_size: int = 512,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> torch.Tensor:
+    r"""Exact :math:`v_{\rm H}` on a grid, from a PySCF density matrix.
+
+    .. math::
+
+        v_{\rm H}(\mathbf r)=\sum_{\mu\nu}D_{\mu\nu}
+        \int\frac{\chi_\mu(\mathbf r')\chi_\nu(\mathbf r')}
+                 {|\mathbf r-\mathbf r'|}\,\mathrm d\mathbf r'
+        = \sum_{\mu\nu}D_{\mu\nu}V_{\mu\nu}(\mathbf r),
+
+    with :math:`V` PySCF's ``int1e_grids``.  This is analytic in the basis --
+    no quadrature of the Coulomb singularity is involved -- and it is the same
+    integral :mod:`attn_dft.exx` uses, so the two share a cost model.  Here it
+    is contracted with the *total* density matrix rather than with each spin
+    block, which makes it far cheaper than exact exchange: one contraction
+    instead of a matrix triple product per spin.
+
+    ``dm`` may be a single matrix or a ``[2, n_ao, n_ao]`` spin pair, which is
+    summed.
+    """
+
+    import numpy as np
+
+    device = torch.device(device)
+    coords = np.asarray(coords)
+    density = np.asarray(dm)
+    if density.ndim == 3:
+        density = density.sum(axis=0)
+    if density.ndim != 2:
+        raise ValueError("dm must be [n_ao, n_ao] or [2, n_ao, n_ao]")
+    total = torch.as_tensor(density, dtype=dtype, device=device)
+
+    out = torch.zeros(coords.shape[0], dtype=dtype, device=device)
+    for start in range(0, coords.shape[0], chunk_size):
+        stop = min(start + chunk_size, coords.shape[0])
+        potential = torch.as_tensor(
+            np.asarray(mol.intor("int1e_grids", grids=coords[start:stop])),
+            dtype=dtype,
+            device=device,
+        )
+        out[start:stop] = torch.einsum("gmn,mn->g", potential, total)
+    return out

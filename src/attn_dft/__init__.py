@@ -12,6 +12,7 @@ from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
 from .lambda_curve import LambdaCurveTransformer, curve_from_descent
 from .nonlocal_density import DensityAnchoredNonlocalBlock, density_anchors
 from .hartree import (
+    hartree_potential_from_pyscf,
     hartree_energy,
     hartree_potential_direct,
     hydrogenic_hartree_potential,
@@ -121,6 +122,7 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "hartree_potential_from_pyscf",
     "LambdaCurveTransformer",
     "curve_from_descent",
     "DensityAnchoredNonlocalBlock",

@@ -109,6 +109,13 @@ def molecule_total_energy(
     }
     if "hf_exchange_energy" in record and record["hf_exchange_energy"] is not None:
         kwargs["hf_exchange_energy"] = _float_tensor(record["hf_exchange_energy"], device, dtype)
+    # The Hartree potential on the grid.  Supplying it turns fractional-charge
+    # linearity from a 46 mEh error into an exact condition (see attn_dft.hartree),
+    # so it is forwarded whenever the dataset carries it and the model accepts it.
+    if record.get("v_hartree") is not None and getattr(
+        model, "accepts_hartree_potential", False
+    ):
+        kwargs["v_hartree"] = _float_tensor(record["v_hartree"], device, dtype)
     output = model(**kwargs)
     base_energy = _float_tensor(record["base_energy"], device, dtype)
     return base_energy + output.total_xc_energy

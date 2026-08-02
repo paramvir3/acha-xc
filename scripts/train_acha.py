@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHARadialHoleFunctional
+from attn_dft import ACHARadialHoleFunctional, SemilocalACFunctional
 from attn_dft.training import (
     evaluate_reactions,
     split_reactions,
@@ -32,7 +32,22 @@ def _loss_name(value: str) -> str:
     raise argparse.ArgumentTypeError("loss must be one of: weighted, mse, mae")
 
 
-def build_model(args: argparse.Namespace) -> ACHARadialHoleFunctional:
+def build_model(args: argparse.Namespace) -> torch.nn.Module:
+    if args.architecture == "semilocal-ac":
+        # The adiabatic-connection functional: constraint-exact semilocal
+        # exchange as the lambda -> 0 endpoint, the strictly-correlated-electron
+        # limit as lambda -> infinity, and a bounded interpolation between them.
+        # With v_hartree in the dataset it is exact for fractional charge.
+        return SemilocalACFunctional(
+            hidden_dim=args.hidden_dim,
+            num_layers=args.num_layers,
+            nonlocal_mode=args.nonlocal_mode,
+            attention_cutoff=args.attention_cutoff,
+            gate_scale=args.gate_scale,
+            deviation_scale=args.deviation_scale,
+            use_dispersion=not args.no_dispersion,
+            lambda_nodes=args.lambda_nodes,
+        )
     return ACHARadialHoleFunctional(
         hidden_dim=args.hidden_dim,
         num_layers=args.num_layers,
@@ -49,11 +64,13 @@ def build_model(args: argparse.Namespace) -> ACHARadialHoleFunctional:
 
 
 def checkpoint_payload(
-    model: ACHARadialHoleFunctional, args: argparse.Namespace, epoch: int
+    model: torch.nn.Module, args: argparse.Namespace, epoch: int
 ) -> dict:
     return {
         "state_dict": model.state_dict(),
-        "model": "ACHARadialHoleFunctional",
+        "model": type(model).__name__,
+        "architecture": args.architecture,
+        "lambda_nodes": args.lambda_nodes,
         "epoch": epoch,
         "dtype": args.dtype,
         "hidden_dim": args.hidden_dim,
@@ -102,7 +119,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--exchange-only", action="store_true")
     parser.add_argument("--patience", default=0, type=int,
                         help="stop after this many epochs without validation improvement (0 = off)")
-    parser.add_argument("--nonlocal-mode", default="attf", choices=["attf", "local"])
+    parser.add_argument(
+        "--architecture", default="hole", choices=["hole", "semilocal-ac"],
+        help="'hole' is the radial-hole functional; 'semilocal-ac' is the "
+             "adiabatic-connection functional, which additionally uses v_hartree "
+             "when the dataset provides it",
+    )
+    parser.add_argument(
+        "--lambda-nodes", default=0, type=int,
+        help="semilocal-ac only: >0 replaces the scalar interpolation head with "
+             "a transformer over the coupling constant, on this many nodes",
+    )
+    parser.add_argument(
+        "--nonlocal-mode", default="attf", choices=["attf", "density", "local"],
+        help="'density' anchors attention on the density rather than on nuclei, "
+             "which keeps E_xc a functional of n alone",
+    )
     parser.add_argument("--attention-cutoff", default=4.0, type=float)
     parser.add_argument("--no-dispersion", action="store_true")
     parser.add_argument("--n-coupling-nodes", default=3, choices=[1, 2, 3, 4], type=int)
