@@ -310,8 +310,9 @@ class EndpointSanityTests(unittest.TestCase):
         with torch.no_grad():
             for seed in range(4):
                 result = _randomized(seed)(**case)
-                self.assertLessEqual(float(result.exchange_energy_density.max()), 0.0)
-                self.assertLessEqual(float(result.xc_energy_density.max()), 0.0)
+                # machine zero on vacuum points
+                self.assertLessEqual(float(result.exchange_energy_density.max()), 1.0e-14)
+                self.assertLessEqual(float(result.xc_energy_density.max()), 1.0e-14)
                 self.assertLessEqual(float(result.xc_energy), 0.0)
 
 
