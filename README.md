@@ -113,6 +113,42 @@ The opposite-spin `λ_os` is different and genuinely physical: its cusp target
 > `saturated_fraction` climbs while the loss plateaus, raise
 > `--scale-weight-decay`.
 
+### Spin scaling, and what each branch may read
+
+Exchange is diagonal in spin, so it decomposes exactly:
+
+```text
+E_x[n↑, n↓] = Σ_σ E_x^σ[n_σ]     (equivalently  = ½(E_x[2n↑] + E_x[2n↓]) )
+```
+
+That forces the architecture. **A same-spin channel may read only its own spin.**
+It is fed `(s_σ, α_σ)` with `α_σ = (τ_σ − τ_W,σ)/τ_unif,σ`, and its hole scale,
+shape deviation and one-electron calibration are gated by spin-resolved gates.
+The **correlation branch** keeps the total-density `s`, `α`, `r_s`, `ζ` — correct
+there, because opposite-spin correlation is not a one-spin object.
+
+Two further steps were needed for the relation to hold *exactly*:
+
+- **The uniform-gas blend is applied per channel.** A single
+  `e = G·e_hole + (1−G)·e_anchor` multiplies an energy already summed over
+  channels by a total-density gate, and no such product decomposes:
+  ```text
+  e = Σ_σ [ G_σ e^σσ + (1−G_σ) e_x^S,σ ] + [ G e^os + (1−G)(e_anchor − e_x^S) ]
+  ```
+  The uniform-gas limit is untouched — every gate vanishes there and this
+  collapses to `e_anchor` identically.
+- **Lieb–Oxford is capped per spin**, as `½·LO(2e_σ, 2n_σ)` — by the
+  spin-scaling relation itself this is the same enhancement bound applied to one
+  spin, and no weaker than the total cap.
+
+> The strong-coupling bound `e_xc ≥ w_∞` is irreducibly a total-density
+> statement and **cannot** be spin-resolved. In exchange-only mode it is
+> redundant — the AC functional consuming `w_0` imposes it on the interpolated
+> energy — so it is skipped there.
+
+Result, against a spin-Slater control returning exactly zero: **≤ 1.7e-16** over
+four parameter draws and three densities, from **4.7** before.
+
 ### Assembly
 
 Coefficients are assembled as `C = C_prior + G(s,α) · Π₀[ΔC_θ]`, where
