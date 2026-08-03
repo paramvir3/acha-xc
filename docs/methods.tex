@@ -1861,6 +1861,156 @@ single runs drawn from that distribution. No architectural claim here rests on
 fewer than three paired seeds, and the paired difference is the only statistic
 quoted.
 
+\section{How the functional is trained}
+\label{sec:how_trained}
+
+This section describes the training procedure in ordinary language, because the
+procedure is as much a part of the method as the equations are.
+
+\subsection{The problem, stated plainly}
+
+A functional is not used once. It is used inside a self-consistent loop: the
+functional produces a potential, the potential produces new orbitals, the
+orbitals produce a new density, and the cycle repeats until nothing changes.
+Training must therefore produce a functional that is accurate \emph{at the
+density it itself generates}, which is a harder requirement than being accurate
+at some density handed to it.
+
+Doing that naively is very expensive. One would have to run a full
+self-consistent calculation for every training example at every optimization
+step, and differentiate through the whole loop. The three stages below avoid
+that, each solving one part of the problem.
+
+\subsection{Stage 1: conditions with no data at all}
+
+The first stage uses densities whose exchange--correlation energy is known in
+closed form --- hydrogenic one-electron densities and uniform gas cells. No
+reference calculation is needed, because the answer is a formula.
+
+Two remarks matter here. First, most of the exact conditions in this work are
+\emph{not} trained at this stage; they hold by construction for any parameter
+values and are merely \emph{verified}. Optimizing an identity can only inject
+noise. Second, the one genuinely fitted condition is fractional-spin constancy,
+which is a real degree of freedom that no projection imposes.
+
+\subsection{Stage 2: reaction energies at a fixed density}
+
+The second stage is ordinary regression. A conventional functional --- B3LYP by
+default, following common practice for machine-learned functionals --- provides
+a density and orbitals for every molecule. Everything except the
+exchange--correlation energy is computed once from that fixed density: the
+kinetic energy, the electron--nucleus attraction, the classical
+electron--electron repulsion and the nuclear repulsion. Their sum is stored as
+$E_{\rm base}$, and the total energy of a molecule is then
+\begin{equation}
+  E_{\rm total} = E_{\rm base} + E_{\rm xc}^\theta[n],
+  \label{eq:total_from_base}
+\end{equation}
+with every parameter $\theta$ confined to the second term. Training is then a
+single forward pass per molecule, with no self-consistent loop anywhere.
+
+The loss is on \emph{reaction} energies, not total energies. High-accuracy
+wavefunction methods are far more reliable for differences than for absolute
+energies, so fitting total energies would partly fit the reference method's own
+error.
+
+\subsection{Stage 3: the model's own densities}
+
+Stage 2 never asks the model to produce a good density. A functional can be
+accurate at a B3LYP density while being poor inside its own self-consistent
+loop, with an error in the energy quietly cancelling an error in the density.
+The third stage closes that gap by training on self-consistent densities the
+model generates itself.
+
+The reason this is affordable is worth spelling out. Write the converged energy
+as $E(\theta)=E[n_\theta;\theta]$, where $n_\theta$ is the self-consistent
+density of the current model. Differentiating,
+\begin{equation}
+  \frac{\mathrm dE}{\mathrm d\theta}
+  = \underbrace{\frac{\partial E}{\partial\theta}\bigg|_{n}}_{\text{explicit}}
+  + \underbrace{\int\frac{\delta E}{\delta n(\rr)}
+      \frac{\partial n(\rr)}{\partial\theta}\,\dd\rr}_{\text{implicit}} .
+  \label{eq:scf_derivative}
+\end{equation}
+At self-consistency the Kohn--Sham solution makes the total energy
+\emph{stationary} with respect to exactly the density variations that
+occupied-orbital rotations can generate, and every $\partial n/\partial\theta$
+is such a variation. The implicit term therefore vanishes, and
+\begin{equation}
+  \frac{\mathrm dE}{\mathrm d\theta}
+  = \frac{\partial E}{\partial\theta}\bigg|_{n=n_\theta} .
+  \label{eq:scf_derivative_final}
+\end{equation}
+This is the same argument that makes Hellmann--Feynman forces cheap. In
+practice: converge the self-consistent field, freeze the resulting density, and
+differentiate the energy with respect to the parameters at that frozen density.
+The cost of one training step is one self-consistent calculation plus one
+ordinary forward and backward pass --- not one backward pass per iteration of
+the loop.
+
+Equation~\eqref{eq:scf_derivative_final} is exact only \emph{at} convergence, so
+a loosely converged calculation leaves a residual implicit term first order in
+the density error. Reactions involving any species that failed to converge are
+therefore discarded rather than used.
+
+\subsection{What the network is asked to predict}
+
+It is worth restating how little the network outputs. In the
+adiabatic-connection form it produces a single number per grid point, the
+interpolation field $\Phi\in(0,1)$ of Eq.~\eqref{eq:ac_functional}, together
+with a small number of bounded corrections: the hole shape deviation, the hole
+width, the on-top pair factor of Sec.~\ref{sec:ontop}, and the weights mixing
+the candidate anchors. Every one of these is passed through a bounded map ---
+a sigmoid or a hyperbolic tangent --- and multiplied by gates that vanish where
+the physics is already known. The exact limits are imposed by construction; the
+uncertain interpolation between them is what is learned.
+
+\section{Computational cost}
+\label{sec:cost}
+
+The functional is evaluated at every point of the integration grid, so the
+question that matters is how the cost grows with the number of grid points.
+Measured on a four-atom system with a grid refined from four thousand to
+sixty-four thousand points, and fitting a straight line through the logarithms:
+
+\begin{center}
+\begin{tabular}{lrrrrr}
+\hline
+configuration & $4$k & $16$k & $64$k & exponent \\
+\hline
+radial hole, local                & $51$ & $132$ & $492$  & $0.83$ \\
+radial hole, atom-centred attention & $83$ & $250$ & $815$  & $0.83$ \\
+interpolation, local              & $49$ & $158$ & $687$  & $0.95$ \\
+interpolation, coupling transformer & $78$ & $253$ & $819$ & $0.87$ \\
+interpolation, density anchors    & $116$& $400$ & $1511$ & $0.95$ \\
+\hline
+\end{tabular}
+\end{center}
+
+Times in milliseconds. An exponent of one is linear; the values below one
+reflect fixed costs being amortized as the grid grows, not sublinear work. The
+functional therefore scales linearly in the grid, which is the same complexity
+class as any semilocal approximation, and the overall cost of a calculation
+remains dominated by the cubic matrix algebra of the self-consistent loop.
+
+The density-anchored variant was initially measured at an exponent of $1.26$.
+That was not algorithmic. Its cost is $O(N_gM)$ with $M$ the number of anchors,
+and $M$ is bounded by the volume of the molecule rather than by the density of
+the grid --- refining the grid of a hydrogen atom from $144$ to $576$ points
+moves $M$ from $34$ to $40$ and no further. What broke was the implementation,
+which built the whole $N_g\times M\times K$ kernel at once: about a gigabyte at
+sixty-four thousand points, far outside cache. Accumulating in chunks made it
+$2.8$ times faster at that size and restored the measured exponent to $0.95$.
+
+Two honest remarks on the constant factor. The density-anchored variant places
+its anchors on occupied cells, capped at $512$, where an atom-centred scheme
+would place one per nucleus --- typically five to twenty. The two have the same
+scaling and the former has the larger prefactor, which is the price of a model
+that reads only the density. And the functional derivative, obtained here by
+automatic differentiation, accounts for between $53$ and $69$ per cent of the
+cost of a self-consistent step; a hand-coded potential would recover most of
+that, and is not attempted in this work.
+
 \section{Limitations}
 \label{sec:limitations}
 
@@ -1908,6 +2058,16 @@ generalize beyond that set. This is the same restriction the
 self-interaction-correction literature states as exactness for one-electron
 densities and for collections of non-overlapped, spin-polarized one-electron
 densities.
+
+Two design choices are recorded as unvalidated rather than justified. The
+density-anchored nonlocal block reads only the density, which keeps
+$E_{\rm xc}$ a functional of $n$ alone and extends to systems with no nuclei,
+but it costs roughly twice an atom-centred scheme and no ablation has shown it
+more accurate. And the logarithmic feature map, motivated by the saturation of
+the bounded maps --- the derivative of $s^2/(1+s^2)$ is $2\times10^{-3}$ at
+$s=10$, so a network cannot distinguish $s=10$ from $s=20$ --- failed its
+three-seed test, favouring the logarithm in only one seed of three. Both remain
+available as options and neither is the default.
 
 Nothing in this work has been trained on a production dataset. The atomization
 energies quoted in Sec.~\ref{sec:ontop} come from a ten-molecule set with

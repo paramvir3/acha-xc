@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 128 tests total.
+initialization. 136 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -334,6 +334,79 @@ spread**.
 > this project were reported as improvements and retracted, both because they
 > rested on single runs. No claim here rests on fewer than three paired seeds.
 > `experiments/ablate_ontop_anchor_ac.py` is the harness.
+
+## How training works
+
+Three stages. Each solves one part of the problem, and none differentiates
+through the SCF loop.
+
+**Stage 1 — conditions with no data.** Hydrogenic and uniform-gas densities,
+whose XC energy is a formula. Conditions that hold *by construction* are
+verified, not fitted — optimising an identity only injects noise. The one
+genuinely fitted condition is fractional-spin constancy.
+
+**Stage 2 — reaction energies at a fixed density.** A conventional functional
+(B3LYP by default) supplies densities and orbitals. Everything except XC is
+computed once from that density and stored as `base_energy`, so
+
+```text
+E_total = E_base + E_xc[n; theta]
+```
+
+with all parameters in the second term. One forward pass per molecule, no SCF.
+The loss is on **reaction** energies, because wavefunction references are far
+more accurate for differences than for absolutes.
+
+**Stage 3 — the model's own densities.** Stage 2 never asks the model to produce
+a good density, so an energy error can quietly cancel a density error. Writing
+`E(theta) = E[n_theta; theta]`:
+
+```text
+dE/dtheta = (dE/dtheta)|_n  +  ∫ (dE/dn)(dn/dtheta)
+```
+
+At self-consistency the Kohn–Sham solution makes E **stationary** against
+exactly the density variations orbital rotations can generate, so the second
+term vanishes. Converge the SCF, freeze the density, differentiate w.r.t. the
+parameters. **One SCF plus one ordinary backward pass — not one per iteration.**
+Exact only at convergence, so unconverged species are discarded.
+
+### What the network actually predicts
+
+Very little. In the AC form it emits one number per grid point — the
+interpolation field `Φ ∈ (0,1)` — plus a few bounded corrections (hole shape,
+hole width, on-top factor, anchor mixing weights). Every one passes through a
+sigmoid or tanh and is multiplied by gates that vanish where the physics is
+known. **Exact limits are imposed; only the interpolation between them is
+learned.**
+
+## Cost
+
+Time in ms, 4 atoms, grid refined 4k → 64k; exponent is the log-log slope.
+
+| configuration | 4k | 16k | 64k | exponent |
+| --- | --- | --- | --- | --- |
+| radial hole, local | 51 | 132 | 492 | 0.83 |
+| radial hole, atom attention | 83 | 250 | 815 | 0.83 |
+| interpolation, local | 49 | 158 | 687 | 0.95 |
+| interpolation, λ-transformer | 78 | 253 | 819 | 0.87 |
+| interpolation, density anchors | 116 | 400 | 1511 | 0.95 |
+
+**Linear in the grid** — the same complexity class as any semilocal functional;
+overall cost stays dominated by the cubic SCF matrix algebra. Exponents below 1
+are fixed-cost amortisation, not sublinear work.
+
+> The density-anchored mode first measured 1.26. That was **not** algorithmic:
+> cost is `O(N·M)` with `M` bounded by molecular volume, not grid density
+> (refining an H atom 144→576 points moves M 34→40→40). The implementation was
+> building the whole `[N, M, K]` kernel — ~1 GB at 64k. Chunking gave 2.8× and
+> restored the exponent.
+
+Two honest caveats on the *constant*: density anchors cap at 512 cells where an
+atom-centred scheme uses one per nucleus (5–20), so same scaling, larger
+prefactor — the price of reading only the density. And the functional derivative
+is autograd, accounting for **53–69%** of an SCF step; a hand-coded potential
+would recover most of that and is not attempted here.
 
 ## Install and test
 
