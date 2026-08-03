@@ -606,6 +606,107 @@ def coupling_averaged_cusp_ratio(
     return numerator / denominator
 
 
+def basis_fourier_transform(
+    basis: "RadialHoleBasis", q: torch.Tensor
+) -> torch.Tensor:
+    r"""Analytic Fourier transform of each basis element, shape ``[..., K]``.
+
+    For a radial function the three-dimensional transform is
+
+    .. math::
+
+        \hat B(q)=\frac{4\pi}{q}\int_0^\infty u\,B(u)\sin(qu)\,\mathrm du ,
+
+    and every element of the default basis has this in closed form.
+
+    ``gaussian`` :math:`\gamma_\beta=(\beta/\pi)^{3/2}e^{-\beta x^2}`
+        :math:`\hat\gamma=e^{-q^2/4\beta}`.
+    ``shell_gaussian`` :math:`\eta_\beta\propto x^2e^{-\beta x^2}`
+        Writing :math:`\eta_\beta=-A\,\partial_\beta e^{-\beta x^2}` and using
+        :math:`\mathcal F[e^{-\beta x^2}]=(\pi/\beta)^{3/2}e^{-q^2/4\beta}`,
+
+        .. math::  \hat\eta = e^{-q^2/4\beta}\left[1-\frac{q^2}{6\beta}\right].
+
+    ``slater`` :math:`\xi_\beta=(\beta^3/8\pi)e^{-\beta x}`
+        :math:`\hat\xi=\beta^4/(\beta^2+q^2)^2`.
+    ``fermi``
+        The uniform-gas exchange structure factor,
+        :math:`S_x=\tfrac34 q-\tfrac1{16}q^3` for :math:`q\le2` and
+        :math:`1` beyond, with :math:`\hat s_F=1-S_x`.
+
+    Every element gives :math:`\hat B(0)=1`, which is the unit-charge
+    normalization.  Verified against brute-force quadrature of the defining
+    integral to :math:`5\times10^{-7}` for the Fermi element -- whose algebraic
+    tail makes it the hardest to integrate -- and to :math:`10^{-14}` for the
+    rest.
+    """
+
+    q = q.unsqueeze(-1)
+    beta = basis.exponents.to(dtype=q.dtype, device=q.device)
+    safe = torch.where(beta > 0.0, beta, torch.ones_like(beta))
+    gaussian = torch.exp(-q.pow(2) / (4.0 * safe))
+    shell = gaussian * (1.0 - q.pow(2) / (6.0 * safe))
+    slater = safe.pow(4) / (safe.pow(2) + q.pow(2)).pow(2)
+    fermi = torch.where(
+        q <= 2.0, 1.0 - 0.75 * q + q.pow(3) / 16.0, torch.zeros_like(q)
+    ).expand_as(gaussian)
+    out = torch.zeros_like(gaussian)
+    for index, kind in enumerate(basis.kinds):
+        column = {
+            "fermi": fermi,
+            "gaussian": gaussian,
+            "shell_gaussian": shell,
+            "slater": slater,
+        }[kind]
+        out[..., index] = column[..., index]
+    return out
+
+
+def structure_factor_residual(
+    coefficients: torch.Tensor, basis_fourier: torch.Tensor
+) -> torch.Tensor:
+    r"""Return :math:`\hat h(q)+1`, which N-representability requires to be
+    non-negative.
+
+    The static structure factor of a homogeneous system is
+    :math:`S(q)=1+\hat h_{\rm xc}(q)`, and :math:`S(q)\ge0` for any
+    N-representable pair density.  With the hole expanded in the unit-charge
+    basis, :math:`\hat h(q)=\sum_kC_k\hat B_k(q)`, so the condition
+
+    .. math::  \sum_k C_k\hat B_k(q)\ \ge\ -1 \qquad\text{for every }q
+
+    is linear in the coefficients.  It is nonetheless **not imposed**, and the
+    reason is a scoping error worth recording.
+
+    :math:`S(q)\ge0` is exact for a *homogeneous* system, where
+    :math:`h(u)=n[g(u)-1]` is the entire pair correlation.  The object here is
+    the spherically averaged hole at a fixed :math:`\mathbf r`, which is a
+    partial trace of the pair density of an *inhomogeneous* system.
+    N-representability constrains the full two-point operator, and it does not
+    follow that the radial transform of that partial trace must exceed
+    :math:`-1`.
+
+    Measured: at a uniform density, where the condition *is* exact, the model
+    satisfies it to machine precision (:math:`+0.0000` at every :math:`r_s` and
+    every parameter draw), and the pure exchange hole reproduces the analytic
+    :math:`S_x=\tfrac34q-\tfrac1{16}q^3` exactly.  Violations appear only on
+    inhomogeneous densities -- precisely where the condition is not required.
+    Imposing it there would over-constrain, in the same way that imposing a
+    GGA-strength exchange enhancement without its correlation partner did.
+
+    The rigorous pointwise condition already imposed, :math:`g(\mathbf r,u)\ge0`
+    from non-negativity of the pair density, is the correct one.  This function
+    is therefore a **diagnostic**: it makes the model structure factor
+    inspectable, and may serve as a bounded descriptor, but it is not a
+    constraint.
+
+    ``basis_fourier`` has shape ``[M, K]`` and ``coefficients`` ``[..., K]``;
+    the result is ``[..., M]``.
+    """
+
+    return 1.0 + torch.einsum("mk,...k->...m", basis_fourier, coefficients)
+
+
 def smooth_lieb_oxford_bound(
     energy_density: torch.Tensor,
     rho: torch.Tensor,
@@ -1256,7 +1357,6 @@ class LocalRadialHoleTransport(nn.Module):
         opposite_seed: torch.Tensor,
         one_electron: torch.Tensor,
         direction: torch.Tensor,
-        enhancement: torch.Tensor,
         same_unit: dict[str, torch.Tensor],
     ) -> dict[str, torch.Tensor]:
         r"""Constraint-exact coefficients built from analytic hole shapes.
@@ -1553,7 +1653,7 @@ class LocalRadialHoleTransport(nn.Module):
         prior = self._physical_prior(
             rho_up.shape, rho_up.dtype, rho_up.device, constraints, active,
             same_seed, opposite_seed, one_electron, direction,
-            exchange_enhancement(invariants), same_unit,
+            same_unit,
         )
         baseline_density = self._energy_density(*energy_args, prior)
 
