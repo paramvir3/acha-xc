@@ -10,6 +10,12 @@ analytic.
 
 from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
 from .lambda_curve import LambdaCurveTransformer, curve_from_descent
+from .scf_training import (
+    SelfConsistentRecord,
+    self_consistent_reaction_loss,
+    self_consistent_record,
+    self_consistent_total_energy,
+)
 from .nonlocal_density import DensityAnchoredNonlocalBlock, density_anchors
 from .hartree import (
     hartree_potential_from_pyscf,
@@ -122,6 +128,10 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "SelfConsistentRecord",
+    "self_consistent_reaction_loss",
+    "self_consistent_record",
+    "self_consistent_total_energy",
     "hartree_potential_from_pyscf",
     "LambdaCurveTransformer",
     "curve_from_descent",
