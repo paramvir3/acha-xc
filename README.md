@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 136 tests total.
+initialization. 139 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -32,6 +32,7 @@ initialization. 136 tests total.
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
 | exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `0` with attention on; `2.3e-5` once the Lieb–Oxford cap is applied |
 | spin-label symmetry | `0` |
+| **spin scaling `E_x[n↑,n↓] = ½(E_x[2n↑]+E_x[2n↓])`** | **VIOLATED** — `2e-3` untrained, order 1 trained |
 | **fractional charge `E_xc[f·n_1s] = -f²·5Z/16`** | `0.003 mEh` with `v_hartree` (`46 mEh` without) |
 | **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.05 mEh` (quadrature); spread over parameter draws `< 1e-6 mEh` |
 | **AC bounds `w_∞ ≤ e_xc ≤ w_0`** | `≥ 0` pointwise |
