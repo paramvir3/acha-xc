@@ -79,7 +79,6 @@ WIGNER_PER_ELECTRON = 0.89593
 def sce_energy_density(
     rho: torch.Tensor,
     calibration: str = "wigner",
-    eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
     r"""Local strong-coupling energy density :math:`w_\infty(\mathbf r)`.
 
@@ -99,6 +98,16 @@ def sce_energy_density(
     coefficient = PC_COEFFICIENT
     if calibration == "wigner":
         coefficient *= WIGNER_PER_ELECTRON / PC_PER_ELECTRON
+    # No eps parameter.  It used to take one and ignore it, so callers wrote
+    # eps=self.eps believing they controlled the vacuum behaviour of the
+    # strong-coupling limit; changing it by twenty-seven orders of magnitude
+    # changed nothing.  Wiring it through to screened_power is NOT the fix and
+    # was tried: the callers' eps is DEFAULT_EPS = 1e-7, the clamp used for the
+    # semilocal invariants, whereas screened_power's floor is the vacuum
+    # density 1e-30.  Raising the floor by twenty-three orders of magnitude
+    # zeroes w_infty across the density tail and produces NaN inside an SCF.
+    # The two epsilons are different physical quantities and the argument was
+    # simply wrong; it is removed rather than connected.
     return -coefficient * screened_power(rho, 4.0 / 3.0)
 
 

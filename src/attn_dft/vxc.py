@@ -64,7 +64,6 @@ def grid_functional_derivatives(
     hf_exchange_energy: torch.Tensor | float | None = None,
     create_graph: bool = False,
     energy_component: str = "total_xc_energy",
-    eps: float = DEFAULT_EPS,
 ) -> GridFunctionalDerivatives:
     """Differentiate a full-grid ACHA-XC energy with respect to MGGA variables.
 

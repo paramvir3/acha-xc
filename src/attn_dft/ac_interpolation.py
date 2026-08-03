@@ -272,7 +272,7 @@ class ACInterpolationFunctional(nn.Module):
         )
         rho = rho_up + rho_down
         w0 = exchange_energy_density
-        w_inf = sce_energy_density(rho, calibration=self.sce_calibration, eps=self.eps)
+        w_inf = sce_energy_density(rho, calibration=self.sce_calibration)
 
         # In a one-electron region the two endpoints coincide exactly at -E_H.
         # The local SCE model does not know the electron number, so it is faded
@@ -657,7 +657,7 @@ class SemilocalACFunctional(nn.Module):
             theta_sic = single_orbital_indicator(invariants, self.sic_alpha_width)
             exact = self_interaction_energy_density(rho_up, rho_down, v_up, v_down)
             w0 = w0 + theta_sic * (exact - w0)
-        w_inf = sce_energy_density(rho, calibration=self.sce_calibration, eps=self.eps)
+        w_inf = sce_energy_density(rho, calibration=self.sce_calibration)
         theta = one_electron_indicator(
             invariants, self.alpha_width, self.polarization_width
         )
