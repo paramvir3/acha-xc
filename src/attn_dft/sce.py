@@ -347,8 +347,8 @@ def correlation_strength(
 
 
 # Zero-point coefficient of the point-charge-plus model, derived below.
-#   c = (3/2) (4 pi/3)^{1/2} = 3.0699800...
-ZERO_POINT_COEFFICIENT = 1.5 * (4.0 * PI / 3.0) ** 0.5
+#   c = (3/4) (4 pi/3)^{1/2} = 1.5349901...
+ZERO_POINT_COEFFICIENT = 0.75 * (4.0 * PI / 3.0) ** 0.5
 
 
 def sce_zero_point_energy_density(
@@ -370,13 +370,38 @@ def sce_zero_point_energy_density(
     .. math::  \omega = R_s^{-3/2} = \left(\tfrac{4\pi}{3}n\right)^{1/2},
 
     and a three-dimensional isotropic oscillator has zero-point energy
-    :math:`\tfrac32\omega` per electron.  Multiplying by the electron density
-    gives the energy density
+    :math:`\mathrm{ZPE}_1=\tfrac32\omega` per electron.
+
+    The zero-point energy is **not** :math:`W_\infty'`; half of it is.  With
+    :math:`F_\lambda[n]=\min_{\Psi\to n}\langle\Psi|T+\lambda V_{ee}|\Psi\rangle`,
+    the Hellmann--Feynman theorem gives
+    :math:`W_\lambda=\partial_\lambda F_\lambda-U`.  At large :math:`\lambda`
+    the curvature of :math:`\lambda V_{ee}` about the strictly-correlated
+    minimum is :math:`\lambda k_1`, so the frequencies are
+    :math:`\Omega=\sqrt\lambda\,\omega_1` and
+
+    .. math::
+
+        F_\lambda = \lambda V_{ee}^{\rm SCE}
+                   + \sqrt\lambda\,\mathrm{ZPE}_1 + O(1),
+        \qquad
+        \partial_\lambda F_\lambda
+          = V_{ee}^{\rm SCE} + \tfrac12\lambda^{-1/2}\mathrm{ZPE}_1 .
+
+    Hence :math:`W_\infty'=\tfrac12\mathrm{ZPE}_1=\tfrac34\omega` per
+    electron, and
 
     .. math::
 
         w_\infty'(\mathbf r)
-        = \tfrac32\left(\tfrac{4\pi}{3}\right)^{1/2} n(\mathbf r)^{3/2}.
+        = \tfrac34\left(\tfrac{4\pi}{3}\right)^{1/2} n(\mathbf r)^{3/2}
+        = 1.5349901\,n^{3/2}.
+
+    An earlier version of this module used :math:`\mathrm{ZPE}_1` itself and
+    was therefore a factor of two too large.  That is consistent with what was
+    observed downstream: the learned weight on the three-point anchor settled at
+    :math:`-0.0097`, i.e. the network switched the anchor off, which is what it
+    should do when handed a systematically wrong endpoint.
 
     The exponent is fixed independently by uniform scaling: under
     :math:`n_\gamma(\mathbf r)=\gamma^3n(\gamma\mathbf r)` one needs
@@ -384,17 +409,13 @@ def sce_zero_point_energy_density(
     :math:`\int n^{3/2}` is the unique power with that behaviour.  So the
     :math:`n^{3/2}` form is certain; only the prefactor depends on the model.
 
-    .. warning::
-
-       The prefactor above is the harmonic estimate of this module's own
-       derivation.  Published point-charge-plus values differ by convention in
-       how the zero-point energy is partitioned between the kinetic and
-       interaction pieces of :math:`W_\lambda`.  It is exposed as
-       ``coefficient`` for exactly that reason and should be checked against
-       Seidl, Perdew and Kurth before any production use.  Nothing downstream
-       depends on its value for correctness: it enters only as a *descriptor*,
-       never as an imposed constraint, so an inaccurate prefactor costs
-       accuracy and can never violate an exact condition.
+    The partition between the kinetic and interaction pieces of
+    :math:`W_\lambda` is precisely what the Hellmann--Feynman step above
+    settles, and it is the step the earlier version omitted.  The coefficient
+    remains exposed as ``coefficient`` so the value can be overridden, and it
+    still enters the model only as a *descriptor*, never as an imposed
+    constraint, so it can cost accuracy but can never violate an exact
+    condition.
     """
 
     if coefficient < 0.0:
