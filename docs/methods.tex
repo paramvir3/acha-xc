@@ -563,11 +563,18 @@ which is spin-resolved Slater exchange~\cite{Dirac1930,Slater1951} exactly.
 The analytic priors reproduce exchange exactly but only approximate the
 uniform-gas correlation energy. The energy is therefore interpolated towards
 the local spin-density approximation with the same gate that switches off the
-neural deviation:
+neural deviation. The interpolation is applied \emph{term by term} rather than
+to the summed energy density, for the reason given in
+Sec.~\ref{sec:spin_scaling}: a single gate built from the total density,
+multiplying an energy already summed over channels, cannot decompose over spin
+and would destroy Eq.~\eqref{eq:oliver_perdew}. Writing the three additive
+contributions of Eq.~\eqref{eq:energy_terms} as $e^{\sigma\sigma}$ and
+$e^{\rm os}$,
 \begin{equation}
-  e_{\rm xc} \leftarrow
-  e_{\rm xc} + \left[1-G(s,\alpha)\right]
-  \left(e_{\rm xc}^{\rm LSDA} - e_{\rm xc}\right),
+  e_{\rm xc}=\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
+    +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]
+  +\Big[G\,e^{\rm os}
+    +\left(1-G\right)\left(e_{\rm xc}^{\rm LSDA}-e_x^{\rm S}\right)\Big],
   \label{eq:uniform_blend}
 \end{equation}
 with $e^{\rm LSDA}_{\rm xc}$ built from Slater exchange and Perdew--Zunger
@@ -791,7 +798,10 @@ the shape still leaves the energy free, and measured errors of $44$ to
 $490$~m$E_h$ survive.
 
 One asymmetry deserves emphasis. The uniform-gas blend of
-Eq.~\eqref{eq:uniform_blend} keeps the \emph{ungated} $G$, not $G_{\rm net}$.
+Eq.~\eqref{eq:uniform_blend} keeps the \emph{ungated} gate, not
+$G_{\rm net}$ --- the spin-resolved $G_\sigma$ on the same-spin brackets and
+the total $G$ on the opposite-spin one, but in neither case the factor
+$1-\theta_1$.
 The reason is quantitative: at a uniform density $\alpha=1$, and
 Eq.~\eqref{eq:one_electron_indicator} gives
 $\theta_1=e^{-(1/0.3)^2}=1.4945\times10^{-5}$, which is small but not zero.
@@ -991,12 +1001,12 @@ in the density and bounded in $(0,1]$.
 The block above is not free to feed every part of the model, and getting this
 wrong costs an exact condition.
 
-The scaling branch drives the hole scale $\ell$ and the same-spin exchange
+The same-spin branch drives the hole scale $\ell$ and the same-spin exchange
 shape, and those two together carry uniform coordinate scaling,
 Eq.~\eqref{eq:uniform_scaling}. The nonlocal message measures distances in bohr
 against a fixed cutoff, so under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$ it is not
 covariant: the molecule shrinks while the cutoff does not. Adding it to the
-scaling branch violates $E_x[n_\gamma]=\gamma E_x[n]$ by $6\%$, measured on an
+same-spin branch violates $E_x[n_\gamma]=\gamma E_x[n]$ by $6\%$, measured on an
 inhomogeneous many-electron density with every other part of the model exact to
 $10^{-16}$.
 
@@ -1152,7 +1162,7 @@ respect exchange scaling.
 
 Raw descriptors are unbounded, which makes a network hard to train and easy to
 extrapolate badly. Each is therefore squashed into $[0,1]$ or $[-1,1]$ by a
-M\"obius map, giving the five-component \emph{scaling feature vector}
+M\"obius map, giving the five-component \emph{correlation feature vector}
 \begin{equation}
   \bm x_\sigma=\left(
     \frac{s^2}{1+s^2},\;
@@ -1163,8 +1173,16 @@ M\"obius map, giving the five-component \emph{scaling feature vector}
   \right),
   \label{eq:features}
 \end{equation}
-and the six-component \emph{correlation feature vector}
-$\bm y_\sigma=(\bm x_\sigma,\;r_s/(1+r_s))$. The maps are monotone and
+to which the correlation branch appends the density scale, giving
+$\bm y_\sigma=(\bm x_\sigma,\;r_s/(1+r_s))$.
+
+Equation~\eqref{eq:features} is used \emph{only} by the branches that drive
+correlation and the opposite-spin channel. Its entries $s$, $\alpha$ and
+$\zeta$ are built from the total density, which is appropriate there ---
+correlation is a genuinely two-spin object --- but fatal for a same-spin
+channel, which must read one spin alone if exchange is to decompose. The
+same-spin branch therefore uses the two-component vector of
+Eq.~\eqref{eq:spin_features} instead. The maps are monotone and
 invertible, so no information is discarded --- only its range is controlled. The
 correlation branch is the only place $r_s$ appears, because correlation
 genuinely is not scaling covariant while exchange is.
@@ -1187,9 +1205,17 @@ functional derivative $\delta E_{\rm xc}/\delta n$ is needed for
 self-consistency, and a ReLU network has a discontinuous derivative that shows
 up as noise in the potential.
 
-Two encoders are used: a \emph{scaling branch} fed by $\bm x_\sigma$, which
-drives the hole width and the same-spin exchange shape, and a \emph{correlation
-branch} fed by $\bm y_\sigma$.
+Two encoders are used, and what each may read is dictated by the physics rather
+than by convenience. The \emph{same-spin branch} drives the hole width
+$\ell_\sigma$ and the same-spin shape --- both of which enter
+$E_x^\sigma$ --- and is fed the two-component vector of
+Eq.~\eqref{eq:spin_features}, which contains only that spin's own invariants.
+The \emph{correlation branch} drives the opposite-spin channel and is fed
+$\bm y_\sigma$, which may and should contain the total-density quantities,
+because correlation between opposite spins is not a one-spin object. The
+asymmetry is not a design preference: exchange decomposes over spin exactly and
+correlation does not, and Sec.~\ref{sec:spin_scaling} shows what happens when
+the same-spin branch is allowed to see the other spin.
 
 \subsection{Spin-label symmetry, imposed by averaging}
 
