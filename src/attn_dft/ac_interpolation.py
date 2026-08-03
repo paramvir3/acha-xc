@@ -453,6 +453,7 @@ class SemilocalACFunctional(nn.Module):
         use_hartree_endpoint: bool = False,
         use_dispersion: bool = True,
         lambda_nodes: int = 0,
+        feature_map: str = "mobius",
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
@@ -495,6 +496,9 @@ class SemilocalACFunctional(nn.Module):
         self.accepts_hartree_potential = use_hartree_endpoint
         self.eps = eps
         self.nonlocal_mode = nonlocal_mode
+        if feature_map not in {"mobius", "log"}:
+            raise ValueError('feature_map must be "mobius" or "log"')
+        self.feature_map = feature_map
 
         # Upper endpoint: the constraint-exact semilocal exchange hole.
         self.exchange = LocalRadialHoleTransport(
@@ -512,6 +516,7 @@ class SemilocalACFunctional(nn.Module):
             # Phi that must know about the environment.
             nonlocal_block=None,
             exchange_only=True,
+            feature_map=feature_map,
             # Both bounds stay ON.  An earlier version disabled them on the
             # grounds that "the AC bounds below are stronger", which is wrong:
             # w_inf_eff <= e_xc <= w_0 is stated *relative to* w_0 and says
@@ -729,8 +734,12 @@ class SemilocalACFunctional(nn.Module):
             rs = invariants["rs"]
             features = torch.cat(
                 [
-                    bounded_scaling_features(invariants, swap=swap),
-                    (rs / (1.0 + rs)).unsqueeze(-1),
+                    bounded_scaling_features(
+                        invariants, swap=swap, feature_map=self.feature_map
+                    ),
+                    (
+                        torch.log1p(rs) if self.feature_map == "log" else rs / (1.0 + rs)
+                    ).unsqueeze(-1),
                     eta.unsqueeze(-1),
                     phi_isi.unsqueeze(-1),
                 ],

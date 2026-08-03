@@ -531,7 +531,11 @@ def inhomogeneity_gate(invariants: dict[str, torch.Tensor], scale: float = 4.0) 
     return torch.clamp(1.0 - torch.exp(-scale * measure), min=0.0, max=1.0)
 
 
-def bounded_scaling_features(invariants: dict[str, torch.Tensor], swap: bool = False) -> torch.Tensor:
+def bounded_scaling_features(
+    invariants: dict[str, torch.Tensor],
+    swap: bool = False,
+    feature_map: str = "mobius",
+) -> torch.Tensor:
     r"""Scaling-*invariant* bounded descriptors, shape ``[..., 5]``.
 
     Every entry lies in ``[-1,1]``, so the first network layer is well
@@ -546,6 +550,31 @@ def bounded_scaling_features(invariants: dict[str, torch.Tensor], swap: bool = F
     sd2 = invariants["s_down"].pow(2)
     first, second = (sd2, su2) if swap else (su2, sd2)
     zeta = -invariants["zeta"] if swap else invariants["zeta"]
+    if feature_map == "log":
+        # log(1 + s^2) rather than s^2/(1 + s^2).
+        #
+        # The Moebius map is bounded, which is convenient, but it saturates:
+        # its derivative is 2s/(1+s^2)^2, which is 1.5e-2 at s = 5 and 2.0e-3 at
+        # s = 10, so a network cannot distinguish s = 10 from s = 20.  Molecular
+        # density tails routinely reach s > 5, and that is exactly where the
+        # exchange enhancement has to do its work.  The logarithm has derivative
+        # 2s/(1+s^2), a hundredfold larger at s = 10, and still grows only as
+        # 2 log s so the input stays well scaled.  Skala log-transforms its
+        # inputs for the same reason.
+        #
+        # Both maps are functions of s^2 and alpha alone, so uniform coordinate
+        # scaling invariance -- the property this branch exists to protect -- is
+        # untouched either way.
+        return torch.stack(
+            [
+                torch.log1p(s2),
+                (1.0 - alpha) / (1.0 + alpha),
+                zeta,
+                torch.log1p(first),
+                torch.log1p(second),
+            ],
+            dim=-1,
+        )
     return torch.stack(
         [
             s2 / (1.0 + s2),
@@ -559,7 +588,9 @@ def bounded_scaling_features(invariants: dict[str, torch.Tensor], swap: bool = F
 
 
 def bounded_correlation_features(
-    invariants: dict[str, torch.Tensor], swap: bool = False
+    invariants: dict[str, torch.Tensor],
+    swap: bool = False,
+    feature_map: str = "mobius",
 ) -> torch.Tensor:
     r"""Scaling features plus the bounded density scale ``r_s/(1+r_s)``.
 
@@ -568,8 +599,14 @@ def bounded_correlation_features(
     """
 
     rs = invariants["rs"]
+    density_scale = (
+        torch.log1p(rs) if feature_map == "log" else rs / (1.0 + rs)
+    )
     return torch.cat(
-        [bounded_scaling_features(invariants, swap=swap), (rs / (1.0 + rs)).unsqueeze(-1)],
+        [
+            bounded_scaling_features(invariants, swap=swap, feature_map=feature_map),
+            density_scale.unsqueeze(-1),
+        ],
         dim=-1,
     )
 
@@ -878,6 +915,7 @@ class LocalRadialHoleTransport(nn.Module):
         enforce_sce_bound: bool = True,
         sce_calibration: str = "wigner",
         enforce_positivity: bool = True,
+        feature_map: str = "mobius",
         exchange_only: bool = False,
         n_constraint_samples: int = 48,
         constraint_range: float = 24.0,
@@ -917,6 +955,9 @@ class LocalRadialHoleTransport(nn.Module):
         self.enforce_lieb_oxford = enforce_lieb_oxford
         self.enforce_sce_bound = enforce_sce_bound
         self.sce_calibration = sce_calibration
+        if feature_map not in {"mobius", "log"}:
+            raise ValueError('feature_map must be "mobius" or "log"')
+        self.feature_map = feature_map
         self.enforce_positivity = enforce_positivity
         self.exchange_only = exchange_only
         self.eps = eps
@@ -1510,9 +1551,11 @@ class LocalRadialHoleTransport(nn.Module):
 
         h_scale, h_corr = {}, {}
         for order, swap in (("up", False), ("down", True)):
-            h_scale[order] = self.scaling_encoder(bounded_scaling_features(invariants, swap))
+            h_scale[order] = self.scaling_encoder(
+                bounded_scaling_features(invariants, swap, self.feature_map)
+            )
             h_corr[order] = self.correlation_encoder(
-                bounded_correlation_features(invariants, swap)
+                bounded_correlation_features(invariants, swap, self.feature_map)
             )
         if self.nonlocal_block is not None and not self.exchange_only:
             if grid_positions is None or atom_positions is None:
