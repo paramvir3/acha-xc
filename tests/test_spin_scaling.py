@@ -97,72 +97,55 @@ class SpinScalingTests(unittest.TestCase):
         )
         self.assertAlmostEqual(mixed, reference, places=14)
 
-    def test_the_untrained_functional_violates_it_slightly(self):
-        """0.6 per cent with the network heads at zero.
+    def test_the_untrained_functional_satisfies_it(self):
+        """Machine precision with the network heads at zero."""
 
-        Reduced from the original defect but not eliminated; see
-        :meth:`test_the_residual_violation_is_the_blend_gate`.
+        self.assertLess(_relative_violation(_model(), _case()), 1.0e-12)
+
+    def test_an_active_network_still_satisfies_it(self):
+        r"""Machine precision for arbitrary parameters.
+
+        This is the condition, and it now holds identically rather than
+        approximately.  Three ingredients were needed, each following from the
+        fact that the exchange hole is diagonal in spin and so
+        :math:`E_x=\sum_\sigma E_x^\sigma[n_\sigma]` exactly.
+
+        First, everything driving a same-spin channel reads only that spin:
+        the features are :math:`(s_\sigma,\alpha_\sigma)` with
+        :math:`\alpha_\sigma=(\tau_\sigma-\tau_{W,\sigma})/\tau_{{\rm unif},\sigma}`,
+        and the hole scale, shape deviation and one-electron calibration are all
+        gated by a spin-resolved gate.  On its own this reduced the violation
+        from ``4.7`` to ``0.31``.
+
+        Second, the uniform-gas blend is applied **per channel**,
+
+        .. math::
+
+            e = \sum_\sigma\Big[G_\sigma h_\sigma
+                + (1-G_\sigma)e_x^{{\rm S},\sigma}\Big]
+              + \Big[G\,h_{\rm os} + (1-G)\big(e_{\rm anchor}-e_x^{\rm S}\big)\Big],
+
+        rather than once on the summed energy density.  A single gate built from
+        the total density multiplying an already-summed energy cannot decompose.
+        The uniform-gas limit is untouched, since every gate vanishes there and
+        the expression collapses to ``e_anchor`` exactly.
+
+        Third, the Lieb--Oxford cap is applied per spin as
+        :math:`\tfrac12\,\mathrm{LO}(2e_\sigma,2n_\sigma)`, which by the
+        spin-scaling relation itself is the same enhancement definition while
+        remaining a functional of one spin; and the strong-coupling bound, which
+        is irreducibly a total-density statement, is skipped in exchange-only
+        mode where it is redundant -- the host adiabatic-connection functional
+        imposes :math:`e_{\rm xc}\ge w_\infty` on the interpolated energy.
         """
 
-        violation = _relative_violation(_model(), _case())
-        self.assertGreater(violation, 1.0e-4)
-        self.assertLess(violation, 2.0e-2)
+        violations = [_relative_violation(_model(seed), _case()) for seed in range(4)]
+        self.assertLess(max(violations), 1.0e-12)
 
-    def test_an_active_network_violates_it_grossly(self):
-        r"""Order unity once the parameters are non-trivial.
+    def test_it_holds_for_several_independent_densities(self):
+        """Not an accident of one random draw."""
 
-        The cause is structural, not a coding error:
-        :func:`attn_dft.radial_hole.bounded_scaling_features` supplies ``s``,
-        ``alpha`` and ``zeta``, every one of which is built from the **total**
-        density.  The same-spin coefficients of the up channel therefore depend
-        on the down density, and the sum does not decompose.
-
-        Repairing it means feeding each same-spin channel only its own spin's
-        invariants -- ``s_sigma`` and a spin-resolved ``alpha_sigma`` -- which is
-        an architectural change, not a patch.
-        """
-
-        violations = [_relative_violation(_model(seed), _case()) for seed in range(3)]
-        self.assertGreater(max(violations), 0.01)
-        # was up to 4.7 before the same-spin channels were spin-resolved
-        self.assertLess(max(violations), 1.0)
-
-    def test_the_residual_violation_is_the_blend_gate(self):
-        r"""What remains, and why it is not yet fixed.
-
-        Everything *driving* a same-spin channel is now a functional of that
-        spin alone: the features are ``(s_sigma, alpha_sigma)``, the hole scale
-        and shape deviation are gated by a spin-resolved gate, and the
-        one-electron calibration uses a spin-resolved indicator.  That took the
-        violation from ``4.7`` to ``0.31`` at the worst seed.
-
-        The remainder is the uniform-gas blend
-        ``e = G e_hole + (1 - G) e_anchor``.  Both ``e_hole`` and ``e_anchor``
-        decompose over spin, but ``G`` is built from the total density and
-        multiplies an energy density already summed over channels, so the
-        product does not decompose.  Removing it requires blending per channel,
-        which is a restructuring of the energy assembly rather than a
-        substitution, and is not attempted here.
-
-        The Lieb-Oxford cap and the strong-coupling bound share the same defect
-        but are *not* the cause: disabling both leaves the violation at
-        ``0.310`` against ``0.308``.
-        """
-
-        from attn_dft.radial_hole import inhomogeneity_gate, same_spin_gate
-
-        case = _case()
-        from attn_dft.radial_hole import semilocal_invariants
-
-        invariants = semilocal_invariants(
-            case["rho_up"], case["rho_down"], case["grad_rho_up"],
-            case["grad_rho_down"], case["tau_up"], case["tau_down"], eps=1.0e-7,
-        )
-        total = inhomogeneity_gate(invariants)
-        up = same_spin_gate(invariants, "up")
-        # the two differ, which is exactly why the blend does not decompose
-        self.assertGreater(float((total - up).abs().max()), 1.0e-3)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        for seed in (7, 23, 91):
+            self.assertLess(
+                _relative_violation(_model(1), _case(seed=seed)), 1.0e-12
+            )

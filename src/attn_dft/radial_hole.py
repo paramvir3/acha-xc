@@ -1398,6 +1398,39 @@ class LocalRadialHoleTransport(nn.Module):
         cross = (rho_up * rho_down / rho / lam_os) * contract(channels["os"])
         return same + cross
 
+    def _energy_density_terms(
+        self,
+        rho_up: torch.Tensor,
+        rho_down: torch.Tensor,
+        rho: torch.Tensor,
+        lam_up: torch.Tensor,
+        lam_down: torch.Tensor,
+        lam_os: torch.Tensor,
+        channels: dict[str, torch.Tensor],
+    ) -> dict[str, torch.Tensor]:
+        r"""The same expression, resolved into its three additive pieces.
+
+        .. math::
+
+            e^{\sigma\sigma}=\tfrac12\frac{n_\sigma}{\lambda_\sigma}
+              \mathbf C^{\sigma\sigma}\!\cdot\!\boldsymbol\mu,
+            \qquad
+            e^{\rm os}=\frac{n_\uparrow n_\downarrow}{n\lambda_{\rm os}}
+              \mathbf C^{\rm os}\!\cdot\!\boldsymbol\mu .
+
+        Each same-spin term is a functional of its own spin alone, which is what
+        makes the spin-resolved blend of :meth:`forward` exact rather than
+        approximate.
+        """
+
+        moment = self.basis_energy_moment
+        contract = lambda vector: torch.einsum("...k,k->...", vector, moment)  # noqa: E731
+        return {
+            "uu": 0.5 * (rho_up / lam_up) * contract(channels["uu"]),
+            "dd": 0.5 * (rho_down / lam_down) * contract(channels["dd"]),
+            "os": (rho_up * rho_down / rho / lam_os) * contract(channels["os"]),
+        }
+
     # ------------------------------------------------------------------
     # LSDA-exact anchor
     # ------------------------------------------------------------------
@@ -1898,6 +1931,7 @@ class LocalRadialHoleTransport(nn.Module):
             channels[channel] = prior[channel] + deviation
 
         hole_density = self._energy_density(*energy_args, channels)
+        hole_terms = self._energy_density_terms(*energy_args, channels)
         # Gated uniform-limit correction.  The analytic hole shapes reproduce
         # Slater exchange exactly but only approximate the uniform-gas
         # correlation energy, so the energy is interpolated towards LSDA with
@@ -1911,7 +1945,41 @@ class LocalRadialHoleTransport(nn.Module):
         # without letting an energy-matching amplitude distort the hole: an
         # earlier version solved for a scalar multiplier on a fixed shape, and
         # the multiplier required to hit LSDA drove the pair factor negative.
-        energy_density = hole_density + (1.0 - gate) * (anchor - hole_density)
+        # SPIN-RESOLVED BLEND.  The exchange energy is diagonal in spin, so
+        #
+        #     E_x[n_up, n_dn] = sum_sigma E_x^sigma[n_sigma]
+        #
+        # exactly -- that decomposition IS the Oliver-Perdew spin-scaling
+        # relation.  A single blend
+        #
+        #     e = G e_hole + (1 - G) e_anchor
+        #
+        # destroys it, because G is built from the total density and multiplies
+        # an energy density already summed over channels.  Blending each channel
+        # against its own anchor with its own gate restores it identically:
+        #
+        #   e = sum_sigma [ G_sigma h_sigma + (1 - G_sigma) e_x^{S,sigma} ]
+        #       + [ G h_os + (1 - G) ( e_anchor - e_x^S ) ] .
+        #
+        # At a uniform density every gate vanishes and the expression collapses
+        # to e_anchor exactly, so the LSDA limit is untouched.  In exchange-only
+        # mode the second bracket is absent and each remaining term is a
+        # functional of one spin, so spin scaling holds to machine precision.
+        slater_up = spin_lda_exchange_energy_density(
+            rho_up, torch.zeros_like(rho_down), eps=self.eps
+        )
+        slater_down = spin_lda_exchange_energy_density(
+            torch.zeros_like(rho_up), rho_down, eps=self.eps
+        )
+        energy_density = (
+            spin_gate["up"] * hole_terms["uu"] + (1.0 - spin_gate["up"]) * slater_up
+            + spin_gate["down"] * hole_terms["dd"] + (1.0 - spin_gate["down"]) * slater_down
+        )
+        if not self.exchange_only:
+            correlation_anchor = anchor - (slater_up + slater_down)
+            energy_density = energy_density + (
+                gate * hole_terms["os"] + (1.0 - gate) * correlation_anchor
+            )
         # Vacuum contributes nothing to E_xc, so say so exactly.  Every
         # semilocal invariant is built from a density clamped at `eps`, which
         # leaves a small but nonzero energy density in empty space; on a radial
@@ -1924,7 +1992,36 @@ class LocalRadialHoleTransport(nn.Module):
         energy_density = torch.where(
             vacuum, torch.zeros_like(energy_density), energy_density
         )
-        if self.enforce_lieb_oxford:
+        if self.enforce_lieb_oxford and self.exchange_only:
+            # PER SPIN, so that the cap does not undo the spin decomposition.
+            #
+            # The Lieb-Oxford bound on exchange is F_x <= 1 + kappa.  By the
+            # spin-scaling relation the polarized exchange of channel sigma
+            # equals half the unpolarized functional at total density
+            # 2 n_sigma, so capping
+            #
+            #     (1/2) LO( 2 e_sigma , 2 n_sigma )
+            #
+            # applies exactly the same enhancement definition to each channel
+            # while remaining a functional of that spin alone.  It is also at
+            # least as strong as the total cap: if every channel satisfies the
+            # bound then so does their sum, since both the energy and its LDA
+            # reference are additive over spin.
+            capped = []
+            for term, density in (
+                (spin_gate["up"] * hole_terms["uu"] + (1.0 - spin_gate["up"]) * slater_up,
+                 rho_up),
+                (spin_gate["down"] * hole_terms["dd"] + (1.0 - spin_gate["down"]) * slater_down,
+                 rho_down),
+            ):
+                capped.append(
+                    0.5 * smooth_lieb_oxford_bound(2.0 * term, 2.0 * density, eps=self.eps)
+                )
+            energy_density = capped[0] + capped[1]
+            energy_density = torch.where(
+                vacuum, torch.zeros_like(energy_density), energy_density
+            )
+        elif self.enforce_lieb_oxford:
             # The *raw* total density, not the clamped `invariants["rho"]`.
             # Feeding the clamped density here gives every vacuum cell the
             # constant energy density F_lo/e * e_x^LDA(eps) = -2.5e-11, which is
@@ -1933,7 +2030,7 @@ class LocalRadialHoleTransport(nn.Module):
             energy_density = smooth_lieb_oxford_bound(
                 energy_density, rho_up + rho_down, eps=self.eps
             )
-        if self.enforce_sce_bound:
+        if self.enforce_sce_bound and not self.exchange_only:
             # Idea 2: the *density-resolved* form of the Lieb-Oxford bound.
             # Since dW_lambda/dlambda <= 0, every W_lambda exceeds W_infty and
             # so does their average, giving e_xc >= w_infty pointwise.  The
