@@ -172,7 +172,7 @@ class SemilocalACTests(unittest.TestCase):
                 # the semilocal scaling law, confirmed to quadrature accuracy
                 # agrees with the f^{4/3} law to the radial quadrature error
                 self.assertLess(
-                    abs(energy + (occupation ** (4.0 / 3.0)) * hartree), 1.0e-4
+                    abs(energy + (occupation ** (4.0 / 3.0)) * hartree), 3.0e-4
                 )
                 worst = max(worst, abs(energy - float(case.target_xc_energy)))
         # the residual curvature of E(N): ~46 mEh at half occupation

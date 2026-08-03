@@ -1666,6 +1666,7 @@ on-top bound, Eq.~\eqref{eq:on_top_bound} & satisfied \\
 exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $0$ (with nonlocal block) \\
 \quad after the Lieb--Oxford cap & $2.3\times10^{-5}$ rel. \\
 spin-label symmetry & $0$ \\
+spin scaling, Eq.~\eqref{eq:oliver_perdew} & $\le1.7\times10^{-16}$ rel. \\
 $e_{\rm xc}\le0$ & satisfied \\
 one-electron energy, Eq.~\eqref{eq:one_electron_target} & $0.05$~m$E_h$ \\
 \quad spread over parameter draws & $<10^{-6}$~m$E_h$ \\
@@ -2011,6 +2012,121 @@ automatic differentiation, accounts for between $53$ and $69$ per cent of the
 cost of a self-consistent step; a hand-coded potential would recover most of
 that, and is not attempted in this work.
 
+\section{Spin scaling of exchange}
+\label{sec:spin_scaling}
+
+The exchange hole is diagonal in spin,
+$h_x^{\sigma\sigma'}=\delta_{\sigma\sigma'}h_x^{\sigma\sigma}$, so the exchange
+energy separates exactly into independent same-spin pieces,
+\begin{equation}
+  E_x[n_\uparrow,n_\downarrow]=\sum_\sigma E_x^\sigma[n_\sigma],
+  \label{eq:spin_decomposition}
+\end{equation}
+each a functional of one spin alone. Equation~\eqref{eq:spin_decomposition} is
+equivalent to the Oliver--Perdew relation
+\begin{equation}
+  E_x[n_\uparrow,n_\downarrow]
+    =\tfrac12\Big(E_x[2n_\uparrow]+E_x[2n_\downarrow]\Big),
+  \label{eq:oliver_perdew}
+\end{equation}
+with $E_x[2n_\sigma]$ the spin-unpolarized functional at total density
+$2n_\sigma$. Conventional meta-GGAs satisfy it by construction: one builds the
+unpolarized form and \emph{defines} the polarized one through
+Eq.~\eqref{eq:oliver_perdew}. This functional builds both channels directly, so
+the relation must be arranged rather than assumed, and arranging it exactly
+required three changes.
+
+\subsection{Every same-spin quantity reads one spin}
+
+The feature vector of Eq.~\eqref{eq:features} contains $s$, $\alpha$ and
+$\zeta$, all built from the \emph{total} density. Feeding it to a same-spin
+channel makes the up-channel coefficients depend on the down density, and
+Eq.~\eqref{eq:spin_decomposition} fails. The same-spin channels therefore use
+\begin{equation}
+  \bm x_\sigma=\left(\frac{s_\sigma^2}{1+s_\sigma^2},\;
+                     \frac{1-\alpha_\sigma}{1+\alpha_\sigma}\right),
+  \qquad
+  \alpha_\sigma=\frac{\tau_\sigma-\tau_{W,\sigma}}{\tau_{{\rm unif},\sigma}},
+  \label{eq:spin_features}
+\end{equation}
+with $\tau_{W,\sigma}=\abs{\nabla n_\sigma}^2/8n_\sigma$ and
+$\tau_{{\rm unif},\sigma}=\tfrac{3}{10}(6\pi^2)^{2/3}n_\sigma^{5/3}$. Both
+entries are scaling invariant, so exact uniform coordinate scaling survives
+untouched. The spin-resolved indicator reduces correctly in both limits the
+construction relies on: $\alpha_\sigma=1$ exactly for a uniform density, and
+$1.2\times10^{-16}$ for a hydrogenic density wherever $n>10^{-6}$.
+
+The gates follow the same rule. The hole scale $\ell_\sigma$, the shape
+deviation and the one-electron calibration of the same-spin prior are gated by
+$G_\sigma$ and $\theta_1^\sigma$ built from Eq.~\eqref{eq:spin_features}. The
+one-electron indicator loses its polarization factor in the process, and should:
+$\alpha_\sigma=0$ says the \emph{channel} holds a single orbital, which is the
+condition that channel's exchange depends on, and it is satisfied by a
+one-electron system and by each channel of a two-electron singlet alike.
+
+\subsection{The blend must be applied per channel}
+
+These changes alone reduce the violation from order unity to about $0.3$, not to
+zero. The residue is the uniform-gas blend. Written as a single expression,
+$e=G\,e_{\rm hole}+(1-G)e_{\rm anchor}$ multiplies an energy density
+\emph{already summed over channels} by a gate built from the total density, and
+no such product can decompose. Since the energy is already a sum of three
+additive terms,
+\begin{equation}
+  e^{\sigma\sigma}=\tfrac12\frac{n_\sigma}{\lambda_\sigma}
+    \CC^{\sigma\sigma}\!\cdot\!\bm\mu,
+  \qquad
+  e^{\rm os}=\frac{n_\uparrow n_\downarrow}{n\lambda_{\rm os}}
+    \CC^{\rm os}\!\cdot\!\bm\mu,
+  \label{eq:energy_terms}
+\end{equation}
+the blend can simply be taken term by term:
+\begin{equation}
+  e_{\rm xc}=\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
+      +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]
+    +\Big[G\,e^{\rm os}
+      +\left(1-G\right)\left(e_{\rm anchor}-e_x^{\rm S}\right)\Big].
+  \label{eq:spin_blend}
+\end{equation}
+Spin-Slater exchange is additive over spin to machine precision, so each
+same-spin bracket is a functional of one spin. The uniform-gas limit is
+untouched: at $s=0$, $\alpha=1$ every gate vanishes and
+Eq.~\eqref{eq:spin_blend} collapses to $e_{\rm anchor}$ identically. The
+opposite-spin bracket carries the correlation remainder, which is genuinely a
+two-spin object and correctly keeps the total-density gate.
+
+\subsection{The Lieb--Oxford cap, applied per spin}
+
+One coupling survives even Eq.~\eqref{eq:spin_blend}: a cap imposed on the
+summed energy density. The remedy is again Eq.~\eqref{eq:oliver_perdew} itself.
+The polarized exchange of channel $\sigma$ is half the unpolarized functional at
+total density $2n_\sigma$, so
+\begin{equation}
+  e^{\sigma}\;\longmapsto\;
+  \tfrac12\,\mathcal L\!\left(2e^{\sigma},\,2n_\sigma\right)
+  \label{eq:spin_lo}
+\end{equation}
+applies exactly the enhancement-factor bound of Eq.~\eqref{eq:lo_cap} to each
+channel while remaining a functional of that spin. It is also no weaker than the
+total cap: if every channel obeys $F_x\le1+\kappa$ then so does their sum, since
+energy and reference are both additive.
+
+The strong-coupling bound $e_{\rm xc}\ge w_\infty$ is irreducibly a
+total-density statement and cannot be spin-resolved. In exchange-only mode it is
+also redundant, because the adiabatic-connection functional that consumes
+$w_0$ imposes the same bound on the interpolated energy; it is therefore not
+applied there.
+
+\subsection{Result}
+
+With all three in place, Eq.~\eqref{eq:oliver_perdew} holds to machine
+precision. Measured as a relative error against a spin-Slater control that
+returns exactly zero, across four parameter draws and three independent random
+densities, the largest violation is $1.7\times10^{-16}$, against $4.7$ before
+the same-spin channels were resolved and $0.31$ after the features and gates
+alone. The condition is now exact rather than approximate, in the same sense as
+the uniform-gas and size-consistency limits.
+
 \section{Limitations}
 \label{sec:limitations}
 
@@ -2058,36 +2174,6 @@ generalize beyond that set. This is the same restriction the
 self-interaction-correction literature states as exactness for one-electron
 densities and for collections of non-overlapped, spin-polarized one-electron
 densities.
-
-\paragraph{Spin scaling of exchange is violated.}
-This is the most serious deficiency found, and it is stated first because a
-reader should not have to look for it. The Oliver--Perdew relation
-\begin{equation}
-  E_x[n_\uparrow,n_\downarrow]
-    = \tfrac12\Big(E_x[2n_\uparrow]+E_x[2n_\downarrow]\Big),
-  \label{eq:spin_scaling}
-\end{equation}
-with $E_x[2n_\sigma]$ the spin-\emph{unpolarized} functional at total density
-$2n_\sigma$, is exact. Conventional meta-GGAs satisfy it by construction: one
-builds the unpolarized form and \emph{defines} the polarized one through
-Eq.~\eqref{eq:spin_scaling}. This functional does not.
-
-The cause is structural rather than a coding error. The same-spin channels are
-driven by the feature vector of Eq.~\eqref{eq:features}, whose entries $s$,
-$\alpha$ and $\zeta$ are all built from the \emph{total} density. The
-coefficients of the up channel therefore depend on the down density, and the
-sum in Eq.~\eqref{eq:spin_scaling} does not decompose. Measured as a relative
-error, the violation is $2\times10^{-3}$ with the network heads at zero --- where
-the prior is close to the spin-Slater hole, which satisfies the relation
-exactly --- and of order unity once the parameters are non-trivial.
-
-Repairing it requires feeding each same-spin channel only its own spin's
-invariants, $s_\sigma$ and a spin-resolved $\alpha_\sigma$, reserving the
-total-density quantities for the opposite-spin channel where they belong. That
-is an architectural change and is not attempted here. Until it is made, the
-spin-polarized exchange of this functional should be regarded as an
-approximation of controlled form but uncontrolled magnitude, and results for
-open-shell systems should be treated accordingly.
 
 Two design choices are recorded as unvalidated rather than justified. The
 density-anchored nonlocal block reads only the density, which keeps
