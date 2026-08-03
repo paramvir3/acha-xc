@@ -439,8 +439,13 @@ python -m pip install pyscf
 PYTHONPATH=src python scripts/build_pyscf_frozen_density_dataset.py \
   --index work/tae25/train_index.jsonl \
   --output work/tae25/acha_tae25_train.pt \
-  --parent-xc pbe0 --basis def2-qzvp --grid-level 5
+  --basis def2-qzvp --grid-level 5
 ```
+
+The parent functional defaults to **B3LYP**, which is what Skala uses for its
+pre-training densities; the reference *energies* remain the high-level labels,
+so the parent supplies densities and orbitals only. Override with `--parent-xc`
+if you have a reason to.
 
 Repeat for the validation split with identical parent functional, basis and grid
 settings. The parent functional supplies densities and orbitals only; the labels
