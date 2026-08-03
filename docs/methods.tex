@@ -2059,6 +2059,36 @@ self-interaction-correction literature states as exactness for one-electron
 densities and for collections of non-overlapped, spin-polarized one-electron
 densities.
 
+\paragraph{Spin scaling of exchange is violated.}
+This is the most serious deficiency found, and it is stated first because a
+reader should not have to look for it. The Oliver--Perdew relation
+\begin{equation}
+  E_x[n_\uparrow,n_\downarrow]
+    = \tfrac12\Big(E_x[2n_\uparrow]+E_x[2n_\downarrow]\Big),
+  \label{eq:spin_scaling}
+\end{equation}
+with $E_x[2n_\sigma]$ the spin-\emph{unpolarized} functional at total density
+$2n_\sigma$, is exact. Conventional meta-GGAs satisfy it by construction: one
+builds the unpolarized form and \emph{defines} the polarized one through
+Eq.~\eqref{eq:spin_scaling}. This functional does not.
+
+The cause is structural rather than a coding error. The same-spin channels are
+driven by the feature vector of Eq.~\eqref{eq:features}, whose entries $s$,
+$\alpha$ and $\zeta$ are all built from the \emph{total} density. The
+coefficients of the up channel therefore depend on the down density, and the
+sum in Eq.~\eqref{eq:spin_scaling} does not decompose. Measured as a relative
+error, the violation is $2\times10^{-3}$ with the network heads at zero --- where
+the prior is close to the spin-Slater hole, which satisfies the relation
+exactly --- and of order unity once the parameters are non-trivial.
+
+Repairing it requires feeding each same-spin channel only its own spin's
+invariants, $s_\sigma$ and a spin-resolved $\alpha_\sigma$, reserving the
+total-density quantities for the opposite-spin channel where they belong. That
+is an architectural change and is not attempted here. Until it is made, the
+spin-polarized exchange of this functional should be regarded as an
+approximation of controlled form but uncontrolled magnitude, and results for
+open-shell systems should be treated accordingly.
+
 Two design choices are recorded as unvalidated rather than justified. The
 density-anchored nonlocal block reads only the density, which keeps
 $E_{\rm xc}$ a functional of $n$ alone and extends to systems with no nuclei,
