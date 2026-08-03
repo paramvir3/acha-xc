@@ -402,7 +402,30 @@ def semilocal_invariants(
     )
     kf_up = torch.clamp((6.0 * PI**2 * rho_up_c).pow(1.0 / 3.0), min=eps)
     kf_down = torch.clamp((6.0 * PI**2 * rho_down_c).pow(1.0 / 3.0), min=eps)
+    # Spin-resolved iso-orbital indicators.  Exchange is diagonal in spin, so a
+    # same-spin channel may only see its own spin's variables; the total-density
+    # alpha above mixes them and breaks the Oliver-Perdew relation.  For each
+    # channel separately,
+    #     tau_W^sigma   = |grad n_sigma|^2 / (8 n_sigma)
+    #     tau_unif^sigma = (3/10)(6 pi^2)^{2/3} n_sigma^{5/3}
+    #     alpha_sigma   = (tau_sigma - tau_W^sigma) / tau_unif^sigma
+    # These reduce correctly in both limits used elsewhere: alpha_sigma = 1 for
+    # a uniform density, and alpha_sigma = 0 whenever the channel holds a single
+    # orbital -- which covers a one-electron system and each channel of a
+    # two-electron singlet alike.
+    uniform_scale = 0.3 * (6.0 * PI**2) ** (2.0 / 3.0)
+    spin_alpha = {}
+    for name, density, gradient, kinetic in (
+        ("alpha_up", rho_up_c, grad_rho_up, tau_up),
+        ("alpha_down", rho_down_c, grad_rho_down, tau_down),
+    ):
+        weizsacker = torch.linalg.norm(gradient, dim=-1).pow(2) / (8.0 * density)
+        uniform = torch.clamp(uniform_scale * density.pow(5.0 / 3.0), min=eps)
+        spin_alpha[name] = torch.clamp(
+            (torch.clamp(kinetic, min=eps) - weizsacker) / uniform, min=0.0
+        )
     return {
+        **spin_alpha,
         "rho": rho,
         "rho_up": rho_up_c,
         "rho_down": rho_down_c,
@@ -585,6 +608,83 @@ def bounded_scaling_features(
         ],
         dim=-1,
     )
+
+
+def same_spin_features(
+    invariants: dict[str, torch.Tensor],
+    order: str = "up",
+    feature_map: str = "mobius",
+) -> torch.Tensor:
+    r"""Features for a same-spin channel, from that spin **only**.
+
+    The exchange hole is diagonal in spin,
+    :math:`h_x^{\sigma\sigma'}=\delta_{\sigma\sigma'}h_x^{\sigma\sigma}`, so the
+    exchange energy decomposes exactly,
+
+    .. math::  E_x[n_\uparrow,n_\downarrow]=\sum_\sigma E_x^\sigma[n_\sigma],
+
+    with each term a functional of one spin alone.  That decomposition *is* the
+    Oliver--Perdew spin-scaling relation
+    :math:`E_x[n_\uparrow,n_\downarrow]=\tfrac12(E_x[2n_\uparrow]+E_x[2n_\downarrow])`.
+
+    :func:`bounded_scaling_features` cannot be used here: its :math:`s`,
+    :math:`\alpha` and :math:`\zeta` are all built from the *total* density, so
+    the up-channel coefficients depend on the down density and the sum does not
+    decompose.  Measured, that broke the relation by :math:`2\times10^{-3}` at
+    zero parameters and by order unity once the network was active.
+
+    Only two invariants remain, and both are scaling invariant, so exact uniform
+    coordinate scaling of exchange is preserved exactly as before.
+    """
+
+    if order not in {"up", "down"}:
+        raise ValueError("order must be 'up' or 'down'")
+    reduced = invariants[f"s_{order}"].pow(2)
+    alpha = invariants[f"alpha_{order}"]
+    gradient = torch.log1p(reduced) if feature_map == "log" else reduced / (1.0 + reduced)
+    return torch.stack([gradient, (1.0 - alpha) / (1.0 + alpha)], dim=-1)
+
+
+def same_spin_gate(
+    invariants: dict[str, torch.Tensor], order: str = "up", scale: float = 4.0
+) -> torch.Tensor:
+    r"""Spin-resolved inhomogeneity gate, ``1 - exp[-c(s_sigma^2+(alpha_sigma-1)^2)]``.
+
+    The blend of Eq. ``uniform_blend`` is
+    :math:`e=G\,e_{\rm hole}+(1-G)e_{\rm anchor}`.  Even when both the hole and
+    the anchor decompose over spin, a gate built from the *total* density does
+    not, so the blend itself would break spin scaling.  This is the same
+    quantity as :func:`inhomogeneity_gate` with the spin-resolved invariants
+    substituted, and it vanishes for a uniform density exactly as that one does.
+    """
+
+    if order not in {"up", "down"}:
+        raise ValueError("order must be 'up' or 'down'")
+    measure = (
+        invariants[f"s_{order}"].pow(2) + (invariants[f"alpha_{order}"] - 1.0).pow(2)
+    )
+    return torch.clamp(1.0 - torch.exp(-scale * measure), min=0.0, max=1.0)
+
+
+def same_spin_one_electron_indicator(
+    invariants: dict[str, torch.Tensor], order: str = "up", alpha_width: float = 0.30
+) -> torch.Tensor:
+    r"""Indicator that this spin channel holds a single orbital.
+
+    .. math::  \theta_1^\sigma=\exp\!\left[-(\alpha_\sigma/a_1)^2\right].
+
+    No polarization factor is needed or wanted.  :math:`\alpha_\sigma=0` says
+    the *channel* is single-orbital, which is the condition the exchange of that
+    channel actually depends on; it is satisfied by a one-electron system and by
+    each channel of a two-electron singlet alike, and both are cases where the
+    exchange energy of the channel is known exactly.
+    """
+
+    if order not in {"up", "down"}:
+        raise ValueError("order must be 'up' or 'down'")
+    if alpha_width <= 0.0:
+        raise ValueError("alpha_width must be positive")
+    return torch.exp(-(invariants[f"alpha_{order}"] / alpha_width).pow(2))
 
 
 def bounded_correlation_features(
@@ -972,8 +1072,11 @@ class LocalRadialHoleTransport(nn.Module):
 
         # Scaling-invariant branch: drives the hole scale and the same-spin
         # (exchange-dominant) shape, so exact uniform scaling survives.
+        # Two inputs, not five: a same-spin channel may see only s_sigma and
+        # alpha_sigma.  See same_spin_features for why the total-density
+        # invariants cannot appear here.
         self.scaling_encoder = ResidualMLP(
-            in_dim=5, hidden_dim=hidden_dim, out_dim=hidden_dim,
+            in_dim=2, hidden_dim=hidden_dim, out_dim=hidden_dim,
             num_layers=num_layers, activation="silu",
         )
         # Correlation branch: may see r_s.
@@ -1396,7 +1499,7 @@ class LocalRadialHoleTransport(nn.Module):
         active: tuple[str, ...],
         same_seed: dict[str, torch.Tensor],
         opposite_seed: torch.Tensor,
-        one_electron: torch.Tensor,
+        one_electron: dict[str, torch.Tensor],
         direction: torch.Tensor,
         same_unit: dict[str, torch.Tensor],
     ) -> dict[str, torch.Tensor]:
@@ -1484,7 +1587,7 @@ class LocalRadialHoleTransport(nn.Module):
             target_moment = -ONE_ELECTRON_ENHANCEMENT * FERMI_ENERGY_MOMENT
             amplitude = torch.where(
                 direction_moment.abs() > 1.0e-12,
-                one_electron * (target_moment - prior_moment) / safe,
+                one_electron[channel] * (target_moment - prior_moment) / safe,
                 torch.zeros_like(prior_moment),
             )
             # Clip the amplitude to the feasible set.
@@ -1548,11 +1651,28 @@ class LocalRadialHoleTransport(nn.Module):
         # ell would move the one-electron energy even with the shape frozen.
         one_electron = one_electron_indicator(invariants)
         learned_gate = gate * (1.0 - one_electron)
+        # Spin-resolved counterparts, used wherever a SAME-SPIN quantity is
+        # produced.  Exchange is diagonal in spin, so E_x decomposes into
+        # independent per-spin functionals; anything driving a same-spin channel
+        # from the total density destroys that decomposition and with it the
+        # Oliver-Perdew relation.
+        spin_gate = {
+            order: same_spin_gate(invariants, order, scale=self.gate_scale)
+            for order in ("up", "down")
+        }
+        spin_one_electron = {
+            order: same_spin_one_electron_indicator(invariants, order)
+            for order in ("up", "down")
+        }
+        spin_learned_gate = {
+            order: spin_gate[order] * (1.0 - spin_one_electron[order])
+            for order in ("up", "down")
+        }
 
         h_scale, h_corr = {}, {}
         for order, swap in (("up", False), ("down", True)):
             h_scale[order] = self.scaling_encoder(
-                bounded_scaling_features(invariants, swap, self.feature_map)
+                same_spin_features(invariants, order, self.feature_map)
             )
             h_corr[order] = self.correlation_encoder(
                 bounded_correlation_features(invariants, swap, self.feature_map)
@@ -1591,8 +1711,9 @@ class LocalRadialHoleTransport(nn.Module):
         # driven by the average of the two spin orderings.
         h_os = 0.5 * (h_corr["up"] + h_corr["down"])
 
-        bounded_log = lambda head, h: (  # noqa: E731
-            learned_gate * self.max_log_scale * torch.tanh(head(h).squeeze(-1))
+        bounded_log = lambda head, h, g=None: (  # noqa: E731
+            (learned_gate if g is None else g)
+            * self.max_log_scale * torch.tanh(head(h).squeeze(-1))
         )
         # NOTE ON WHAT THIS CONTROLS.  ell is *not* the width of the same-spin
         # hole.  The prior is gbar = 1 - f(ell x)^2 with x = u/lambda and
@@ -1604,7 +1725,9 @@ class LocalRadialHoleTransport(nn.Module):
         # never break it by driving the width -- but it also means ell cannot
         # calibrate an energy, since the correction is gated off exactly where
         # one would want to calibrate.  See RadialHoleResult.correction_length_scale.
-        scale = {order: torch.exp(bounded_log(self.scale_head, h_scale[order]))
+        # gated by the SPIN-RESOLVED gate: ell_sigma is a same-spin quantity
+        scale = {order: torch.exp(
+                     bounded_log(self.scale_head, h_scale[order], spin_learned_gate[order]))
                  for order in ("up", "down")}
         lam_up = scale["up"] / invariants["kf_up"]
         lam_down = scale["down"] / invariants["kf_down"]
@@ -1695,8 +1818,9 @@ class LocalRadialHoleTransport(nn.Module):
         }
         prior = self._physical_prior(
             rho_up.shape, rho_up.dtype, rho_up.device, constraints, active,
-            same_seed, opposite_seed, one_electron, direction,
-            same_unit,
+            same_seed, opposite_seed,
+            {"uu": spin_one_electron["up"], "dd": spin_one_electron["down"]},
+            direction, same_unit,
         )
         baseline_density = self._energy_density(*energy_args, prior)
 
@@ -1744,14 +1868,22 @@ class LocalRadialHoleTransport(nn.Module):
         # one-electron exactness from a *trained* property into a *structural*
         # one: with the deviation switched off the model is the calibrated
         # prior, for every parameter value.
-        deviation_gate = learned_gate.unsqueeze(-1)
+        # Per-channel gating.  The two same-spin channels use their own spin's
+        # gate, so that everything entering E_x^sigma is a functional of
+        # n_sigma alone; the opposite-spin channel is a genuinely two-spin
+        # object and keeps the total-density gate.
+        deviation_gate = {
+            "uu": spin_learned_gate["up"].unsqueeze(-1),
+            "dd": spin_learned_gate["down"].unsqueeze(-1),
+            "os": learned_gate.unsqueeze(-1),
+        }
 
         channels, steps = {}, []
         for channel in _CHANNELS:
             if channel not in active:
                 channels[channel] = prior[channel]
                 continue
-            deviation = deviation_gate * project_onto_constraint_null_space(
+            deviation = deviation_gate[channel] * project_onto_constraint_null_space(
                 raw[channel], constraints[channel][0]
             )
             if self.enforce_positivity:
