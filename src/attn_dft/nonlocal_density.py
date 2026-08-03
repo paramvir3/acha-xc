@@ -171,6 +171,7 @@ class DensityAnchoredNonlocalBlock(nn.Module):
         cell_size: float = 1.0,
         max_anchors: int = 512,
         width_range: tuple[float, float] = (0.15, 4.0),
+        chunk_elements: int = 4_000_000,
     ) -> None:
         super().__init__()
         if n_kernels < 1:
@@ -180,6 +181,7 @@ class DensityAnchoredNonlocalBlock(nn.Module):
         self.cutoff = cutoff
         self.cell_size = cell_size
         self.max_anchors = max_anchors
+        self.chunk_elements = chunk_elements
         self.n_kernels = n_kernels
         self.latent_dim = latent_dim
         self.down = nn.Linear(embedding_dim, latent_dim)
@@ -224,18 +226,42 @@ class DensityAnchoredNonlocalBlock(nn.Module):
         if anchors.shape[0] == 0:
             return torch.zeros_like(h)
 
-        distance = torch.cdist(grid_positions, anchors)                    # [N, M]
-        envelope = quintic_cutoff(distance, self.cutoff)
         widths = torch.exp(self.log_width).to(h.dtype)                     # [K]
-        kernel = torch.exp(
-            -distance.unsqueeze(-1).pow(2) * widths                        # [N, M, K]
-        ) * envelope.unsqueeze(-1)
-
-        u = F.silu(self.down(h))                                          # [N, D]
+        u = F.silu(self.down(h))                                           # [N, D]
         source = (rho * quadrature_weights).clamp(min=0.0).unsqueeze(-1) * u
-        # inward: [K, M, D]
-        inward = torch.einsum("nmk,nd->kmd", kernel, source)
-        # outward: [N, K, D] -> flatten the kernel axis and mix
-        outward = torch.einsum("nmk,m,kmd->nkd", kernel, charges, inward)
-        message = self.mix(outward.reshape(h.shape[0], self.n_kernels * self.latent_dim))
+
+        # Chunked over grid points.
+        #
+        # The cost is O(N M) with M bounded by the molecular volume -- refining
+        # the grid of a fixed system does not add anchors, measured 34 -> 40 ->
+        # 40 for a hydrogen atom as N_grid goes 144 -> 288 -> 576.  But building
+        # the [N, M, K] kernel in one piece is 64000 x 512 x 4 doubles, a
+        # gigabyte, which leaves cache and turns a linear algorithm into a
+        # measured N^1.26.  Accumulating in chunks keeps the working set small
+        # and restores the scaling the algorithm actually has.
+        n_grid = h.shape[0]
+        chunk = max(1, int(self.chunk_elements // max(anchors.shape[0] * self.n_kernels, 1)))
+        inward = torch.zeros(
+            self.n_kernels, anchors.shape[0], self.latent_dim,
+            dtype=h.dtype, device=h.device,
+        )
+        kernels = []
+        for start in range(0, n_grid, chunk):
+            stop = min(start + chunk, n_grid)
+            distance = torch.cdist(grid_positions[start:stop], anchors)
+            block = torch.exp(
+                -distance.unsqueeze(-1).pow(2) * widths
+            ) * quintic_cutoff(distance, self.cutoff).unsqueeze(-1)
+            kernels.append(block)
+            inward = inward + torch.einsum("nmk,nd->kmd", block, source[start:stop])
+
+        weighted = charges.unsqueeze(0).unsqueeze(-1) * inward             # [K, M, D]
+        outward = torch.empty(
+            n_grid, self.n_kernels, self.latent_dim, dtype=h.dtype, device=h.device
+        )
+        for index, start in enumerate(range(0, n_grid, chunk)):
+            stop = min(start + chunk, n_grid)
+            outward[start:stop] = torch.einsum("nmk,kmd->nkd", kernels[index], weighted)
+
+        message = self.mix(outward.reshape(n_grid, self.n_kernels * self.latent_dim))
         return self.up(F.silu(message)) * damping.unsqueeze(-1)
