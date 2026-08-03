@@ -1814,9 +1814,7 @@ class LocalRadialHoleTransport(nn.Module):
             from .sce import sce_energy_density
 
             total = rho_up + rho_down
-            floor = sce_energy_density(
-                total, calibration=self.sce_calibration, eps=self.eps
-            )
+            floor = sce_energy_density(total, calibration=self.sce_calibration)
             # The smooth max must be applied ONLY where there is density.  In
             # vacuum both `floor` and `energy_density` are exactly zero, and
             # softplus(0) = log 2, so an unmasked smooth max would deposit
