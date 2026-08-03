@@ -26,15 +26,15 @@ initialization. 140 tests total.
 | uniform-gas (LSDA) limit | `0` |
 | size consistency, 50–5000 bohr | `≤ 2e-16 Eh` |
 | hole charge `4π ∫ u² h du = -δ_σσ'` | `≤ 5e-12` |
-| same-spin Pauli on-top `h(r,0) = -n_σ` | `≤ 2e-12` |
+| same-spin Pauli on-top `h(r,0) = -n_σ` | `≤ 1e-11` |
 | coupling-averaged cusp ratio | `≤ 9e-15` |
-| **pair-density positivity `g(r,u) ≥ 0`** | `≥ -3e-15` |
+| **pair-density positivity `g(r,u) ≥ 0`** | `≥ -1e-14` |
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
 | exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `0` with attention on; `2.3e-5` once the Lieb–Oxford cap is applied |
 | spin-label symmetry | `0` |
 | **spin scaling `E_x[n↑,n↓] = ½(E_x[2n↑]+E_x[2n↓])`** | `≤ 1.7e-16` rel. |
 | **fractional charge `E_xc[f·n_1s] = -f²·5Z/16`** | `0.003 mEh` with `v_hartree` (`46 mEh` without) |
-| **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.05 mEh` (quadrature); spread over parameter draws `< 1e-6 mEh` |
+| **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.11 mEh` (functional, not quadrature); spread over parameter draws `6e-7 mEh` |
 | **AC bounds `w_∞ ≤ e_xc ≤ w_0`** | `≥ 0` pointwise |
 | **vacuum contributes nothing to `E_xc`** | `≤ 1e-12 Eh` |
 | local Lieb–Oxford `0 ≤ F_xc ≤ 2.215` | enforced (two-sided C¹ cap) |
@@ -183,14 +183,22 @@ On the hydrogen 1s density (exact = −5/16 Eh):
 | functional | error |
 | --- | --- |
 | SCAN, TPSS | 0.00 mEh (exact by construction) |
-| **ACHA-XC** | **0.05 mEh** (exact by construction; residual is quadrature) |
+| **ACHA-XC** (hole) | **0.11 mEh** |
+| **ACHA-XC** (AC) | **0.13 mEh** |
 | PBE | 0.58 mEh |
-| M06-L | 3.55 mEh |
+| M06-L | −3.55 mEh |
 | LDA | 22.3 mEh |
 
-The 0.05 mEh is radial-quadrature error, not functional error — the Slater
-reference on the same 80-point grid is itself 1.6e-5 Eh from its analytic value.
-Randomizing every parameter moves the answer by less than 1e-6 mEh.
+The 0.11 mEh is **functional** error, not quadrature. Refining the grid from 240
+to 1920 points leaves it at 0.110, 0.115, 0.114, 0.114 mEh while the analytic
+Slater reference converges to 0.0000 on the same grids — it plateaus.
+
+What *is* structural is the parameter independence: randomizing every parameter
+moves the answer by **6e-7 mEh**. The functional returns the same value whatever
+it is trained to; that value simply sits 0.11 mEh from `-5Z/16`. The
+construction fixes the hole's energy *moment* exactly, and the residual is what
+the finite radial basis leaves once that moment is imposed along a null-space
+direction subject to positivity.
 
 ### Fractional charge: broken semilocally, repaired by `v_H`
 

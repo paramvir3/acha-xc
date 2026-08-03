@@ -1685,30 +1685,42 @@ condition & measured residual \\
 uniform-gas limit, Eq.~\eqref{eq:ueg_limit} & $0$ \\
 size consistency, $50$--$5000\,a_0$ & $\le2\times10^{-16}\,E_h$ \\
 hole charge, Eq.~\eqref{eq:charge_rule} & $\le5\times10^{-12}$ \\
-Pauli on-top, Eq.~\eqref{eq:pauli_rule} & $\le2\times10^{-12}$ \\
+Pauli on-top, Eq.~\eqref{eq:pauli_rule} & $\le1\times10^{-11}$ \\
 cusp ratio, Eq.~\eqref{eq:cusp_rule} & $\le9\times10^{-15}$ \\
-positivity, Eq.~\eqref{eq:positivity} & $\ge-3\times10^{-15}$ \\
+positivity, Eq.~\eqref{eq:positivity} & $\ge-1\times10^{-14}$ \\
 on-top bound, Eq.~\eqref{eq:on_top_bound} & satisfied \\
 exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $0$ (with nonlocal block) \\
 \quad after the Lieb--Oxford cap & $2.3\times10^{-5}$ rel. \\
 spin-label symmetry & $0$ \\
 spin scaling, Eq.~\eqref{eq:oliver_perdew} & $\le1.7\times10^{-16}$ rel. \\
 $e_{\rm xc}\le0$ & satisfied \\
-one-electron energy, Eq.~\eqref{eq:one_electron_target} & $0.05$~m$E_h$ \\
-\quad spread over parameter draws & $<10^{-6}$~m$E_h$ \\
+one-electron energy, Eq.~\eqref{eq:one_electron_target} & $0.11$~m$E_h$ \\
+\quad spread over parameter draws & $6\times10^{-7}$~m$E_h$ \\
 AC bounds, Eq.~\eqref{eq:ac_bounds} & $\ge0$ pointwise \\
 vacuum contribution to $E_{\rm xc}$ & $\le10^{-12}\,E_h$ \\
 \hline
 \end{tabular}
 \end{center}
 
-The one-electron residual deserves comment, because it is now
-\emph{quadrature} error rather than functional error: the Slater reference
-evaluated on the same $80$-point radial grid is itself $1.6\times10^{-5}\,E_h$
-from its analytic value, Eq.~\eqref{eq:slater_one_electron}. The relevant
-number is the second row. Drawing every parameter from $\mathcal N(0,1.5^2)$
-moves the hydrogen energy by less than $10^{-6}$~m$E_h$, which is the
-quantitative statement that the condition is structural and not trained.
+The one-electron residual deserves comment, and an earlier version of this
+manuscript described it incorrectly. It is \emph{not} quadrature error.
+Refining the radial grid from $240$ to $1920$ points leaves it at
+$0.110$, $0.115$, $0.114$ and $0.114$~m$E_h$ while the analytic Slater
+reference converges to $0.0000$~m$E_h$ on the same grids; the residual
+plateaus and is therefore functional.
+
+What \emph{is} structural is the second row. Drawing every parameter from
+$\mathcal N(0,1.5^2)$ moves the hydrogen energy by $6\times10^{-7}$~m$E_h$, so
+the value the functional returns does not depend on training --- it simply
+converges to a point $0.11$~m$E_h$ from $-5Z/16$ rather than to $-5Z/16$
+itself. The construction of Sec.~\ref{sec:one_electron} fixes the energy
+\emph{moment} of the hole exactly; the residual is what the finite radial basis
+leaves when that moment is imposed through a null-space direction subject to
+positivity. The adiabatic-connection functional gives $0.13$~m$E_h$ with a
+spread of $3\times10^{-4}$~m$E_h$, the larger spread reflecting the extra
+interpolation field.
+
+For context on the same grid, and against the exact $-5Z/16$:
 
 On the same grid, and against the exact $-5Z/16$:
 
@@ -1719,10 +1731,10 @@ functional & $E_{\rm xc}$ ($E_h$) & error (m$E_h$) \\
 \hline
 TPSS~\cite{TPSS2003}        & $-0.312500$ & $0.00$ \\
 SCAN~\cite{SCAN2015}        & $-0.312499$ & $0.00$ \\
-this work, hole             & $-0.312452$ & $0.05$ \\
-this work, semilocal AC     & $-0.312441$ & $0.06$ \\
+this work, hole             & $-0.312385$ & $0.11$ \\
+this work, semilocal AC     & $-0.312369$ & $0.13$ \\
 PBE~\cite{PBE1996}          & $-0.311917$ & $0.58$ \\
-M06-L                       & $-0.316052$ & $3.55$ \\
+M06-L                       & $-0.316052$ & $-3.55$ \\
 LSDA                        & $-0.290180$ & $22.32$ \\
 \hline
 \end{tabular}
