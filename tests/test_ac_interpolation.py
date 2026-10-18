@@ -154,6 +154,37 @@ class SCETests(unittest.TestCase):
             exchange = -0.5 * (5.0 * atomic_number / 4.0)
             self.assertLess(w_infinity, exchange)
 
+    def test_the_hartree_energy_is_exact_on_logarithmic_grids(self):
+        r"""``U[2 n_1s] = 5Z/4``, at second order on the grids atoms use.
+
+        A uniform grid hid an off-by-one in the interval widths of the outer
+        integral: measured 2.4e-3 Eh on 4000 logarithmic points, converging
+        only at first order.
+        """
+
+        from attn_dft.sce import spherical_hartree_energy
+
+        for atomic_number in (1.0, 2.0):
+            errors = []
+            for points in (4000, 16000):
+                radius = torch.logspace(-6, math.log10(40.0 / atomic_number), points,
+                                        dtype=torch.float64)
+                rho = 2.0 * (atomic_number**3 / math.pi) * torch.exp(-2.0 * atomic_number * radius)
+                errors.append(abs(float(spherical_hartree_energy(radius, rho))
+                                  - 5.0 * atomic_number / 4.0))
+            self.assertLess(errors[0], 2.0e-5 * atomic_number)
+            # fourfold refinement: second order gives ~16x, first order ~4x
+            self.assertGreater(errors[0] / errors[1], 10.0)
+
+    def test_exact_two_electron_sce_does_not_depend_on_the_grid_type(self):
+        uniform = torch.linspace(1.0e-6, 40.0, 40001, dtype=torch.float64)
+        logarithmic = torch.logspace(-6, math.log10(40.0), 8000, dtype=torch.float64)
+        values = []
+        for radius in (uniform, logarithmic):
+            rho = 2.0 / math.pi * torch.exp(-2.0 * radius)
+            values.append(float(exact_two_electron_sce(radius, rho)))
+        self.assertLess(abs(values[0] - values[1]), 2.0e-5)
+
 
 class ExactConditionTests(unittest.TestCase):
     def test_one_electron_is_exact_for_every_parameter_value(self):
