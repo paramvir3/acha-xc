@@ -11,8 +11,10 @@ total density :math:`2n_\sigma`, i.e. with both channels set to
 satisfy *by construction*: one builds the unpolarized form and defines the
 polarized one through this identity.
 
-**This functional does not satisfy it.**  These tests pin the violation so it
-cannot regress silently and so the size of the defect is on record.
+This functional satisfies it to machine precision, because every same-spin
+quantity -- features, gates, the blend and the Lieb--Oxford cap -- is built from
+one spin alone.  It did not always: these tests began by pinning a violation of
+order unity, and now guard its repair.
 """
 
 import unittest
