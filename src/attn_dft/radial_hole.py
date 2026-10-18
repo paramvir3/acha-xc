@@ -1317,9 +1317,19 @@ class LocalRadialHoleTransport(nn.Module):
                 dim=-1,
             )
             return rows, lower
-        rows = samples
+        # The contact sample x = 0 is left out.  There the Pauli equality makes
+        # the pair factor exactly zero and the null-space deviation exactly
+        # unable to move it, so the row is enforced as an equality already.
+        # Kept as an inequality it is ACTIVE at the prior, p = 0, and in single
+        # precision the "exactly zero" effect of the deviation on it rounds to
+        # ~1e-7 of its largest effect elsewhere -- above any fixed tolerance a
+        # double-precision code would choose -- so the line search read it as
+        # blocking with no headroom and returned s = 0 almost everywhere.
+        # Measured on N2 in float32: mean step 0.11 against 0.98 in float64, and
+        # E_xc 281 mEh away from the float64 value.
+        rows = samples[1:]
         bound = -scale_cube / (6.0 * PI**2)
-        return rows, bound.unsqueeze(-1).expand(*bound.shape, samples.shape[0])
+        return rows, bound.unsqueeze(-1).expand(*bound.shape, rows.shape[0])
 
     @staticmethod
     def _feasible_step(
@@ -1352,7 +1362,11 @@ class LocalRadialHoleTransport(nn.Module):
         # force s = 0 and switch the neural correction off everywhere.  The
         # Pauli equality already guarantees the deviation cannot move that
         # point, so only genuinely negative directions may bind.
-        floor = 1.0e-12 * d.abs().amax(dim=-1, keepdim=True).clamp(min=1.0e-30)
+        # The tolerance follows the working precision: 1e-12 in float64, as
+        # before, and 64 machine epsilons (~8e-6) in float32, where a fixed
+        # 1e-12 would be below the rounding of the products themselves.
+        relative = max(1.0e-12, 64.0 * torch.finfo(d.dtype).eps)
+        floor = relative * d.abs().amax(dim=-1, keepdim=True).clamp(min=1.0e-30)
         blocking = d < -floor
         headroom = p.clamp(min=0.0)
         ratio = torch.where(
