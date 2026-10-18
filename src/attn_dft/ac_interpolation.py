@@ -49,10 +49,13 @@ and **the entire machine-learning task is to predict one bounded scalar field**
 What is exact, and why
 ----------------------
 ``E_x >= E_xc >= W_infty``
-    Immediate from :math:`\Phi\in(0,1)`.  This is the pair of rigorous
-    adiabatic-connection bounds, and the lower one is a density-resolved form of
-    the Lieb--Oxford bound: the conjectured optimal Lieb--Oxford constant *is*
-    the low-density limit that :math:`w_\infty` encodes.
+    Immediate from :math:`\Phi\in(0,1)`, pointwise.  For the integrals these
+    are the rigorous adiabatic-connection bounds; imposed pointwise, with the
+    point-charge-plus model for :math:`w_\infty`, they are a modelling choice
+    (no monotonicity theorem is known for a local integrand).  With the Wigner
+    calibration the lower one carries the conjectured optimal Lieb--Oxford
+    constant, so it is stronger than the proven bound and rests on that
+    conjecture.
 
 **one-electron exactness**
     For :math:`N=1` there is nothing to correlate, so
@@ -408,10 +411,15 @@ class SemilocalACFunctional(nn.Module):
     ``uniform-gas limit``
         :math:`\Phi` is anchored at the value reproducing LSDA and departs from
         it only through :math:`G(s,\alpha)`.
-    ``lower bound`` :math:`e_{\rm xc}\ge w_\infty`
-        Rigorous, and independent of the quality of :math:`w_0`: it follows from
-        :math:`\partial W_\lambda/\partial\lambda\le0` alone.  This is the
-        density-resolved form of the Lieb--Oxford bound.
+    ``lower bound`` :math:`e_{\rm xc}\ge w_\infty^{\rm eff}`
+        Holds by construction for any :math:`w_0`, since :math:`\Phi\in(0,1)`.
+        It is a *model* bound, not a theorem: the monotonicity of
+        :math:`W_\lambda` is proven for the integrated curve only, and
+        :math:`w_\infty` is the point-charge-plus model, not the exact
+        strong-coupling energy density.  With the Wigner calibration its
+        coefficient is the conjectured optimal Lieb--Oxford constant, so it is
+        stronger than the proven Lieb--Oxford bound and rests on that
+        conjecture.
     ``size consistency``, ``spin symmetry``, ``exchange uniform scaling``
         All inherited from the exchange sub-model, which is local and built from
         scaling-invariant descriptors.
@@ -731,11 +739,12 @@ class SemilocalACFunctional(nn.Module):
         # The mixing is LEARNED, not asserted, and initialized at zero.
         #
         # Hard-blending all the way to ISI was measured and is worse: 34.20 ->
-        # 44.75 kcal/mol.  That is not surprising, since w'_inf carries a
-        # zero-point prefactor derived in this work rather than taken from the
-        # literature, so Phi_ISI is a prediction of uncertain accuracy.  But it
-        # is genuine information the LSDA anchor does not contain, and which
-        # combination is right is an empirical question.
+        # 44.75 kcal/mol.  That is not surprising: w'_inf is the gradient-free
+        # point-charge-plus estimate (Seidl, Perdew and Kurth, PRA 62, 012502
+        # (2000)), whose accuracy for molecules is limited, so Phi_ISI is a
+        # prediction of uncertain accuracy.  But it is genuine information the
+        # LSDA anchor does not contain, and which combination is right is an
+        # empirical question.
         #
         # So the blend weight is a parameter initialized to zero: the untrained
         # functional is exactly the LSDA-anchored one, and training may move
