@@ -29,15 +29,43 @@ def _randomized(mode: str, seed: int = 0) -> SemilocalACFunctional:
     return model
 
 
+def _moderate(mode: str, seed: int = 0, sigma: float = 0.1) -> SemilocalACFunctional:
+    """Default initialisation plus a small perturbation.
+
+    ``_randomized`` draws every weight at scale 1.5, which is right for exact
+    identities -- they must hold for any parameters -- but saturates every
+    ``tanh`` downstream of the nonlocal message, so the energy stops responding
+    to it at all: its derivative with respect to the grid positions is then
+    exactly zero, and a translation artefact of 3e-4 Eh measures as 0.  Tests of
+    *smooth* properties use unsaturated weights instead.
+    """
+
+    torch.manual_seed(seed)
+    model = SemilocalACFunctional(
+        hidden_dim=32, num_layers=2, nonlocal_mode=mode, use_dispersion=False
+    ).double()
+    generator = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.add_(sigma * torch.randn(parameter.shape, generator=generator).double())
+    return model.eval()
+
+
 class DensityAnchorTests(unittest.TestCase):
     def test_anchors_carry_the_whole_charge(self):
-        """The anchor charges must sum to the electron count."""
+        """The anchor charges sum to the electron count, less the vacuum tail.
+
+        Vertices below the charge threshold are dropped and those just above it
+        are switched in smoothly, so a small, documented fraction is not
+        carried: 0.04 % for a hydrogen atom at the default threshold.
+        """
 
         case = hydrogenic_one_electron_density(1.0, n_radial=48)
         _, charges = density_anchors(
             case["rho_up"], case["grid_positions"], case["quadrature_weights"]
         )
-        self.assertAlmostEqual(float(charges.sum()), 1.0, places=3)
+        self.assertGreater(float(charges.sum()), 0.999)
+        self.assertLessEqual(float(charges.sum()), 1.0 + 1.0e-12)
         self.assertTrue(torch.all(charges > 0.0))
 
     def test_anchors_concentrate_where_the_density_is(self):
@@ -68,8 +96,12 @@ class DensityAnchorTests(unittest.TestCase):
             torch.cat([case["grid_positions"], case["grid_positions"] + shift]),
             torch.cat([case["quadrature_weights"]] * 2),
         )
+        _, single_charges = density_anchors(
+            case["rho_up"], case["grid_positions"], case["quadrature_weights"]
+        )
         self.assertEqual(pair.shape[0], 2 * single.shape[0])
-        self.assertAlmostEqual(float(charges.sum()), 2.0, places=3)
+        # disjoint: the pair carries exactly twice what one replica carries
+        self.assertAlmostEqual(float(charges.sum()), 2.0 * float(single_charges.sum()), places=12)
 
     def test_an_empty_system_produces_no_anchors_and_no_message(self):
         case = hydrogenic_one_electron_density(1.0, n_radial=48)
@@ -173,6 +205,138 @@ class DensityModeExactConditionTests(unittest.TestCase):
                 model(**case, atom_positions=torch.zeros(1, 3, dtype=torch.float64)).xc_energy
             )
         self.assertEqual(without, with_atoms)
+
+
+def _molecule_like(center, n=1600, seed=0, extent=12.0):
+    """A diffuse blob spanning well over 512 occupied lattice vertices."""
+
+    generator = torch.Generator().manual_seed(seed)
+    centre = torch.tensor(center, dtype=torch.float64)
+    positions = torch.rand(n, 3, generator=generator, dtype=torch.float64) * extent - extent / 2 + centre
+    displacement = positions - centre
+    rho = 0.4 * torch.exp(-0.15 * displacement.pow(2).sum(-1))
+    gradient = -0.3 * displacement * rho.unsqueeze(-1)
+    uniform = 0.3 * (3.0 * math.pi**2) ** (2.0 / 3.0)
+    tau = 1.2 * uniform * rho.pow(5.0 / 3.0) + gradient.pow(2).sum(-1) / (8.0 * rho)
+    return {
+        "rho_up": rho / 2, "rho_down": rho / 2,
+        "grad_rho_up": gradient / 2, "grad_rho_down": gradient / 2,
+        "tau_up": tau / 2, "tau_down": tau / 2,
+        "grid_positions": positions,
+        "quadrature_weights": torch.full((n,), extent**3 / n, dtype=torch.float64),
+    }
+
+
+def _join(*systems):
+    return {key: torch.cat([system[key] for system in systems]) for key in systems[0]}
+
+
+class AnchorExactnessTests(unittest.TestCase):
+    """Properties the anchor construction must hold exactly, for any system size."""
+
+    def test_size_consistency_holds_beyond_the_old_512_anchor_cap(self):
+        """The cap ranked anchors globally; above it fragments interacted.
+
+        Measured before the fix: E[A+B] - E[A] - E[B] = -6.5e-5 Eh with each
+        fragment alone already over the cap.
+        """
+
+        model = _randomized("density", 4)
+        a = _molecule_like((0.0, 0.0, 0.0), seed=1)
+        b = _molecule_like((500.0, 0.0, 0.0), seed=2)
+        anchors, _ = density_anchors(
+            a["rho_up"] + a["rho_down"], a["grid_positions"], a["quadrature_weights"]
+        )
+        self.assertGreater(anchors.shape[0], 512)
+        with torch.no_grad():
+            separate = float(model(**a).xc_energy) + float(model(**b).xc_energy)
+            together = float(model(**_join(a, b)).xc_energy)
+        self.assertLess(abs(together - separate), 1.0e-11 * abs(separate))
+
+    def test_the_energy_is_continuous_where_a_point_crosses_a_lattice_face(self):
+        """Hard cells made E jump when a grid point changed cell.
+
+        The energy is not translation invariant (see the module docstring), so
+        it has a genuine slope under rigid displacement and the test cannot ask
+        for zero change.  It asks instead that the change across a face be no
+        larger than the slope predicts: a step there, of any size, fails.
+        """
+
+        model = _moderate("density", 5)
+        system = _molecule_like((0.0, 0.0, 0.0), n=600, seed=3, extent=6.0)
+        charge = (system["rho_up"] + system["rho_down"]) * system["quadrature_weights"]
+        probe = int(torch.argmax(charge))
+        x = float(system["grid_positions"][probe, 0])
+
+        def energy(shift):
+            moved = dict(system)
+            moved["grid_positions"] = system["grid_positions"] + torch.tensor(
+                [shift, 0.0, 0.0], dtype=torch.float64
+            )
+            with torch.no_grad():
+                return float(model(**moved).xc_energy)
+
+        step = 1.0e-10
+        for face in (0.5, 1.0):          # B-spline switch and old cell face
+            crossing = face - (x % 1.0)
+            across = abs(energy(crossing + step) - energy(crossing - step))
+            # slope measured close by, away from the face
+            slope = abs(energy(crossing + 1.0e-3 + 1.0e-6) - energy(crossing + 1.0e-3 - 1.0e-6)) / 2.0e-6
+            self.assertLess(across, 10.0 * slope * 2.0 * step + 1.0e-13, f"face {face}")
+
+    def test_translation_by_a_lattice_vector_is_exact(self):
+        model = _randomized("density", 6)
+        system = _molecule_like((0.3, -0.2, 0.1), n=600, seed=4, extent=6.0)
+        moved = dict(system)
+        moved["grid_positions"] = system["grid_positions"] + torch.tensor(
+            [3.0, -2.0, 7.0], dtype=torch.float64
+        )
+        with torch.no_grad():
+            self.assertAlmostEqual(
+                float(model(**system).xc_energy), float(model(**moved).xc_energy), places=12
+            )
+
+    def test_spatial_culling_is_exact(self):
+        """Contracting each block against only the anchors in reach changes nothing."""
+
+        torch.manual_seed(0)
+        system = _join(
+            _molecule_like((0.0, 0.0, 0.0), n=800, seed=5),
+            _molecule_like((20.0, 0.0, 0.0), n=800, seed=6),
+        )
+        rho = system["rho_up"] + system["rho_down"]
+        h = torch.randn(rho.shape[0], 16, dtype=torch.float64)
+        block = DensityAnchoredNonlocalBlock(embedding_dim=16, latent_dim=8, n_kernels=3).double()
+        with torch.no_grad():
+            for parameter in block.parameters():
+                parameter.copy_(torch.randn(parameter.shape, dtype=torch.float64) * 0.5)
+        arguments = dict(h=h, rho=rho, grid_positions=system["grid_positions"],
+                         quadrature_weights=system["quadrature_weights"])
+        with torch.no_grad():
+            block.chunk_elements = 10**12          # one block: no culling at all
+            whole = block(**arguments)
+            block.chunk_elements = 20_000          # many small blocks, culled
+            culled = block(**arguments)
+            block.cache_elements = 0               # and recomputed in the return pass
+            recomputed = block(**arguments)
+        scale = float(whole.abs().max())
+        self.assertLess(float((whole - culled).abs().max()), 1.0e-12 * scale)
+        self.assertLess(float((whole - recomputed).abs().max()), 1.0e-12 * scale)
+
+    def test_anchors_are_differentiable_in_the_grid_positions(self):
+        """Grid-response forces need a finite, non-zero dE/dr_i through the block.
+
+        A smoke test: hard cells also passed it, through the kernel distances.
+        What hard cells broke is continuity of E itself, tested above.
+        """
+
+        model = _moderate("density", 7)
+        system = _molecule_like((0.0, 0.0, 0.0), n=400, seed=8, extent=6.0)
+        positions = system["grid_positions"].clone().requires_grad_(True)
+        system["grid_positions"] = positions
+        model(**system).xc_energy.backward()
+        self.assertTrue(torch.isfinite(positions.grad).all())
+        self.assertGreater(float(positions.grad.abs().max()), 0.0)
 
 
 if __name__ == "__main__":

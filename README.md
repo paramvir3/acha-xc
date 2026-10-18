@@ -259,7 +259,8 @@ from attn_dft import SemilocalACFunctional
 
 model = SemilocalACFunctional(
     hidden_dim=128, num_layers=3,
-    nonlocal_mode="density",   # density-anchored: keeps E_xc a functional of n
+    nonlocal_mode="attf",      # atom-centred, exactly invariant; "density"
+                               # reads only n but is not translation invariant
     lambda_nodes=8,            # >0: transformer over the coupling constant
 )
 out = model(rho_up=..., rho_down=..., ...)   # same signature as the hole model
@@ -447,11 +448,15 @@ are fixed-cost amortisation, not sublinear work.
 > building the whole `[N, M, K]` kernel — ~1 GB at 64k. Chunking gave 2.8× and
 > restored the exponent.
 
-Two honest caveats on the *constant*: density anchors cap at 512 cells where an
-atom-centred scheme uses one per nucleus (5–20), so same scaling, larger
-prefactor — the price of reading only the density. And the functional derivative
-is autograd, accounting for **53–69%** of an SCF step; a hand-coded potential
-would recover most of that and is not attempted here.
+Two honest caveats on the *constant*. Density anchors number in the hundreds
+to thousands (N₂ 789, benzene 2277), where an atom-centred scheme uses one per
+nucleus, so the scaling is the same but the prefactor is larger: the price of
+reading only the density. The density-anchored rows above predate the removal of
+the 512-anchor cap, which broke size consistency and discarded about one
+electron of benzene's charge; without it the block costs 1.7× more on N₂ and
+3.5× more on benzene (CPU, float64). And the functional derivative is autograd,
+accounting for **53–69%** of an SCF step; a hand-coded potential would recover
+most of that and is not attempted here.
 
 ## Install and test
 
@@ -588,14 +593,18 @@ configuration actually used is printed.
 ```bash
 PYTHONPATH=src python scripts/pretrain_exact_conditions.py \
   --output acha-xc-0.1.pt --epochs 400 --hidden-dim 128 --num-layers 3 \
-  --architecture semilocal-ac --nonlocal-mode density --lambda-nodes 8
+  --architecture semilocal-ac --nonlocal-mode attf --lambda-nodes 8
 ```
 
 `--architecture semilocal-ac` is the default and the production functional; it
 consumes the `v_hartree` the dataset builder emits, which is what makes
-fractional charge exact. `--nonlocal-mode density` keeps `E_xc` a functional of
-the density alone, and `--lambda-nodes 8` enables the coupling-constant
-transformer. `--deviation-scale` means different things for the two
+fractional charge exact. `--nonlocal-mode attf` is the atom-centred nonlocal
+block, which is exactly translation and rotation invariant. `--nonlocal-mode
+density` keeps `E_xc` a functional of the density alone, but its anchor lattice
+is fixed in space, so rigidly translating a molecule changes the energy
+(measured: 0.04 kcal/mol over one lattice spacing on N₂); it is size consistent
+and continuous, but not yet recommended. `--lambda-nodes 8` enables the
+coupling-constant transformer. `--deviation-scale` means different things for the two
 architectures (the bound on the logit of `Phi` for `semilocal-ac`, default 4.0;
 the fractional pair-factor change for `hole`, default 0.35), so leave it unset
 unless you mean to change it.
