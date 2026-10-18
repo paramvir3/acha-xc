@@ -240,3 +240,63 @@ def curve_from_descent(
     """
 
     return w0.unsqueeze(-1) - (w0 - w_inf).unsqueeze(-1) * descent
+
+
+class LambdaCurveMLP(nn.Module):
+    r"""The control for :class:`LambdaCurveTransformer`: same output, no attention.
+
+    The transformer's :math:`Q` coupling tokens are the shared context
+    :math:`c(h)` plus a *fixed* learned embedding per node, and its two endpoint
+    tokens carry :math:`\eta`.  Every token is therefore a function of
+    :math:`(h,\eta)` alone, so the attention cannot see anything that a
+    :math:`(Q+1)`-output network on :math:`(h,\eta)` cannot; it is a particular
+    parametrization of the same function class.  Whether that parametrization
+    trains better is an empirical question, and this module is how it is asked.
+
+    Everything except the token mixing is identical: the same Gauss--Legendre
+    nodes, the same softmax over :math:`Q+1` logits with a leftover, the same
+    zero-initialized output gain, and the same difference against the analytic
+    descent.  So monotonicity, both bounds, the exact uniform-gas limit and the
+    cancellation of quadrature bias hold here for exactly the reasons they hold
+    there.
+    """
+
+    def __init__(self, embedding_dim: int, n_nodes: int = 8, model_dim: int = 32) -> None:
+        super().__init__()
+        nodes, weights = gauss_legendre_unit_interval(n_nodes)
+        self.register_buffer("nodes", nodes)
+        self.register_buffer("weights", weights)
+        self.n_nodes = n_nodes
+        self.model_dim = model_dim
+        self.net = nn.Sequential(
+            nn.Linear(embedding_dim + 1, 2 * model_dim),
+            nn.SiLU(),
+            nn.Linear(2 * model_dim, model_dim),
+            nn.SiLU(),
+            nn.Linear(model_dim, n_nodes + 1),
+        )
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.zeros_(self.net[-1].bias)
+        self.output_gain = nn.Parameter(torch.zeros(()))
+
+    def descent(self, h: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
+        r"""Return the cumulative descent :math:`S_q`, shape ``[N, Q]``."""
+
+        logits = self.net(torch.cat([h, eta.unsqueeze(-1)], dim=-1))
+        increments = torch.softmax(logits, dim=-1)[..., : self.n_nodes]
+        # clamped for the same reason as in LambdaCurveTransformer.descent
+        return torch.cumsum(increments, dim=-1).clamp(min=0.0, max=1.0)
+
+    def forward(
+        self, h: torch.Tensor, eta: torch.Tensor, shape: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return ``(correction, descent)``; see :meth:`LambdaCurveTransformer.forward`."""
+
+        descent = self.descent(h, eta)
+        anchor = anchor_descent(shape, self.nodes)
+        correction = torch.sum(self.weights * (descent - anchor), dim=-1)
+        return self.output_gain * correction, descent
+
+
+#: ``lambda_head`` values accepted by the adiabatic-connection functional.
+LAMBDA_HEADS = {"transformer": LambdaCurveTransformer, "mlp": LambdaCurveMLP}

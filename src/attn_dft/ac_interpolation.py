@@ -459,12 +459,14 @@ class SemilocalACFunctional(nn.Module):
         use_hartree_endpoint: bool = False,
         use_dispersion: bool = True,
         lambda_nodes: int = 0,
+        lambda_head: str = "transformer",
         feature_map: str = "mobius",
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
         from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
         from .dispersion import LearnedDampedDispersion
+        from .lambda_curve import LAMBDA_HEADS
         from .nonlocal_density import DensityAnchoredNonlocalBlock
         from .radial_hole import LocalRadialHoleTransport, make_radial_hole_basis
 
@@ -549,8 +551,14 @@ class SemilocalACFunctional(nn.Module):
         # W_lambda on a Gauss-Legendre grid, with both exact endpoints supplied
         # as frozen *input* tokens.  Monotonicity and both bounds then hold by
         # construction rather than by clipping.  See attn_dft.lambda_curve.
+        # lambda_head="mlp" is the control: identical output parametrization
+        # with the token attention replaced by an MLP on (h, eta).  See
+        # attn_dft.lambda_curve.LambdaCurveMLP for why that is the right control.
+        if lambda_head not in LAMBDA_HEADS:
+            raise ValueError(f"lambda_head must be one of {sorted(LAMBDA_HEADS)}")
+        self.lambda_head = lambda_head
         self.lambda_curve = (
-            LambdaCurveTransformer(embedding_dim=hidden_dim, n_nodes=lambda_nodes)
+            LAMBDA_HEADS[lambda_head](embedding_dim=hidden_dim, n_nodes=lambda_nodes)
             if lambda_nodes > 0
             else None
         )

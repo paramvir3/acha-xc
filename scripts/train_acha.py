@@ -115,6 +115,12 @@ def parse_args() -> argparse.Namespace:
              "provides it; 'hole' is the radial-hole functional",
     )
     parser.add_argument(
+        "--lambda-head", default="transformer", choices=["transformer", "mlp"],
+        help="semilocal-ac with --lambda-nodes > 0: 'mlp' replaces the token "
+             "attention by an MLP with the same output parametrization (the "
+             "control for the transformer)",
+    )
+    parser.add_argument(
         "--lambda-nodes", default=0, type=int,
         help="semilocal-ac only: >0 replaces the scalar interpolation head with "
              "a transformer over the coupling constant, on this many nodes",

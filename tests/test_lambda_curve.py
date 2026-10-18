@@ -9,6 +9,7 @@ from attn_dft import SemilocalACFunctional
 from attn_dft.energy import spin_lda_xc_energy_density
 from attn_dft.hartree import hydrogenic_hartree_potential
 from attn_dft.lambda_curve import (
+    LambdaCurveMLP,
     LambdaCurveTransformer,
     anchor_descent,
     curve_from_descent,
@@ -220,6 +221,87 @@ class LambdaResolvedFunctionalTests(unittest.TestCase):
 
         self.assertIsNone(_randomized(0).lambda_curve)
         self.assertIsNotNone(_randomized(0, lambda_nodes=8).lambda_curve)
+
+
+class MLPControlTests(unittest.TestCase):
+    """The attention-free control must satisfy every constraint the transformer does."""
+
+    @staticmethod
+    def _draw(seed: int, n_grid: int = 2000):
+        torch.manual_seed(seed)
+        model = LambdaCurveMLP(embedding_dim=16, n_nodes=8).double()
+        generator = torch.Generator().manual_seed(seed)
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.copy_(
+                    torch.randn(parameter.shape, generator=generator, dtype=torch.float64) * 2.0
+                )
+        h = torch.randn(n_grid, 16, dtype=torch.float64)
+        eta = torch.rand(n_grid, dtype=torch.float64) * 3.0
+        shape = torch.rand(n_grid, dtype=torch.float64) * 5.0
+        return model, h, eta, shape
+
+    def test_descent_is_monotone_and_bounded(self):
+        for seed in range(4):
+            model, h, eta, _ = self._draw(seed)
+            with torch.no_grad():
+                descent = model.descent(h, eta)
+            self.assertTrue(torch.all(descent >= 0.0))
+            self.assertTrue(torch.all(descent <= 1.0))
+            self.assertTrue(torch.all(descent[:, 1:] >= descent[:, :-1]))
+
+    def test_untrained_control_returns_exactly_zero(self):
+        torch.manual_seed(0)
+        model = LambdaCurveMLP(embedding_dim=16, n_nodes=8).double()
+        _, h, eta, shape = self._draw(0)
+        with torch.no_grad():
+            correction, _ = model(h, eta, shape)
+        self.assertEqual(float(correction.abs().max()), 0.0)
+
+    def test_uniform_gas_limit_stays_exact(self):
+        with torch.no_grad():
+            for rs in (1.0, 2.0, 5.0):
+                density = 3.0 / (4.0 * math.pi * rs**3)
+                cell = uniform_gas_cell(density / 2.0, density / 2.0, n_side=5)
+                reference = float(torch.sum(
+                    spin_lda_xc_energy_density(cell["rho_up"], cell["rho_down"])
+                    * cell["quadrature_weights"]))
+                for seed in range(3):
+                    model = _randomized(seed, lambda_nodes=8, lambda_head="mlp")
+                    self.assertIsInstance(model.lambda_curve, LambdaCurveMLP)
+                    self.assertAlmostEqual(float(model(**cell).xc_energy), reference, places=13)
+
+    def test_bounds_hold_on_an_inhomogeneous_case(self):
+        torch.manual_seed(5)
+        n_grid = 400
+        case = {
+            "rho_up": torch.rand(n_grid, dtype=torch.float64) * 0.4 + 0.05,
+            "rho_down": torch.rand(n_grid, dtype=torch.float64) * 0.4 + 0.05,
+            "grad_rho_up": torch.randn(n_grid, 3, dtype=torch.float64) * 0.15,
+            "grad_rho_down": torch.randn(n_grid, 3, dtype=torch.float64) * 0.15,
+            "tau_up": torch.rand(n_grid, dtype=torch.float64) * 0.3 + 0.05,
+            "tau_down": torch.rand(n_grid, dtype=torch.float64) * 0.3 + 0.05,
+            "quadrature_weights": torch.rand(n_grid, dtype=torch.float64) * 0.1 + 0.02,
+        }
+        with torch.no_grad():
+            for seed in range(4):
+                result = _randomized(seed, lambda_nodes=8, lambda_head="mlp")(**case)
+                self.assertGreaterEqual(float(result.lower_bound_residual.min()), 0.0)
+                self.assertGreaterEqual(float(result.upper_bound_residual.min()), 0.0)
+
+    def test_the_choice_survives_a_checkpoint(self):
+        from attn_dft.checkpoints import build_model, checkpoint_payload, load_model
+
+        model = build_model({"architecture": "semilocal-ac", "hidden_dim": 16, "num_layers": 1,
+                             "nonlocal_mode": "local", "lambda_nodes": 4, "lambda_head": "mlp",
+                             "use_dispersion": False}).double()
+        payload = checkpoint_payload(model, {"architecture": "semilocal-ac", "hidden_dim": 16,
+                                             "num_layers": 1, "nonlocal_mode": "local",
+                                             "lambda_nodes": 4, "lambda_head": "mlp",
+                                             "use_dispersion": False})
+        reloaded, config = load_model(payload)
+        self.assertEqual(config["lambda_head"], "mlp")
+        self.assertIsInstance(reloaded.lambda_curve, LambdaCurveMLP)
 
 
 if __name__ == "__main__":

@@ -52,6 +52,7 @@ MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     "use_dispersion": True,
     # semilocal-ac only
     "lambda_nodes": 0,
+    "lambda_head": "transformer",
     "feature_map": "mobius",
     # hole only
     "n_coupling_nodes": 3,
@@ -107,6 +108,7 @@ def build_model(config: Mapping[str, Any]) -> nn.Module:
         return SemilocalACFunctional(
             **common,
             lambda_nodes=config["lambda_nodes"],
+            lambda_head=config["lambda_head"],
             feature_map=config["feature_map"],
         )
     return ACHARadialHoleFunctional(
