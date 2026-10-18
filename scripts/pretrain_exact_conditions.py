@@ -37,6 +37,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--coupling-nodes", default=3, choices=[1, 2, 3, 4], type=int,
                         help="hole only")
+    parser.add_argument(
+        "--lambda-head", default="transformer", choices=["transformer", "mlp"],
+        help="semilocal-ac with --lambda-nodes > 0: 'mlp' is the attention-free control",
+    )
     parser.add_argument("--lambda-nodes", default=0, type=int,
                         help="semilocal-ac only: >0 enables the coupling-constant transformer")
     parser.add_argument("--nonlocal-mode", default="local", choices=["local", "attf", "density"])
@@ -66,6 +70,7 @@ def main() -> None:
             "attention_cutoff": args.attention_cutoff,
             "n_coupling_nodes": args.coupling_nodes,
             "lambda_nodes": args.lambda_nodes,
+            "lambda_head": args.lambda_head,
             "use_dispersion": not args.no_dispersion,
         }
     )
