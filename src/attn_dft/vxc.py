@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 from typing import Any
 
 import torch
@@ -30,6 +31,32 @@ class GridFunctionalDerivatives:
     v_grad_rho_down: torch.Tensor
     v_tau_up: torch.Tensor
     v_tau_down: torch.Tensor
+
+
+def model_accepts_input(model: torch.nn.Module, name: str) -> bool:
+    """Whether ``model.forward`` takes the optional input ``name``.
+
+    Datasets and SCF drivers carry optional context that only some functionals
+    consume.  ``hf_exchange_energy`` is the case that mattered: the dataset
+    builder stores it in every record and the SCF adapter always passed it, but
+    :class:`~attn_dft.ac_interpolation.SemilocalACFunctional` -- the production
+    functional, which builds its own exchange endpoint -- has no such argument.
+    Every frozen-density training step and every SCF iteration with that model
+    raised ``TypeError``, and no test noticed because the tests built their own
+    records without the field and ran the SCF only with the hole model.
+
+    Routing an optional input by the signature it is going to meet is explicit
+    about the interface rather than tolerant of a mistake: a model that should
+    consume an input but does not declare it is visibly wrong in its signature.
+    """
+
+    try:
+        parameters = inspect.signature(model.forward).parameters
+    except (TypeError, ValueError):  # pragma: no cover - builtin forwards
+        return False
+    if name in parameters:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
 
 
 def _clone_with_grad(value: torch.Tensor) -> torch.Tensor:
@@ -82,7 +109,7 @@ def grid_functional_derivatives(
     tau_up_var = _clone_with_grad(tau_up)
     tau_down_var = _clone_with_grad(tau_down)
     weights = _as_float_tensor(quadrature_weights, rho_up_var)
-    output = model(
+    inputs = dict(
         rho_up=rho_up_var,
         rho_down=rho_down_var,
         grad_rho_up=grad_up_var,
@@ -93,8 +120,12 @@ def grid_functional_derivatives(
         quadrature_weights=weights,
         atom_positions=None if atom_positions is None else _as_float_tensor(atom_positions, rho_up_var),
         atomic_numbers=None if atomic_numbers is None else _as_long_tensor(atomic_numbers, rho_up_var),
-        hf_exchange_energy=hf_exchange_energy,
     )
+    # Optional context goes only to a model that declares it; see
+    # model_accepts_input for the failure this prevents.
+    if hf_exchange_energy is not None and model_accepts_input(model, "hf_exchange_energy"):
+        inputs["hf_exchange_energy"] = hf_exchange_energy
+    output = model(**inputs)
     variables = (
         rho_up_var,
         rho_down_var,

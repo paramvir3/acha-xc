@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 140 tests total.
+initialization. 149 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -579,16 +579,28 @@ and reported. All cases are generated in process from analytic densities, so no
 reference data is needed. Exact two-electron SCE energies from the co-motion
 function are available on the same footing (`attn_dft.sce`).
 
+The model is chosen **once, in Stage 1**. Every checkpoint records its full
+configuration, and every later stage rebuilds the model from the checkpoint it
+is given, with a strict weight load (`attn_dft.checkpoints`). Architecture flags
+passed to a later stage alongside `--init-checkpoint` are ignored, and the
+configuration actually used is printed.
+
 ```bash
 PYTHONPATH=src python scripts/pretrain_exact_conditions.py \
-  --output acha-xc-0.1.pt --epochs 400 --hidden-dim 128 --num-layers 3
+  --output acha-xc-0.1.pt --epochs 400 --hidden-dim 128 --num-layers 3 \
+  --architecture semilocal-ac --nonlocal-mode density --lambda-nodes 8
 ```
 
-**Stage 2 — frozen-density reaction energies.** Pass `--architecture
-semilocal-ac` to train the adiabatic-connection functional; it consumes the
-`v_hartree` the dataset builder emits, which is what makes fractional charge
-exact. `--nonlocal-mode density` keeps `E_xc` a functional of the density alone,
-and `--lambda-nodes 8` enables the coupling-constant transformer.
+`--architecture semilocal-ac` is the default and the production functional; it
+consumes the `v_hartree` the dataset builder emits, which is what makes
+fractional charge exact. `--nonlocal-mode density` keeps `E_xc` a functional of
+the density alone, and `--lambda-nodes 8` enables the coupling-constant
+transformer. `--deviation-scale` means different things for the two
+architectures (the bound on the logit of `Phi` for `semilocal-ac`, default 4.0;
+the fractional pair-factor change for `hole`, default 0.35), so leave it unset
+unless you mean to change it.
+
+**Stage 2 — frozen-density reaction energies.**
 
 ```bash
 PYTHONPATH=src python scripts/train_acha.py \
@@ -596,25 +608,44 @@ PYTHONPATH=src python scripts/train_acha.py \
   --validation-dataset work/tae25/acha_tae25_valid.pt \
   --output acha-xc-tae25.pt \
   --init-checkpoint acha-xc-0.1.pt \
-  --architecture semilocal-ac --nonlocal-mode density --lambda-nodes 8 \
-  --hidden-dim 128 --num-layers 3 \
   --epochs 1000 --batch-size 8 --patience 100 --loss weighted
 ```
 
 The best-validation checkpoint is written alongside the final one with a `.best`
 suffix; `--patience` enables early stopping.
 
-**Stage 3** accepts self-consistent energy, density and force targets through
-`SelfConsistentTargets`. TAE25 supplies energy labels only, so density and force
-terms activate only when those observables exist locally.
+**Stage 3 — the model's own self-consistent densities.** Each epoch re-solves
+the Kohn–Sham equations for every species with the current model and takes one
+step on the reaction-energy error at the converged densities. At convergence
+`dE/dθ = ∂E/∂θ|ρ`, so no backpropagation through the SCF is needed. Molecules
+are rebuilt from the Stage 2 records (nuclear charges, positions, charge,
+multiplicity, basis).
 
-Evaluate:
+```bash
+PYTHONPATH=src python scripts/train_stage3_scf.py \
+  --dataset work/tae25/acha_tae25_train.pt \
+  --validation-dataset work/tae25/acha_tae25_valid.pt \
+  --init-checkpoint acha-xc-tae25.pt.best \
+  --output acha-xc-tae25-scf.pt --epochs 20 --grid-level 3 --conv-tol 1e-9
+```
+
+`--refresh-every k` reuses each set of densities for `k` steps. That is cheaper,
+but the gradient is then evaluated at a density that is no longer
+self-consistent, so `k = 1` (the default) is the only exact choice.
+
+Evaluate (frozen density):
 
 ```bash
 PYTHONPATH=src python scripts/evaluate_acha.py \
   --dataset work/tae25/acha_tae25_valid.pt \
   --checkpoint acha-xc-tae25.pt.best
 ```
+
+Before this revision `evaluate_acha.py` always built the hole model and never
+loaded the checkpoint's weights, so the numbers it printed were those of an
+untrained functional. Any result obtained with the old script should be
+discarded. The whole chain above is now run as a test,
+`tests/test_pipeline_end_to_end.py`, on a real PySCF dataset.
 
 ## Self-consistent use
 

@@ -9,7 +9,12 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHARadialHoleFunctional, SemilocalACFunctional
+from attn_dft.checkpoints import (
+    build_model as build_model_from_config,
+    checkpoint_payload as shared_checkpoint_payload,
+    load_model,
+    model_config,
+)
 from attn_dft.training import (
     evaluate_reactions,
     split_reactions,
@@ -32,59 +37,32 @@ def _loss_name(value: str) -> str:
     raise argparse.ArgumentTypeError("loss must be one of: weighted, mse, mae")
 
 
-def build_model(args: argparse.Namespace) -> torch.nn.Module:
-    if args.architecture == "semilocal-ac":
-        # The adiabatic-connection functional: constraint-exact semilocal
-        # exchange as the lambda -> 0 endpoint, the strictly-correlated-electron
-        # limit as lambda -> infinity, and a bounded interpolation between them.
-        # With v_hartree in the dataset it is exact for fractional charge.
-        return SemilocalACFunctional(
-            hidden_dim=args.hidden_dim,
-            num_layers=args.num_layers,
-            nonlocal_mode=args.nonlocal_mode,
-            attention_cutoff=args.attention_cutoff,
-            gate_scale=args.gate_scale,
-            deviation_scale=args.deviation_scale,
-            use_dispersion=not args.no_dispersion,
-            lambda_nodes=args.lambda_nodes,
-        )
-    return ACHARadialHoleFunctional(
-        hidden_dim=args.hidden_dim,
-        num_layers=args.num_layers,
-        nonlocal_mode=args.nonlocal_mode,
-        attention_cutoff=args.attention_cutoff,
-        n_coupling_nodes=args.n_coupling_nodes,
-        gate_scale=args.gate_scale,
-        max_log_scale=args.max_log_scale,
-        deviation_scale=args.deviation_scale,
-        enforce_lieb_oxford=not args.no_lieb_oxford,
-        exchange_only=args.exchange_only,
-        use_dispersion=not args.no_dispersion,
+def config_from_args(args: argparse.Namespace) -> dict:
+    """The resolved model configuration the command line describes."""
+
+    return model_config(
+        {
+            **vars(args),
+            "enforce_lieb_oxford": not args.no_lieb_oxford,
+            "use_dispersion": not args.no_dispersion,
+        }
     )
+
+
+def build_model(args: argparse.Namespace) -> torch.nn.Module:
+    """The model the command line describes; see attn_dft.checkpoints."""
+
+    return build_model_from_config(config_from_args(args))
 
 
 def checkpoint_payload(
     model: torch.nn.Module, args: argparse.Namespace, epoch: int
 ) -> dict:
-    return {
-        "state_dict": model.state_dict(),
-        "model": type(model).__name__,
-        "architecture": args.architecture,
-        "lambda_nodes": args.lambda_nodes,
-        "epoch": epoch,
-        "dtype": args.dtype,
-        "hidden_dim": args.hidden_dim,
-        "num_layers": args.num_layers,
-        "nonlocal_mode": args.nonlocal_mode,
-        "attention_cutoff": args.attention_cutoff,
-        "n_coupling_nodes": args.n_coupling_nodes,
-        "gate_scale": args.gate_scale,
-        "max_log_scale": args.max_log_scale,
-        "deviation_scale": args.deviation_scale,
-        "enforce_lieb_oxford": not args.no_lieb_oxford,
-        "exchange_only": args.exchange_only,
-        "use_dispersion": not args.no_dispersion,
-    }
+    # The full resolved configuration is written, so scripts/evaluate_acha.py
+    # and scripts/train_stage3_scf.py rebuild exactly this model.
+    return shared_checkpoint_payload(
+        model, args.model_config, stage="frozen-density", epoch=epoch, seed=args.seed
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -120,16 +98,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dtype", default="float64", choices=["float64", "float32"])
     parser.add_argument("--gate-scale", default=4.0, type=float)
     parser.add_argument("--max-log-scale", default=0.5, type=float)
-    parser.add_argument("--deviation-scale", default=0.35, type=float)
+    parser.add_argument(
+        "--deviation-scale", default=None, type=float,
+        help="bound on the neural deviation; its meaning depends on the "
+             "architecture (logit of Phi for semilocal-ac, default 4.0; "
+             "fractional pair-factor change for hole, default 0.35)",
+    )
     parser.add_argument("--no-lieb-oxford", action="store_true")
     parser.add_argument("--exchange-only", action="store_true")
     parser.add_argument("--patience", default=0, type=int,
                         help="stop after this many epochs without validation improvement (0 = off)")
     parser.add_argument(
-        "--architecture", default="hole", choices=["hole", "semilocal-ac"],
-        help="'hole' is the radial-hole functional; 'semilocal-ac' is the "
-             "adiabatic-connection functional, which additionally uses v_hartree "
-             "when the dataset provides it",
+        "--architecture", default="semilocal-ac", choices=["semilocal-ac", "hole"],
+        help="'semilocal-ac' (default) is the production adiabatic-connection "
+             "functional, which additionally uses v_hartree when the dataset "
+             "provides it; 'hole' is the radial-hole functional",
     )
     parser.add_argument(
         "--lambda-nodes", default=0, type=int,
@@ -175,10 +158,16 @@ def main() -> None:
         raise ValueError("training split is empty")
     dtype = torch.float64 if args.dtype == "float64" else torch.float32
     torch.set_default_dtype(dtype)
-    model = build_model(args).to(device=device, dtype=dtype)
     if args.init_checkpoint is not None:
-        checkpoint = torch.load(args.init_checkpoint, map_location="cpu")
-        model.load_state_dict(checkpoint["state_dict"])
+        # The checkpoint defines the model.  Rebuilding it from the command
+        # line instead let any differing flag either fail the load or, worse,
+        # load into a model that differed only in an unnamed hyperparameter.
+        model, args.model_config = load_model(args.init_checkpoint, device=device, dtype=dtype)
+        print(f"# model configuration from {args.init_checkpoint}: {args.model_config}")
+    else:
+        args.model_config = config_from_args(args)
+        model = build_model_from_config(args.model_config).to(device=device, dtype=dtype)
+        print(f"# model configuration: {args.model_config}")
     # The pair (ell, Delta C) has a soft flat direction: a stretched correction
     # with a reduced amplitude is nearly the same hole as an unstretched one
     # with a larger amplitude.  That is not a physics error, but it can slow

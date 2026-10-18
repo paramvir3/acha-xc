@@ -10,6 +10,7 @@ import torch
 
 from .constants import HARTREE_TO_KCAL_PER_MOL
 from .model import ACHARadialHoleFunctional
+from .vxc import model_accepts_input
 
 REQUIRED_MOLECULE_FIELDS = (
     "base_energy",
@@ -107,7 +108,11 @@ def molecule_total_energy(
         "atom_positions": _float_tensor(record["atom_positions"], device, dtype),
         "atomic_numbers": _long_tensor(record["atomic_numbers"], device),
     }
-    if "hf_exchange_energy" in record and record["hf_exchange_energy"] is not None:
+    # Every record from scripts/build_pyscf_frozen_density_dataset.py carries
+    # hf_exchange_energy; only models that declare the argument receive it.
+    if record.get("hf_exchange_energy") is not None and model_accepts_input(
+        model, "hf_exchange_energy"
+    ):
         kwargs["hf_exchange_energy"] = _float_tensor(record["hf_exchange_energy"], device, dtype)
     # The Hartree potential on the grid.  Supplying it turns fractional-charge
     # linearity from a 46 mEh error into an exact condition (see attn_dft.hartree),
