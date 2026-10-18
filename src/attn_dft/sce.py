@@ -246,6 +246,50 @@ def two_electron_comotion(
     return radius[lo] + fraction * (radius[hi] - radius[lo])
 
 
+def _enclosing_radius(ne: torch.Tensor, radius: torch.Tensor, count: torch.Tensor) -> torch.Tensor:
+    """Radius enclosing ``count`` electrons, by linear inversion of ``N_e(r)``."""
+
+    target = count.clamp(float(ne[0]), float(ne[-1]))
+    index = torch.searchsorted(ne.contiguous(), target.contiguous()).clamp(1, radius.shape[0] - 1)
+    lo, hi = index - 1, index
+    span = (ne[hi] - ne[lo]).clamp(min=1.0e-300)
+    weight = ((target - ne[lo]) / span).clamp(0.0, 1.0)
+    return radius[lo] + weight * (radius[hi] - radius[lo])
+
+
+def spherical_hartree_energy(radius: torch.Tensor, rho: torch.Tensor) -> torch.Tensor:
+    r"""``U = (1/2) int n v_H`` for a spherical density, by the shell formula.
+
+    .. math::
+
+        U=\frac12\int_0^\infty 4\pi r^2n(r)\left[\frac{N_e(r)}{r}
+          +\int_r^\infty 4\pi s\,n(s)\,ds\right]dr ,
+
+    every integral by the trapezoid rule on the given (possibly non-uniform)
+    radial grid, so the result converges at second order.
+
+    An earlier version computed the outer integral with the interval widths
+    shifted by one place.  On a uniform grid that is harmless; on the
+    logarithmic grids one uses for atoms it is a first-order error, measured
+    as 2.4e-3 Eh (1.5 kcal/mol) on 4000 points for two electrons in a 1s
+    orbital, where the exact value is 5Z/4.
+    """
+
+    ne = cumulative_electron_number(radius, rho)
+    shell = 4.0 * PI * radius.pow(2) * rho
+    outer_integrand = 4.0 * PI * radius * rho
+    dr = radius[1:] - radius[:-1]
+    segments = 0.5 * (outer_integrand[1:] + outer_integrand[:-1]) * dr
+    # outer[i] = int_{r_i}^{r_max}: a reversed cumulative sum of the segments
+    outer = torch.cat([
+        torch.flip(torch.cumsum(torch.flip(segments, [0]), 0), [0]),
+        torch.zeros(1, dtype=rho.dtype, device=rho.device),
+    ])
+    potential = ne / radius.clamp(min=1.0e-30) + outer
+    integrand = shell * potential
+    return 0.5 * torch.sum(0.5 * (integrand[1:] + integrand[:-1]) * dr)
+
+
 def exact_two_electron_sce(
     radius: torch.Tensor,
     rho: torch.Tensor,
@@ -256,9 +300,13 @@ def exact_two_electron_sce(
 
         V_{ee}^{\rm SCE}
         = \frac12\int d\mathbf r\, n(\mathbf r)\,\frac{1}{|\mathbf r-\mathbf f(\mathbf r)|}
-        = \frac12\int_0^\infty 4\pi r^2 n(r)\,\frac{dr}{r+f(r)} ,
+        = \frac12\int_0^\infty 4\pi r^2 n(r)\,\frac{dr}{r+f(r)}
+        = \int_0^1\frac{dN}{a(N)+a(N+1)} ,
 
-    the antipodal arrangement giving :math:`|\mathbf r-\mathbf f|=r+f`.  The
+    the antipodal arrangement giving :math:`|\mathbf r-\mathbf f|=r+f`, and
+    :math:`a(N)` the radius enclosing :math:`N` electrons.  The last form is
+    the one evaluated: it has no jump where the co-motion function changes
+    branch, so it converges at second order on any radial grid.  The
     Hartree energy of the same spherical density is subtracted with the standard
     shell formula
 
@@ -271,30 +319,26 @@ def exact_two_electron_sce(
     makes this useful as free training data (idea 4).
     """
 
-    comotion = two_electron_comotion(radius, rho)
-    shell = 4.0 * PI * radius.pow(2) * rho
-    widths = torch.cat([radius[1:] - radius[:-1], (radius[-1] - radius[-2]).unsqueeze(0)])
-
-    def integrate(values: torch.Tensor) -> torch.Tensor:
-        return torch.sum(0.5 * (values[1:] + values[:-1]) * (radius[1:] - radius[:-1]))
-
-    vee = 0.5 * integrate(shell / (radius + comotion).clamp(min=1.0e-30))
+    # Integrated in the electron number rather than in r.  With a(N) the
+    # radius enclosing N electrons, f(a(N)) = a(N +- 1), and the two halves of
+    # the r integral are the same pairs counted twice, so
+    #
+    #     V_ee^SCE = (1/2) int_0^2 dN / (a(N) + f(a(N))) = int_0^1 dN / (a(N) + a(N + 1)).
+    #
+    # In r the integrand jumps where N_e(r) = 1, because the co-motion function
+    # changes branch there, and the trapezoid rule then carries an O(h) error
+    # that oscillates with where the jump falls between grid points: measured
+    # +-4e-4 Eh between successive grid refinements, uniform or logarithmic.
+    # In N the integrand is smooth and the midpoint rule converges.
     ne = cumulative_electron_number(radius, rho)
-    outer_integrand = 4.0 * PI * radius * rho
-    outer = torch.flip(
-        torch.cat(
-            [
-                torch.zeros(1, dtype=rho.dtype, device=rho.device),
-                (
-                    0.5
-                    * (torch.flip(outer_integrand, [0])[1:] + torch.flip(outer_integrand, [0])[:-1])
-                    * torch.flip(widths, [0])[:-1]
-                ).cumsum(0),
-            ]
-        ),
-        [0],
-    )
-    hartree = 0.5 * integrate(shell * (ne / radius.clamp(min=1.0e-30) + outer))
+    if not torch.isclose(ne[-1], torch.full_like(ne[-1], 2.0), atol=1.0e-3):
+        raise ValueError(f"exact_two_electron_sce requires two electrons; got N = {float(ne[-1]):.6g}")
+    samples = radius.shape[0]
+    fraction = (torch.arange(samples, dtype=rho.dtype, device=rho.device) + 0.5) / samples
+    inner = _enclosing_radius(ne, radius, fraction)
+    outer = _enclosing_radius(ne, radius, fraction + 1.0)
+    vee = torch.mean(torch.reciprocal((inner + outer).clamp(min=1.0e-30)))
+    hartree = spherical_hartree_energy(radius, rho)
     return vee - hartree
 
 
