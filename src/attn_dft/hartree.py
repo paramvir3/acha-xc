@@ -53,11 +53,16 @@ Relation to prior work
 ----------------------
 Multiplying a semilocal energy density by an iso-orbital indicator to remove
 one-electron self-interaction is the Perdew--Zunger idea in its orbital-free
-("Slater-type SIC") form.  What is done here is narrower and, as far as we know,
-new: the object is used as the :math:`\lambda\to0` *endpoint of an adiabatic
-connection* whose other endpoint is the strictly-correlated-electron limit, so
-the exactness survives the interpolation rather than being an additive
-correction that must then be damped.
+("Slater-type SIC") form.  Here the object is used as the :math:`\lambda\to0`
+*endpoint of an adiabatic connection* whose other endpoint is the
+strictly-correlated-electron limit, so the exactness survives the
+interpolation rather than being an additive correction that must then be
+damped.  Interpolations between the non-interacting and strong-correlation
+limits that are exact for one-electron systems are not new -- see Zhou,
+Bahmann and Ernzerhof, J. Chem. Phys. 143, 124103 (2015), and, for the local
+form, Vuckovic et al., J. Chem. Theory Comput. 12, 2598 (2016) -- so what is
+specific here is only this semilocal, Hartree-potential route to the
+endpoint.
 """
 
 from __future__ import annotations

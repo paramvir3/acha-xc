@@ -4,7 +4,7 @@
 
 A neural exchange-correlation functional that learns the coupling-constant-averaged
 XC hole in **relative coordinates**, `h(r, u)`, expanded in a fixed unit-charge
-radial basis with attention-driven per-point coefficients.
+radial basis with network-predicted per-point coefficients.
 
 In that representation every exact condition becomes a **pointwise linear
 constraint**, imposed by closed-form projections, and the integral over `u` is
@@ -30,7 +30,9 @@ initialization. 149 tests total.
 | coupling-averaged cusp ratio | `≤ 9e-15` |
 | **pair-density positivity `g(r,u) ≥ 0`** | `≥ -1e-14` |
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
-| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `0` with attention on; `2.3e-5` once the Lieb–Oxford cap is applied |
+| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `3e-16` rel.; `4e-5` on a hydrogenic density with its tail (absolute floors in the tail, not the Lieb–Oxford cap) |
+| local Lieb–Oxford per spin, `e_σ ≥ −C_LO n_σ^{4/3}` | enforced; implies the total bound at every `ζ` |
+| single precision | float32 agrees with float64 to `1e-4` rel. with active heads |
 | spin-label symmetry | `0` |
 | **spin scaling `E_x[n↑,n↓] = ½(E_x[2n↑]+E_x[2n↓])`** | `≤ 1.7e-16` rel. |
 | **fractional charge `E_xc[f·n_1s] = -f²·5Z/16`** | `0.003 mEh` with `v_hartree` (`46 mEh` without) |
@@ -83,6 +85,17 @@ so `E_xc` depends explicitly on nuclear positions and is not a pure functional
 of `n` — consistent for a fixed molecular framework, but not universal. And it
 has **never been trained**: every number here comes from analytic conditions and
 randomized parameters.
+
+**What "attention" means here, precisely.** The atom-centred block keeps the
+name of the paper it comes from, but it has no softmax and no query–key
+products: it is a grid→atom→grid message pass with learned radial filters and
+spherical harmonics, i.e. one equivariant message-passing layer. The
+density-anchored block is a kernel (Nyström) contraction, also without softmax.
+The only softmax attention in the functional is the coupling-constant
+transformer below, and it acts within each grid point: its tokens are all
+functions of `(h, η)` at that point, so it can see nothing a network with `Q+1`
+outputs on `(h, η)` cannot. Whether it trains better than such a network is
+tested against an attention-free control (`--lambda-head mlp`).
 
 ### What `ℓ` is, and is not
 
@@ -438,9 +451,11 @@ Time in ms, 4 atoms, grid refined 4k → 64k; exponent is the log-log slope.
 | interpolation, λ-transformer | 78 | 253 | 819 | 0.87 |
 | interpolation, density anchors | 116 | 400 | 1511 | 0.95 |
 
-**Linear in the grid** — the same complexity class as any semilocal functional;
-overall cost stays dominated by the cubic SCF matrix algebra. Exponents below 1
-are fixed-cost amortisation, not sublinear work.
+**Linear in the grid** — the same complexity class as any semilocal functional.
+Exponents below 1 are fixed-cost amortisation, not sublinear work. That does
+**not** mean the matrix algebra dominates: on a CPU, for H₂O/def2-SVP on a
+level-3 grid and with a network much smaller than the production one, the
+functional and its derivative take **99%** of the SCF time.
 
 > The density-anchored mode first measured 1.26. That was **not** algorithmic:
 > cost is `O(N·M)` with `M` bounded by molecular volume, not grid density

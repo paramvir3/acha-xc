@@ -72,7 +72,7 @@ PC_PER_ELECTRON = PC_COEFFICIENT * (3.0 / (4.0 * PI)) ** (1.0 / 3.0)
 
 #: Low-density limit of the exact uniform-gas XC energy per electron, from the
 #: bcc Wigner crystal: ``eps_xc -> -0.89593/r_s``.  The PC model gives
-#: ``-0.90014/r_s`` -- 0.47 % too deep.
+#: exactly ``-0.9/r_s`` (see PC_PER_ELECTRON) -- 0.45 % too deep.
 WIGNER_PER_ELECTRON = 0.89593
 
 
@@ -86,8 +86,8 @@ def sce_energy_density(
         ``"pc"``      the bare point-charge-plus value ``-1.45079 n^{4/3}``;
         ``"wigner"``  rescaled so that ``eps_infty = -0.89593/r_s``, the exact
                       bcc Wigner-crystal limit.  **Use this whenever the result
-                      is a bound**: the PC model overbinds by 0.47 %, and a
-                      lower bound that is 0.47 % too deep can exclude the true
+                      is a bound**: the PC model overbinds by 0.45 %, and a
+                      lower bound that is 0.45 % too deep can exclude the true
                       energy.
 
     Vanishes exactly in vacuum -- see :func:`attn_dft.energy.screened_power`.
@@ -310,11 +310,13 @@ def sce_lower_bound_residual(
 
     .. math::  E_{\rm xc}=\int_0^1W_\lambda\,d\lambda\ \ge\ W_\infty .
 
-    This is a *density-resolved* strengthening of the Lieb--Oxford bound.  Indeed
-    the conjectured optimal Lieb--Oxford constant is precisely the low-density
-    (Wigner) limit that :math:`w_\infty` encodes, so
-    ``e_xc >= w_infty`` is the physically correct form of that bound rather than
-    a constant multiple of the LDA exchange energy density.
+    That inequality is a theorem for the integrals.  Applied pointwise to
+    energy densities, as this residual measures it, it is a modelling choice:
+    no monotonicity theorem is known for a local integrand, and
+    :math:`w_\infty` here is the point-charge-plus model.  With the Wigner
+    calibration its coefficient is the conjectured optimal Lieb--Oxford
+    constant, so the pointwise floor is stronger than the proven bound and
+    rests on that conjecture.
     """
 
     return energy_density - sce_energy_density(rho, calibration=calibration)
@@ -369,6 +371,11 @@ def sce_zero_point_energy_density(
 
     Derivation (point-charge-plus model)
     ------------------------------------
+    The result is the gradient-free coefficient :math:`C=\sqrt{3\pi}/2` of the
+    point-charge-plus model of Seidl, Perdew and Kurth, Phys. Rev. A 62,
+    012502 (2000); the derivation is reproduced here, not new.  Their
+    gradient correction to :math:`W_\infty'` is not included.
+
     Each electron occupies a neutral cell of radius
     :math:`R_s=\left(3/4\pi n\right)^{1/3}` containing a uniform positive
     charge :math:`+1`.  By Gauss's law the field inside a uniformly charged
