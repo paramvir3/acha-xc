@@ -1,0 +1,169 @@
+r"""One place that builds a functional from a configuration, and reloads it.
+
+Every script used to construct its own model.  The four copies drifted apart:
+
+* ``scripts/evaluate_acha.py`` always built the hole model, whatever the
+  checkpoint said, and **never loaded the state dict** -- so every number it
+  printed was the accuracy of a freshly initialised functional;
+* ``scripts/pretrain_exact_conditions.py`` could only produce the hole model,
+  so the documented pipeline, Stage 1 into ``--architecture semilocal-ac``,
+  failed when the weights were loaded;
+* ``scripts/train_acha.py`` passed one ``--deviation-scale`` to two models for
+  which it means different things: a fractional pair-factor change for the hole
+  model, and the bound on the logit of :math:`\Phi` for the adiabatic-connection
+  model, whose own default is 4.0 rather than the 0.35 the flag supplied.
+
+The configuration is now written into every checkpoint and the model is rebuilt
+from it by the same function that built it, with a strict state-dict load.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import torch
+from torch import nn
+
+#: Architectures in order of preference; the first is the production functional.
+ARCHITECTURES = ("semilocal-ac", "hole")
+
+#: Names written by earlier versions of the scripts.
+_LEGACY_NAMES = {"acha-radial-v4": "hole", "ACHARadialHoleFunctional": "hole",
+                 "SemilocalACFunctional": "semilocal-ac"}
+
+#: ``deviation_scale`` when none is given.  The two numbers are not comparable:
+#: for ``hole`` it bounds the fractional change of the pair factor per basis
+#: element (0.35 is what ``train_acha.py`` has always used); for
+#: ``semilocal-ac`` it bounds the logit of Phi, and 4.0 is the class default
+#: and the value every recorded ablation used.
+DEFAULT_DEVIATION_SCALE = {"hole": 0.35, "semilocal-ac": 4.0}
+
+#: Every key that determines the model, with its default.
+MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
+    "architecture": "semilocal-ac",
+    "hidden_dim": 128,
+    "num_layers": 3,
+    "nonlocal_mode": "attf",
+    "attention_cutoff": 4.0,
+    "gate_scale": 4.0,
+    "deviation_scale": None,
+    "use_dispersion": True,
+    # semilocal-ac only
+    "lambda_nodes": 0,
+    "feature_map": "mobius",
+    # hole only
+    "n_coupling_nodes": 3,
+    "max_log_scale": 0.5,
+    "enforce_lieb_oxford": True,
+    "exchange_only": False,
+}
+
+
+def normalize_architecture(name: str) -> str:
+    """Map a current or legacy architecture name onto :data:`ARCHITECTURES`."""
+
+    name = _LEGACY_NAMES.get(name, name)
+    if name not in ARCHITECTURES:
+        raise ValueError(f"unknown architecture {name!r}; expected one of {ARCHITECTURES}")
+    return name
+
+
+def model_config(source: Mapping[str, Any]) -> dict[str, Any]:
+    """The complete, resolved model configuration contained in ``source``.
+
+    ``source`` may be a checkpoint, a dict, or ``vars(args)``.  Missing keys take
+    :data:`MODEL_CONFIG_DEFAULTS`; ``deviation_scale=None`` resolves to the
+    architecture's own default, so the value actually used is always recorded.
+    """
+
+    config = {key: source.get(key, default) for key, default in MODEL_CONFIG_DEFAULTS.items()}
+    if source.get("architecture") is None and source.get("model") is not None:
+        config["architecture"] = source["model"]
+    config["architecture"] = normalize_architecture(config["architecture"])
+    if config["deviation_scale"] is None:
+        config["deviation_scale"] = DEFAULT_DEVIATION_SCALE[config["architecture"]]
+    return config
+
+
+def build_model(config: Mapping[str, Any]) -> nn.Module:
+    """Construct the functional described by ``config`` (see :func:`model_config`)."""
+
+    from .ac_interpolation import SemilocalACFunctional
+    from .model import ACHARadialHoleFunctional
+
+    config = model_config(config)
+    common = {
+        "hidden_dim": config["hidden_dim"],
+        "num_layers": config["num_layers"],
+        "nonlocal_mode": config["nonlocal_mode"],
+        "attention_cutoff": config["attention_cutoff"],
+        "gate_scale": config["gate_scale"],
+        "deviation_scale": config["deviation_scale"],
+        "use_dispersion": config["use_dispersion"],
+    }
+    if config["architecture"] == "semilocal-ac":
+        return SemilocalACFunctional(
+            **common,
+            lambda_nodes=config["lambda_nodes"],
+            feature_map=config["feature_map"],
+        )
+    return ACHARadialHoleFunctional(
+        **common,
+        n_coupling_nodes=config["n_coupling_nodes"],
+        max_log_scale=config["max_log_scale"],
+        enforce_lieb_oxford=config["enforce_lieb_oxford"],
+        exchange_only=config["exchange_only"],
+    )
+
+
+def checkpoint_payload(
+    model: nn.Module, config: Mapping[str, Any], **metadata: Any
+) -> dict[str, Any]:
+    """A checkpoint that :func:`load_model` can rebuild exactly."""
+
+    resolved = model_config(config)
+    return {
+        **metadata,
+        **resolved,
+        "model": type(model).__name__,
+        "dtype": "float64" if next(model.parameters()).dtype == torch.float64 else "float32",
+        "state_dict": model.state_dict(),
+    }
+
+
+def load_model(
+    checkpoint: Mapping[str, Any] | str | Path,
+    device: torch.device | str = "cpu",
+    dtype: torch.dtype | None = None,
+) -> tuple[nn.Module, dict[str, Any]]:
+    """Rebuild the model a checkpoint describes and load its weights strictly.
+
+    ``dtype`` defaults to the one recorded in the checkpoint.  Returns the model
+    and the resolved configuration.
+    """
+
+    if not isinstance(checkpoint, Mapping):
+        checkpoint = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    if "state_dict" not in checkpoint:
+        raise ValueError("checkpoint has no state_dict")
+    config = model_config(checkpoint)
+    model = build_model(config)
+    recorded = checkpoint.get("model")
+    if recorded is not None and recorded != type(model).__name__:
+        raise ValueError(
+            f"checkpoint records model {recorded!r} but its configuration builds "
+            f"{type(model).__name__!r}"
+        )
+    if dtype is None:
+        dtype = torch.float32 if checkpoint.get("dtype") == "float32" else torch.float64
+    model = model.to(device=torch.device(device), dtype=dtype)
+    model.load_state_dict(checkpoint["state_dict"], strict=True)
+    # The analytic buffers of the radial basis are in the state dict, so the
+    # load just overwrote them -- with float32-rounded values if the checkpoint
+    # was saved in float32.  `.to` re-derives them from the float64 master (see
+    # LocalRadialHoleTransport._apply), which makes the result independent of
+    # the precision the checkpoint happened to be written in.
+    model = model.to(device=torch.device(device), dtype=dtype)
+    return model, config

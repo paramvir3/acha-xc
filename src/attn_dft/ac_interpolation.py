@@ -164,6 +164,12 @@ class ACInterpolationResult:
     correlation_strength: torch.Tensor
     lower_bound_residual: torch.Tensor
     upper_bound_residual: torch.Tensor
+    #: Positivity line-search step of the exchange sub-model, ``[N]`` in
+    #: ``[0, 1]``, or ``None`` where there is no such sub-model.  Exposed under
+    #: the name :class:`~attn_dft.energy.XCResult` uses, because the Stage 1
+    #: feasibility penalty reads it from whatever the model returns; without it
+    #: Stage 1 raised ``AttributeError`` for the adiabatic-connection functional.
+    feasible_step: torch.Tensor | None = None
 
     @property
     def total_xc_energy(self) -> torch.Tensor:
@@ -819,6 +825,7 @@ class SemilocalACFunctional(nn.Module):
             correlation_strength=eta,
             lower_bound_residual=energy_density - w_inf_eff,
             upper_bound_residual=w0 - energy_density,
+            feasible_step=exchange.feasible_step,
         )
 
     def energy(self, **kwargs) -> XCResult:

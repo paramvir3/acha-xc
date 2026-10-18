@@ -226,3 +226,33 @@ def self_consistent_reaction_loss(
     if not losses:
         raise ValueError("no reaction had a full set of converged self-consistent records")
     return torch.stack(losses).mean()
+
+
+def molecule_from_record(record: dict[str, Any], basis: str | None = None, verbose: int = 0):
+    r"""Rebuild the PySCF molecule a frozen-density record was computed for.
+
+    Records written by ``scripts/build_pyscf_frozen_density_dataset.py`` carry
+    everything needed: nuclear charges, positions in bohr, total charge,
+    multiplicity and basis.  Stage 3 must re-solve the Kohn--Sham equations for
+    exactly these molecules with the model's own potential.
+    """
+
+    from pyscf import gto
+
+    missing = [key for key in ("atomic_numbers", "atom_positions") if key not in record]
+    if missing:
+        raise ValueError(f"record lacks {missing}; it cannot be rebuilt as a molecule")
+    basis = basis if basis is not None else record.get("basis")
+    if basis is None:
+        raise ValueError("record has no basis; pass one explicitly")
+    numbers = torch.as_tensor(record["atomic_numbers"]).tolist()
+    positions = torch.as_tensor(record["atom_positions"], dtype=torch.float64).tolist()
+    multiplicity = int(record.get("multiplicity", 1 + (sum(numbers) - int(record.get("charge", 0))) % 2))
+    return gto.M(
+        atom=[(int(z), tuple(xyz)) for z, xyz in zip(numbers, positions)],
+        unit="Bohr",
+        basis=basis,
+        charge=int(record.get("charge", 0)),
+        spin=multiplicity - 1,
+        verbose=verbose,
+    )

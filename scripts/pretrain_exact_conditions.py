@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pretrain ACHA-XC v4 on analytic exact conditions without external datasets.
+"""Pretrain ACHA-XC on analytic exact conditions without external datasets.
 
 The cases are hydrogenic 1s densities with the analytically known target
 ``E_xc = -E_H = -5Z/16`` and their fractional-spin partitions.  Conditions the
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft import ACHARadialHoleFunctional
+from attn_dft.checkpoints import ARCHITECTURES, build_model, checkpoint_payload, model_config
 from attn_dft.stages import (
     make_analytic_condition_cases,
     train_exact_condition_epoch,
@@ -30,8 +30,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", default=1.0e-3, type=float)
     parser.add_argument("--hidden-dim", default=128, type=int)
     parser.add_argument("--num-layers", default=3, type=int)
-    parser.add_argument("--coupling-nodes", default=3, choices=[1, 2, 3, 4], type=int)
-    parser.add_argument("--nonlocal-mode", default="local", choices=["local", "attf"])
+    parser.add_argument(
+        "--architecture", default=ARCHITECTURES[0], choices=list(ARCHITECTURES),
+        help="must match the architecture Stage 2 will train; the checkpoint "
+             "records it and train_acha.py --init-checkpoint rebuilds it",
+    )
+    parser.add_argument("--coupling-nodes", default=3, choices=[1, 2, 3, 4], type=int,
+                        help="hole only")
+    parser.add_argument("--lambda-nodes", default=0, type=int,
+                        help="semilocal-ac only: >0 enables the coupling-constant transformer")
+    parser.add_argument("--nonlocal-mode", default="local", choices=["local", "attf", "density"])
+    parser.add_argument("--attention-cutoff", default=4.0, type=float)
+    parser.add_argument(
+        "--no-dispersion", action="store_true",
+        help="omit the dispersion term.  It contributes nothing to the one-atom "
+             "cases here, but it is part of the parameter set, so leave it on if "
+             "Stage 2 is to train it",
+    )
     parser.add_argument("--n-radial", default=48, type=int)
     parser.add_argument("--report-every", default=50, type=int)
     parser.add_argument("--device", default="cpu")
@@ -42,13 +57,20 @@ def main() -> None:
     args = parse_args()
     torch.set_default_dtype(torch.float64)
     device = torch.device(args.device)
-    model = ACHARadialHoleFunctional(
-        hidden_dim=args.hidden_dim,
-        num_layers=args.num_layers,
-        nonlocal_mode=args.nonlocal_mode,
-        n_coupling_nodes=args.coupling_nodes,
-        use_dispersion=False,
-    ).to(device=device, dtype=torch.float64)
+    config = model_config(
+        {
+            "architecture": args.architecture,
+            "hidden_dim": args.hidden_dim,
+            "num_layers": args.num_layers,
+            "nonlocal_mode": args.nonlocal_mode,
+            "attention_cutoff": args.attention_cutoff,
+            "n_coupling_nodes": args.coupling_nodes,
+            "lambda_nodes": args.lambda_nodes,
+            "use_dispersion": not args.no_dispersion,
+        }
+    )
+    model = build_model(config).to(device=device, dtype=torch.float64)
+    print(f"# model configuration: {config}")
     cases = make_analytic_condition_cases(n_radial=args.n_radial, device=device)
 
     print("# analytic conditions")
@@ -69,18 +91,8 @@ def main() -> None:
         print(f"# {name:34s} {residual:.6e}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
-        {
-            "stage": "analytic-exact-condition-pretraining",
-            "architecture": "acha-radial-v4",
-            "model": "ACHARadialHoleFunctional",
-            "dtype": "float64",
-            "hidden_dim": args.hidden_dim,
-            "num_layers": args.num_layers,
-            "nonlocal_mode": args.nonlocal_mode,
-            "n_coupling_nodes": args.coupling_nodes,
-            "use_dispersion": False,
-            "state_dict": model.state_dict(),
-        },
+        checkpoint_payload(model, config, stage="analytic-exact-condition-pretraining",
+                           epoch=args.epochs),
         args.output,
     )
     print(f"saved,{args.output}")
