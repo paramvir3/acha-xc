@@ -1971,10 +1971,15 @@ class LocalRadialHoleTransport(nn.Module):
         slater_down = spin_lda_exchange_energy_density(
             torch.zeros_like(rho_up), rho_down, eps=self.eps
         )
-        energy_density = (
-            spin_gate["up"] * hole_terms["uu"] + (1.0 - spin_gate["up"]) * slater_up
-            + spin_gate["down"] * hole_terms["dd"] + (1.0 - spin_gate["down"]) * slater_down
+        # The two same-spin terms, each a functional of its own spin alone.
+        # Built once and used both here and by the per-spin Lieb-Oxford cap
+        # below, so the cap acts on exactly the objects the energy is made of.
+        same_spin_terms = (
+            (spin_gate["up"] * hole_terms["uu"] + (1.0 - spin_gate["up"]) * slater_up, rho_up),
+            (spin_gate["down"] * hole_terms["dd"] + (1.0 - spin_gate["down"]) * slater_down,
+             rho_down),
         )
+        energy_density = same_spin_terms[0][0] + same_spin_terms[1][0]
         if not self.exchange_only:
             correlation_anchor = anchor - (slater_up + slater_down)
             energy_density = energy_density + (
@@ -1995,28 +2000,37 @@ class LocalRadialHoleTransport(nn.Module):
         if self.enforce_lieb_oxford and self.exchange_only:
             # PER SPIN, so that the cap does not undo the spin decomposition.
             #
-            # The Lieb-Oxford bound on exchange is F_x <= 1 + kappa.  By the
-            # spin-scaling relation the polarized exchange of channel sigma
-            # equals half the unpolarized functional at total density
-            # 2 n_sigma, so capping
+            # The Lieb-Oxford theorem bounds the exchange of ANY density,
+            # including the fully polarized one-channel density n_sigma:
             #
-            #     (1/2) LO( 2 e_sigma , 2 n_sigma )
+            #     E_x[n_sigma, 0] >= -C_LO int n_sigma^{4/3},
+            #     C_LO = 1.6358 (Chan-Handy) = LIEB_OXFORD_FACTOR * 0.73856.
             #
-            # applies exactly the same enhancement definition to each channel
-            # while remaining a functional of that spin alone.  It is also at
-            # least as strong as the total cap: if every channel satisfies the
-            # bound then so does their sum, since both the energy and its LDA
-            # reference are additive over spin.
-            capped = []
-            for term, density in (
-                (spin_gate["up"] * hole_terms["uu"] + (1.0 - spin_gate["up"]) * slater_up,
-                 rho_up),
-                (spin_gate["down"] * hole_terms["dd"] + (1.0 - spin_gate["down"]) * slater_down,
-                 rho_down),
-            ):
-                capped.append(
-                    0.5 * smooth_lieb_oxford_bound(2.0 * term, 2.0 * density, eps=self.eps)
-                )
+            # Since E_x[n_up, n_dn] = sum_sigma E_x[n_sigma, 0], capping each
+            # channel against that bound, pointwise as everywhere else, gives
+            #
+            #     e_up + e_dn >= -C_LO (n_up^{4/3} + n_dn^{4/3}) >= -C_LO n^{4/3},
+            #
+            # the last step because t^{4/3} is superadditive.  So the per-spin
+            # cap implies the total Lieb-Oxford bound for every polarization and
+            # keeps each channel a functional of its own spin.  It is the
+            # construction PBE used for kappa: 1 + kappa = 1.804 is C_LO = 1.679
+            # measured against polarized Slater exchange; with Chan-Handy the
+            # same bound is F_x <= 1.758 against polarized Slater.
+            #
+            # The previous version capped (1/2) LO(2 e_sigma, 2 n_sigma), i.e.
+            # e_sigma >= -2^{1/3} C_LO n_sigma^{4/3}, and claimed it was "at
+            # least as strong as the total cap" because "the energy and its LDA
+            # reference are additive over spin".  The reference is not additive:
+            # (n_up + n_dn)^{4/3} != (1/2) sum_sigma (2 n_sigma)^{4/3} except
+            # at zeta = 0.  That cap was weaker than the per-channel bound by
+            # exactly 2^{1/3} at every polarization, and weaker than the total
+            # bound whenever zeta != 0: at zeta = 1 it admitted F_x = 2.79
+            # against unpolarized LDA, where the theorem allows 2.215.
+            capped = [
+                smooth_lieb_oxford_bound(term, density, eps=self.eps)
+                for term, density in same_spin_terms
+            ]
             energy_density = capped[0] + capped[1]
             energy_density = torch.where(
                 vacuum, torch.zeros_like(energy_density), energy_density

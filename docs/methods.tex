@@ -2136,18 +2136,37 @@ two-spin object and correctly keeps the total-density gate.
 \subsection{The Lieb--Oxford cap, applied per spin}
 
 One coupling survives even Eq.~\eqref{eq:spin_blend}: a cap imposed on the
-summed energy density. The remedy is again Eq.~\eqref{eq:oliver_perdew} itself.
-The polarized exchange of channel $\sigma$ is half the unpolarized functional at
-total density $2n_\sigma$, so
+summed energy density. The Lieb--Oxford theorem bounds the exchange energy of
+\emph{any} density, and in particular of the fully polarized one-channel density
+$n_\sigma$, so $E_x[n_\sigma,0]\ge-C_{\rm LO}\int n_\sigma^{4/3}$. Each channel
+is therefore capped, pointwise as elsewhere, by
 \begin{equation}
-  e^{\sigma}\;\longmapsto\;
-  \tfrac12\,\mathcal L\!\left(2e^{\sigma},\,2n_\sigma\right)
+  e^{\sigma}\;\longmapsto\;\mathcal L\!\left(e^{\sigma},\,n_\sigma\right),
+  \qquad e^\sigma\ \ge\ -C_{\rm LO}\,n_\sigma^{4/3},
   \label{eq:spin_lo}
 \end{equation}
-applies exactly the enhancement-factor bound of Eq.~\eqref{eq:lo_cap} to each
-channel while remaining a functional of that spin. It is also no weaker than the
-total cap: if every channel obeys $F_x\le1+\kappa$ then so does their sum, since
-energy and reference are both additive.
+with $\mathcal L$ the cap of Eq.~\eqref{eq:lo_cap} and its reference
+$e_x^{\rm LDA}$ evaluated at $n_\sigma$. This keeps each channel a functional
+of its own spin, and it implies the total bound for every polarization,
+\begin{equation}
+  e^\uparrow+e^\downarrow\ \ge\ -C_{\rm LO}\left(n_\uparrow^{4/3}+n_\downarrow^{4/3}\right)
+  \ \ge\ -C_{\rm LO}\,n^{4/3},
+\end{equation}
+the second step because $t\mapsto t^{4/3}$ is superadditive. It is the
+construction behind PBE's $\kappa$: $1+\kappa=1.804$ is $C_{\rm LO}=1.679$
+measured against polarized Slater exchange. With the Chan--Handy constant used
+here the same bound reads $F_x\le1.758$ against polarized Slater exchange.
+
+An earlier version of this section, and of the code, capped
+$\tfrac12\mathcal L(2e^\sigma,2n_\sigma)$ instead, and asserted that this was
+``no weaker than the total cap \ldots since energy and reference are both
+additive''. The reference is not additive:
+$(n_\uparrow+n_\downarrow)^{4/3}\neq\tfrac12\sum_\sigma(2n_\sigma)^{4/3}$
+except at $\zeta=0$. That cap was weaker than Eq.~\eqref{eq:spin_lo} by
+exactly $2^{1/3}$ at every polarization, and at $\zeta=1$ it admitted
+$F_x=2.79$ against unpolarized LDA where the theorem allows $2.215$. The
+test that now forces the cap to bind, \texttt{tests/test\_lieb\_oxford.py},
+fails on the old construction with precisely that value.
 
 The strong-coupling bound $e_{\rm xc}\ge w_\infty$ is irreducibly a
 total-density statement and cannot be spin-resolved. In exchange-only mode it is
