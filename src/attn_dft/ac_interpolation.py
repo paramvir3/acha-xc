@@ -554,10 +554,12 @@ class SemilocalACFunctional(nn.Module):
             if lambda_nodes > 0
             else None
         )
-        # "density" is the recommended mode.  It attends to anchors derived
-        # from the density itself rather than to nuclei, so E_xc remains a pure
-        # functional of n -- see attn_dft.nonlocal_density for why that matters
-        # and for the Nystrom factorization that keeps it O(N M).
+        # "density" reads anchors derived from the density itself rather than
+        # nuclei, so E_xc remains a pure functional of n -- see
+        # attn_dft.nonlocal_density.  It is NOT the recommended mode: its
+        # lattice is fixed in space, so a rigid translation of the molecule
+        # changes E_xc (measured 0.04 kcal/mol over one lattice spacing on N2).
+        # "attf" is exactly translation and rotation invariant.
         if nonlocal_mode == "attf":
             self.nonlocal_block = AtomCenteredFactorizedAttentionBlock(
                 embedding_dim=hidden_dim,

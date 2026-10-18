@@ -324,7 +324,6 @@ def local_electron_count(
     quadrature_weights: torch.Tensor,
     cell_size: float = 1.0,
     window: float = 3.0,
-    max_anchors: int = 512,
     floor: float = 1.0,
 ) -> torch.Tensor:
     r"""A size-consistent local electron count :math:`N^{\rm loc}(\mathbf r)`.
@@ -372,7 +371,6 @@ def local_electron_count(
         grid_positions,
         quadrature_weights,
         cell_size=cell_size,
-        max_anchors=max_anchors,
     )
     if anchors.shape[0] == 0:
         return torch.full_like(rho, floor)
