@@ -1,224 +1,109 @@
-r"""Density-anchored nonlocal attention: a fast, universal two-point block.
+r"""Density attention: an exact, local, quadrature-consistent two-point block.
 
-The problem with atom-centered features
----------------------------------------
-Attending to nuclei makes :math:`E_{\rm xc}` depend explicitly on
-:math:`\{\mathbf R_A, Z_A\}`.  For Coulombic matter that is *formally*
-recoverable --- Kato's cusp theorem gives
-:math:`\partial_r\bar n|_{r\to R_A}=-2Z_An(\mathbf R_A)`, so the nuclear
-framework is a functional of the density --- but three practical costs follow:
-the functional stops applying to jellium, model Hamiltonians and effective-core
-potentials (where there is no cusp and :math:`Z_{\rm eff}\neq Z`); the forces
-acquire an explicit :math:`\partial E_{\rm xc}/\partial\mathbf R_A` term; and an
-atom-typed model can *memorize* chemical environments, which is a force field's
-failure mode rather than a functional's.
-
-The exact object we would like
-------------------------------
-A genuine nonlocal density functional is a double integral
+The object
+----------
+A nonlocal density functional needs information carried between points.  The
+form shared by VV10 and the van der Waals density functionals is a two-point
+integral over the density.  This block evaluates one, with attention weights:
 
 .. math::
 
-    E^{\rm nl} = \iint n(\mathbf r)\,
-        \Phi\!\left(\mathbf r,\mathbf r'\right)\,n(\mathbf r')\,
-        \mathrm d\mathbf r\,\mathrm d\mathbf r' ,
+    \mathbf o^{h}(\mathbf r)=
+    \frac{\displaystyle\int n(\mathbf r')\,f(u^2)\,
+          e^{\mathbf q^h(\mathbf r)\cdot\mathbf k^h(\mathbf r')/\sqrt d
+             -\gamma_h u^2}\,\mathbf v^h(\mathbf r')\,d\mathbf r'}
+         {\displaystyle\varepsilon+\int n(\mathbf r')\,f(u^2)\,
+          e^{\mathbf q^h(\mathbf r)\cdot\mathbf k^h(\mathbf r')/\sqrt d
+             -\gamma_h u^2}\,d\mathbf r'},
+    \qquad u=\lvert\mathbf r-\mathbf r'\rvert ,
 
-the form shared by VV10 and the van der Waals density functionals.  Evaluated
-directly it is :math:`O(N^2)`.  On a *uniform* mesh a separable kernel could be
-applied by FFT in :math:`O(N\log N)`, but molecular quadratures are Becke grids
---- radially bunched and atom-partitioned --- so an FFT would require
-interpolating onto a mesh, and the interpolation error would dominate.
+for heads :math:`h=1\ldots H`, with queries, keys and values linear in the
+local embedding, a learned width :math:`\gamma_h>0` per head, and the envelope
 
-The construction used here
---------------------------
-Factor the kernel through a small set of :math:`M\ll N` **anchors** whose
-positions are determined by the density itself:
+.. math::  f(u^2)=\left(1-u^2/r_c^2\right)^3\ \ (u<r_c),\qquad 0\ \ (u\ge r_c).
 
-.. math::
-
-    \Phi(\mathbf r,\mathbf r')\;\approx\;
-    \sum_{c=1}^{M} K(\mathbf r,\mathbf X_c)\,K(\mathbf X_c,\mathbf r') ,
-
-which is the Nystr\"om (low-rank) approximation of the two-point kernel and
-costs :math:`O(N M)`.  Messages travel grid :math:`\to` anchor :math:`\to` grid,
-so no :math:`N\times N` object is ever formed.
-
-Anchors from the density
-------------------------
-Space carries a cubic lattice of spacing :math:`L`.  Each grid point spreads its
-charge :math:`a_i=w_in_i` over the 27 nearest lattice vertices with the
-quadratic B-spline weights :math:`b_{ic}`, which sum to one, and each vertex
-becomes an anchor carrying the charge and charge-weighted centroid it receives:
+On the quadrature grid :math:`\int d\mathbf r'\,n(\mathbf r')\,F(\mathbf r')
+\to\sum_jw_jn_jF(\mathbf r_j)`, so the attention weights are
 
 .. math::
 
-    q_c=\sum_i a_i b_{ic}, \qquad
-    \mathbf X_c=\frac{1}{q_c}\sum_i a_i b_{ic}\,\mathbf r_i .
+    A^h_{ij}=\mu_j\,f(u_{ij}^2)\,
+    \exp\!\left(\mathbf q^h_i\cdot\mathbf k^h_j/\sqrt d-\gamma_hu_{ij}^2\right),
+    \qquad \mu_j=w_jn_j ,
 
-Both are functionals of :math:`n` alone, so **the result is a genuine density
-functional** and no nuclear information enters.
+the number of electrons in cell :math:`j` times a learned affinity, and
+:math:`\mathbf o^h_i=\sum_jA^h_{ij}\mathbf v^h_j/(\varepsilon+\sum_jA^h_{ij})`.
 
-An earlier version assigned each point wholly to the cell containing it and
-kept the 512 heaviest cells.  Both choices were wrong.  The hard assignment
-makes :math:`q_c` and :math:`\mathbf X_c` jump whenever a grid point crosses a
-cell face, so the energy was discontinuous in the density and in the nuclear
-positions (measured: :math:`1.5\times10^{-11}\,E_h` across one face for a
-displacement of :math:`2\times10^{-9}` bohr); the B-spline weights are
-:math:`C^1`, so now the energy is too.  And the top-512 selection was a
-*global* ranking: once a system had more occupied cells than that -- benzene
-has 1400 -- the anchors kept for one fragment depended on the charges of every
-other, breaking size consistency.  There is no cap now.  The cost is bounded
-instead by locality: the kernel vanishes identically beyond the cutoff, so
-each block of grid points is contracted only against the anchors within reach
-of it, which is exact rather than approximate.
-
-Three properties follow:
-
-``universality``
-    Applies unchanged to jellium, model systems and ECPs.
+Properties, each exact rather than approximate
+----------------------------------------------
+``translation and rotation invariance``
+    Only distances :math:`u_{ij}` and rotation-invariant scalar features enter,
+    so a rigid motion of the density and its grid leaves every weight and every
+    output unchanged, to rounding.  This is the property the previous
+    construction lacked: it factored the kernel through anchors on a lattice
+    fixed in space, so a rigid translation by a fraction of the lattice spacing
+    changed the energy (measured 5.8e-5 Eh, 0.04 kcal/mol, on N2).  No
+    anchoring on a fixed lattice can avoid that; evaluating the integral itself
+    does.
 ``size consistency``
-    Vertices are local, there is no global selection, and the radial kernel is
-    compactly supported, so two fragments separated by more than the cutoff
-    exchange no messages, for any number of anchors.
-``the right inductive bias, for free``
-    In a molecule the charge-weighted centroids cluster on the nuclei, because
-    that is where the charge is.  The atom-centered bias is recovered without
-    assuming it --- and it disappears by itself in a uniform gas, where every
-    vertex carries the same charge and the message is a constant that the
-    inhomogeneity gate switches off.
+    :math:`f` vanishes identically beyond :math:`r_c` and nothing is ranked or
+    selected globally, so two fragments further apart than :math:`r_c` exchange
+    nothing, for any number of grid points.
+``a functional of the density, convergent in the grid``
+    The weights carry the quadrature measure :math:`w_j`, so the sums are
+    quadratures of the continuum integrals above and converge as the grid is
+    refined.  A softmax over raw grid points, without :math:`w_j`, has no
+    continuum limit at all -- refining the grid near a nucleus would reweight
+    that region -- which is one reason grid-wide softmax attention was removed
+    from earlier versions; the other is that a softmax over the whole grid is not
+    size consistent.
+``smoothness``
+    :math:`f` is a polynomial in :math:`u^2` whose value and first two
+    derivatives vanish at :math:`r_c`, so the energy is :math:`C^2` in the grid
+    positions and the density.  Writing everything in :math:`u^2` also avoids the
+    :math:`\sqrt{u^2}` singularity of a distance at :math:`u=0`, which the
+    self-pair always hits.
+``vacuum``
+    :math:`\varepsilon` (in electrons) acts as an attention sink with value
+    zero: where the neighbourhood holds far fewer than :math:`\varepsilon`
+    electrons the output goes smoothly to zero, and where it holds many the
+    output is a normalized, intensive average.
+``no nuclear information``
+    Nuclear positions never enter, so the functional applies unchanged to
+    jellium, model systems and effective-core potentials.
 
-What is **not** exact is invariance under a rigid translation by a fraction
-of :math:`L`: the lattice is fixed in space, so the anchors are not carried
-along with the molecule.  Translation by a lattice vector is exact; other
-displacements change the energy smoothly.  The change is not small.  Measured
-with unsaturated weights on N\ :sub:`2` (B3LYP density, level-2 grid), the
-energy varies by :math:`5.8\times10^{-5}\,E_h` (0.04 kcal/mol) over one
-lattice spacing, 3 % of the block's own contribution; hard cells gave
-:math:`2.8\times10^{-4}\,E_h`.  (With every weight drawn at scale 1.5 the same
-quantity measures :math:`10^{-10}`, because the downstream ``tanh`` saturates
-and the energy stops responding to the message -- a regime in which no
-artefact of this kind can be seen.)  The defect is intrinsic to any lattice
-fixed in space, and removing it needs anchors that move with the density.
-Until that exists, the exactly invariant atom-centred block
-(``nonlocal_mode="attf"``) remains the default.
+What is not claimed
+-------------------
+The block is not covariant under uniform coordinate scaling: :math:`r_c` and
+:math:`\gamma_h` are lengths in bohr.  It therefore feeds the correlation branch
+only, exactly as the atom-centred block does; see
+:class:`~attn_dft.radial_hole.LocalRadialHoleTransport`.  A softmax over
+physical space is also not new as an idea -- distance-weighted self-attention
+over the grid has been proposed for density functionals -- and nor is treating
+attention as a quadrature of an integral operator, which is the view of the
+neural-operator literature.  What is specific here is the combination that
+makes it a legitimate piece of an exchange--correlation functional: weighting
+by the electron count of each cell, compact support, and the sink.
 
-The radial kernel is a learned combination of Gaussians,
-:math:`K(u)=\sum_k c_k e^{-\beta_k u^2}`, multiplied by a quintic cutoff so it
-reaches zero with a vanishing derivative.  Gaussians are used because they are
-the separable family: the same expansion is what would permit an FFT on a
-uniform mesh, so a future uniform-grid backend can share these parameters.
+Cost
+----
+:math:`O(N N_c)` with :math:`N_c` the grid points within :math:`r_c`: quadratic
+for molecules smaller than :math:`r_c`, linear beyond.  Points are processed in
+spatially compact blocks (Morton order) against only the keys within reach,
+which is exact because :math:`f` vanishes beyond :math:`r_c`.  Under autograd
+each block is checkpointed, so memory stays :math:`O(\text{block}\times N_c)`
+rather than :math:`O(N N_c)`.
 """
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import nn
-from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
-from .attention import ResidualMLP, quintic_cutoff
-
-
-def _quadratic_bspline(offset: torch.Tensor) -> torch.Tensor:
-    r"""Weights of the quadratic B-spline on the vertices ``-1, 0, +1``.
-
-    ``offset`` is the position relative to the nearest vertex, in
-    :math:`[-\tfrac12,\tfrac12]`.  The three weights are non-negative, sum to
-    one, and are continuously differentiable as the nearest vertex changes,
-    which is what makes the anchors :math:`C^1` in the grid positions.
-    """
-
-    return torch.stack(
-        [0.5 * (0.5 - offset).pow(2), 0.75 - offset.pow(2), 0.5 * (0.5 + offset).pow(2)],
-        dim=-1,
-    )
-
-
-def _birth_switch(charge: torch.Tensor, threshold: float) -> torch.Tensor:
-    r""":math:`C^1` switch from 0 at ``threshold`` to 1 at ``2 threshold``.
-
-    An anchor whose charge crosses the threshold must enter the energy
-    continuously, or the functional jumps.  ``3t^2 - 2t^3`` has zero value and
-    zero slope at ``t = 0`` and unit value and zero slope at ``t = 1``.
-    """
-
-    t = ((charge - threshold) / threshold).clamp(min=0.0, max=1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
-def density_anchors(
-    rho: torch.Tensor,
-    grid_positions: torch.Tensor,
-    quadrature_weights: torch.Tensor,
-    cell_size: float = 1.0,
-    charge_threshold: float = 1.0e-5,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    r"""Return anchor positions ``[M, 3]`` and their effective charges ``[M]``.
-
-    A pure functional of :math:`n`, continuously differentiable in the density
-    and in the grid positions, and local: every anchor is built from the grid
-    points within 1.5 lattice spacings of its vertex.
-
-    Vertices receiving less than ``charge_threshold`` electrons are vacuum and
-    are dropped; above it the charge is multiplied by a :math:`C^1` switch that
-    reaches one at twice the threshold, so an anchor enters the energy
-    smoothly.  The default, :math:`10^{-5}`, is lower than the :math:`10^{-4}`
-    the hard cells used, because spreading each point over 27 vertices leaves
-    more of them thinly charged: at :math:`10^{-4}` a hydrogen atom kept 99.4 %
-    of its charge, at :math:`10^{-5}` 99.96 %.  The returned charge is the
-    switched one.
-
-    There is deliberately **no** cap on the number of anchors: any rule that
-    keeps "the largest :math:`M`" ranks anchors globally and so breaks size
-    consistency.
-    """
-
-    if rho.ndim != 1:
-        raise ValueError("rho must be a 1-D tensor of grid values")
-    if grid_positions.shape != (rho.shape[0], 3):
-        raise ValueError("grid_positions must have shape [N, 3]")
-    if quadrature_weights.shape != rho.shape:
-        raise ValueError("quadrature_weights must match the density grid")
-    if cell_size <= 0.0:
-        raise ValueError("cell_size must be positive")
-
-    dtype, device = rho.dtype, rho.device
-    charge = (rho * quadrature_weights).clamp(min=0.0)
-    scaled = grid_positions / cell_size
-    nearest = torch.round(scaled.detach())
-    weights = _quadratic_bspline(scaled - nearest)                       # [N, 3, 3]
-
-    steps = torch.tensor([-1, 0, 1], device=device)
-    ox, oy, oz = torch.meshgrid(steps, steps, steps, indexing="ij")
-    offsets = torch.stack([ox.reshape(-1), oy.reshape(-1), oz.reshape(-1)], dim=-1)  # [27, 3]
-    spline = (
-        weights[:, 0, offsets[:, 0] + 1]
-        * weights[:, 1, offsets[:, 1] + 1]
-        * weights[:, 2, offsets[:, 2] + 1]
-    )                                                                    # [N, 27]
-    vertex = nearest.to(torch.int64).unsqueeze(1) + offsets.unsqueeze(0)  # [N, 27, 3]
-    vertex = vertex.reshape(-1, 3)
-    vertex = vertex - vertex.min(dim=0).values
-    extent = vertex.max(dim=0).values + 1
-    key = (vertex[:, 0] * extent[1] + vertex[:, 1]) * extent[2] + vertex[:, 2]
-    _, inverse = torch.unique(key, return_inverse=True)
-    n_vertices = int(inverse.max()) + 1 if inverse.numel() else 0
-
-    share = (charge.unsqueeze(-1) * spline).reshape(-1)                  # [N * 27]
-    vertex_charge = torch.zeros(n_vertices, dtype=dtype, device=device)
-    vertex_charge = vertex_charge.index_add(0, inverse, share)
-    moment = torch.zeros(n_vertices, 3, dtype=dtype, device=device)
-    moment = moment.index_add(
-        0, inverse,
-        share.unsqueeze(-1) * grid_positions.unsqueeze(1).expand(-1, 27, -1).reshape(-1, 3),
-    )
-
-    keep = vertex_charge > charge_threshold
-    if int(keep.sum()) == 0:
-        return (torch.zeros(0, 3, dtype=dtype, device=device),
-                torch.zeros(0, dtype=dtype, device=device))
-    vertex_charge, moment = vertex_charge[keep], moment[keep]
-    positions = moment / vertex_charge.unsqueeze(-1)
-    return positions, vertex_charge * _birth_switch(vertex_charge, charge_threshold)
+from .constants import PI
 
 
 def _spatial_order(positions: torch.Tensor, cell: float) -> torch.Tensor:
@@ -226,8 +111,8 @@ def _spatial_order(positions: torch.Tensor, cell: float) -> torch.Tensor:
 
     Points are sorted along a Morton (Z-order) curve through cells of side
     ``cell``, so a contiguous block of the permuted grid occupies a compact
-    region and can be contracted against only the anchors near it.  Only the
-    grouping depends on this order; the result does not.
+    region and needs only the keys within reach of it.  Only the grouping
+    depends on this order; the result does not.
     """
 
     cells = torch.floor(positions.detach() / cell).to(torch.int64)
@@ -246,76 +131,134 @@ def _spatial_order(positions: torch.Tensor, cell: float) -> torch.Tensor:
     return torch.argsort(key)
 
 
-class DensityAnchoredNonlocalBlock(nn.Module):
-    r"""Grid :math:`\to` anchor :math:`\to` grid messages, :math:`O(NM)`.
+def envelope(squared_distance: torch.Tensor, cutoff: float) -> torch.Tensor:
+    r"""``(1 - u^2/r_c^2)^3`` inside the cutoff, zero outside.
 
-    The forward pass is the Nystr\"om factorization described in the module
-    docstring.  Writing :math:`u_{ic}=|\mathbf r_i-\mathbf X_c|` and
-    :math:`K_k(u)=e^{-\beta_k u^2}f_{\rm cut}(u)`,
+    A polynomial in :math:`u^2`: its value and first two derivatives vanish at
+    :math:`u=r_c`, so it is :math:`C^2` there, and it is smooth at :math:`u=0`
+    with no square root.
+    """
 
-    .. math::
+    x = (1.0 - squared_distance / cutoff**2).clamp(min=0.0)
+    return x * x * x
 
-        A_c^{(k)} = \sum_i w_i\,n_i\,K_k(u_{ic})\,\phi_i,
-        \qquad
-        m_i = \sum_{c,k} q_c\,K_k(u_{ic})\,W^{(k)}A_c^{(k)} ,
 
-    an inward contraction onto the anchors followed by an outward one, with the
-    anchor charge :math:`q_c` weighting the return leg so that anchors in
-    tenuous regions cannot shout.  The Gaussian widths :math:`\beta_k` are
-    trainable through their logarithms, so they stay positive.
+class DensityAttentionBlock(nn.Module):
+    r"""Local multi-head attention over the electrons near each grid point.
 
-    The message is damped by :math:`1/(1+(k_FL)^2)`, the dimensionless core
-    damping of :class:`~attn_dft.attention.AtomCenteredFactorizedAttentionBlock`,
-    and multiplied by nothing else: the consumer is responsible for gating it,
-    exactly as for the atom-centered block.
+    See the module docstring for the definition and its exact properties.  The
+    output projection is zero-initialized, so an untrained block returns zero
+    and the host functional is unchanged until training moves it.
     """
 
     def __init__(
         self,
         embedding_dim: int,
-        latent_dim: int = 32,
-        n_kernels: int = 4,
-        cutoff: float = 6.0,
-        cell_size: float = 1.0,
-        width_range: tuple[float, float] = (0.15, 4.0),
-        chunk_elements: int = 4_000_000,
-        cache_elements: int = 250_000_000,
+        n_heads: int = 4,
+        head_dim: int = 8,
+        cutoff: float = 4.0,
+        width_range: tuple[float, float] = (0.05, 2.0),
+        sink: float = 1.0e-6,
+        chunk_elements: int = 32_000_000,
     ) -> None:
         super().__init__()
-        if n_kernels < 1:
-            raise ValueError("n_kernels must be positive")
+        if n_heads < 1 or head_dim < 1:
+            raise ValueError("n_heads and head_dim must be positive")
         if not 0.0 < width_range[0] < width_range[1]:
             raise ValueError("width_range must satisfy 0 < low < high")
+        if cutoff <= 0.0 or sink <= 0.0:
+            raise ValueError("cutoff and sink must be positive")
+        self.n_heads = n_heads
+        self.head_dim = head_dim
         self.cutoff = cutoff
-        self.cell_size = cell_size
+        self.sink = sink
         self.chunk_elements = chunk_elements
-        # Kernel blocks are kept for the return pass while their total size is
-        # below this many elements (2 GB in float64), and recomputed beyond it.
-        # Under autograd they are kept regardless, because backward needs them.
-        self.cache_elements = cache_elements
-        self.n_kernels = n_kernels
-        self.latent_dim = latent_dim
-        self.down = nn.Linear(embedding_dim, latent_dim)
-        self.mix = nn.Linear(n_kernels * latent_dim, latent_dim)
-        self.up = nn.Linear(latent_dim, embedding_dim)
-        nn.init.zeros_(self.up.weight)
-        nn.init.zeros_(self.up.bias)
-        # trainable Gaussian widths, positive by construction
-        low, high = width_range
+        width = n_heads * head_dim
+        self.query = nn.Linear(embedding_dim, width, bias=False)
+        self.key = nn.Linear(embedding_dim, width, bias=False)
+        self.value = nn.Linear(embedding_dim, width)
+        self.out = nn.Linear(width, embedding_dim)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+        # gamma_h = exp(log_width_h) > 0, geometrically spaced at initialization
+        # so the heads start at different ranges (u_1/2 from ~0.6 to ~3.7 bohr)
         self.log_width = nn.Parameter(
-            torch.linspace(float(torch.log(torch.tensor(low))),
-                           float(torch.log(torch.tensor(high))), n_kernels)
+            torch.linspace(math.log(width_range[0]), math.log(width_range[1]), n_heads)
         )
         self.log_reference_length = nn.Parameter(torch.zeros(()))
 
     def dimensionless_damping(self, invariants: dict[str, torch.Tensor]) -> torch.Tensor:
-        """``1/(1 + (k_F L)^2)``; see the atom-centered block for the rationale."""
-
-        from .constants import PI
+        r"""``1/(1 + (k_F L)^2)``, as in the atom-centred block."""
 
         kf = (3.0 * PI**2 * torch.clamp(invariants["rho"], min=0.0)).pow(1.0 / 3.0)
         length = torch.exp(self.log_reference_length)
         return torch.reciprocal(1.0 + (kf * length).pow(2))
+
+    # ------------------------------------------------------------------
+    def _attend(
+        self,
+        query: torch.Tensor,        # [n, H, d]
+        query_positions: torch.Tensor,  # [n, 3]
+        key: torch.Tensor,          # [m, H, d]
+        value: torch.Tensor,        # [m, H, d]
+        key_positions: torch.Tensor,    # [m, 3]
+        measure: torch.Tensor,      # [m]
+        widths: torch.Tensor,       # [H]
+    ) -> torch.Tensor:
+        r"""Attention of a block of queries over the keys within reach of it.
+
+        The distance term is folded into the dot product.  With positions
+        measured from the block's own centroid :math:`\mathbf c` (which moves
+        with the molecule, so nothing here depends on the origin),
+        :math:`\mathbf a=\mathbf r_i-\mathbf c`, :math:`\mathbf b=\mathbf r_j-\mathbf c`,
+
+        .. math::
+
+            \frac{\mathbf q\cdot\mathbf k}{\sqrt d}-\gamma u^2
+            =\tilde{\mathbf q}\cdot\tilde{\mathbf k},\quad
+            \tilde{\mathbf q}=\Big[\tfrac{\mathbf q}{\sqrt d},\,2\gamma\mathbf a,\,
+                 -\gamma|\mathbf a|^2,\,1\Big],\quad
+            \tilde{\mathbf k}=\Big[\mathbf k,\,\mathbf b,\,1,\,-\gamma|\mathbf b|^2\Big],
+
+        an identity, so every logit is one matrix product.  Centring keeps the
+        cancellation in :math:`|\mathbf a|^2+|\mathbf b|^2-2\mathbf a\cdot\mathbf b`
+        at the 1e-13 level for molecular extents.  This replaced explicit
+        coordinate differences and a separate subtraction of
+        :math:`\gamma u^2`, which together took a third of the block's time.
+        """
+
+        n, heads, _ = query.shape
+        m = key.shape[0]
+        centre = query_positions.detach().mean(dim=0)
+        a = query_positions - centre                                         # [n, 3]
+        b = key_positions - centre                                           # [m, 3]
+        a2, b2 = a.pow(2).sum(-1), b.pow(2).sum(-1)
+        squared = (a2.unsqueeze(1) + b2.unsqueeze(0) - 2.0 * a @ b.T).clamp(min=0.0)
+        support = envelope(squared, self.cutoff) * measure.unsqueeze(0)      # [n, m]
+
+        gamma = widths.view(1, heads, 1)
+        ones_q = torch.ones(n, heads, 1, dtype=query.dtype, device=query.device)
+        ones_k = torch.ones(m, heads, 1, dtype=key.dtype, device=key.device)
+        q_aug = torch.cat([
+            query / math.sqrt(self.head_dim),
+            2.0 * gamma * a.unsqueeze(1),
+            -gamma * a2.view(n, 1, 1),
+            ones_q,
+        ], dim=-1)                                                           # [n, H, d+5]
+        k_aug = torch.cat([
+            key,
+            b.unsqueeze(1).expand(m, heads, 3),
+            ones_k,
+            -gamma * b2.view(m, 1, 1),
+        ], dim=-1)                                                           # [m, H, d+5]
+        logits = torch.matmul(q_aug.transpose(0, 1), k_aug.permute(1, 2, 0)).transpose(0, 1)
+        # Stabilizer.  It cancels between numerator and denominator, so it can
+        # be detached; clamping it at zero keeps the sink term finite.
+        shift = logits.detach().amax(dim=-1, keepdim=True).clamp(min=0.0)
+        weights = support.unsqueeze(1) * torch.exp(logits - shift)          # [n, H, m]
+        numerator = torch.matmul(weights.transpose(0, 1), value.transpose(0, 1)).transpose(0, 1)
+        denominator = self.sink * torch.exp(-shift) + weights.sum(-1, keepdim=True)
+        return numerator / denominator                                       # [n, H, d]
 
     def forward(
         self,
@@ -327,75 +270,52 @@ class DensityAnchoredNonlocalBlock(nn.Module):
     ) -> torch.Tensor:
         if damping is None:
             damping = self.dimensionless_damping({"rho": rho})
-        anchors, charges = density_anchors(
-            rho, grid_positions, quadrature_weights, cell_size=self.cell_size
-        )
-        if anchors.shape[0] == 0:
+        n_grid = h.shape[0]
+        measure = (rho * quadrature_weights).clamp(min=0.0)
+        if not bool((measure > 0.0).any()):
             return torch.zeros_like(h)
 
-        widths = torch.exp(self.log_width).to(h.dtype)                     # [K]
-        u = F.silu(self.down(h))                                           # [N, D]
-        source = (rho * quadrature_weights).clamp(min=0.0).unsqueeze(-1) * u
+        shape = (n_grid, self.n_heads, self.head_dim)
+        query = self.query(h).view(shape)
+        key = self.key(h).view(shape)
+        value = self.value(h).view(shape)
+        widths = torch.exp(self.log_width).to(h.dtype)
 
-        # Chunked over spatially compact blocks of grid points.
-        #
-        # The kernel is exactly zero beyond the cutoff, so a block needs only the
-        # anchors within `cutoff` of its bounding box.  Restricting to them is
-        # exact, keeps the cost O(N M_local) with M_local set by the cutoff
-        # volume rather than by the system, and bounds the working set.  It is
-        # what makes removing the old 512-anchor cap affordable.  The Morton
-        # order makes contiguous blocks compact; it changes only the grouping.
-        n_grid, n_anchors = h.shape[0], anchors.shape[0]
-        chunk = max(1, int(self.chunk_elements // max(n_anchors * self.n_kernels, 1)))
+        # Every point is a key.  A key with no electrons has zero weight, but
+        # dropping it would also drop its contribution to dE/dn at that point,
+        # which the potential needs.
+        fixed_keys = grid_positions.detach()
+
         order = _spatial_order(grid_positions, self.cutoff)
-        fixed_anchors = anchors.detach()
-        cached = 0
-        pieces = []
-        inward = torch.zeros(
-            self.n_kernels, n_anchors, self.latent_dim, dtype=h.dtype, device=h.device
-        )
-
-        def kernel(points: torch.Tensor, near: torch.Tensor) -> torch.Tensor:
-            distance = torch.cdist(grid_positions[points], anchors[near])
-            return torch.exp(-distance.unsqueeze(-1).pow(2) * widths) * quintic_cutoff(
-                distance, self.cutoff
-            ).unsqueeze(-1)                                                # [n, m, K]
-
+        # Working set per query: logits and weights for each head plus the
+        # squared distance and support, per key.  chunk_elements bounds the
+        # block, 32M elements ~ 256 MB in float64.
+        per_query = max(1, n_grid * (2 * self.n_heads + 2))
+        chunk = max(1, int(self.chunk_elements // per_query))
+        outputs = []
         for start in range(0, n_grid, chunk):
             points = order[start:start + chunk]
             box = grid_positions[points].detach()
-            gap = (fixed_anchors - box.max(dim=0).values).clamp(min=0.0) + (
-                box.min(dim=0).values - fixed_anchors
+            gap = (fixed_keys - box.max(dim=0).values).clamp(min=0.0) + (
+                box.min(dim=0).values - fixed_keys
             ).clamp(min=0.0)
-            near = torch.nonzero(torch.linalg.norm(gap, dim=-1) <= self.cutoff).squeeze(-1)
+            near = torch.nonzero(gap.pow(2).sum(-1) < self.cutoff**2).squeeze(-1)
             if near.numel() == 0:
-                pieces.append((points, near, None))
+                outputs.append(torch.zeros(points.shape[0], self.n_heads, self.head_dim,
+                                           dtype=h.dtype, device=h.device))
                 continue
-            block = kernel(points, near)
-            inward = inward.index_add(
-                1, near, torch.einsum("nmk,nd->kmd", block, source[points])
+            keys = near
+            arguments = (
+                query[points], grid_positions[points],
+                key[keys], value[keys], grid_positions[keys], measure[keys], widths,
             )
-            keep = torch.is_grad_enabled() or cached + block.numel() <= self.cache_elements
-            cached += block.numel() if keep else 0
-            pieces.append((points, near, block if keep else None))
-
-        weighted = charges.unsqueeze(0).unsqueeze(-1) * inward             # [K, M, D]
-        returned = []
-        for points, near, block in pieces:
-            if near.numel() == 0:
-                returned.append(torch.zeros(
-                    points.shape[0], self.n_kernels, self.latent_dim,
-                    dtype=h.dtype, device=h.device,
-                ))
-                continue
-            if block is None:
-                block = kernel(points, near)
-            returned.append(torch.einsum("nmk,kmd->nkd", block, weighted[:, near]))
-        # The blocks partition `order` contiguously, so one scatter restores
-        # the original grid order.
-        outward = torch.zeros(
-            n_grid, self.n_kernels, self.latent_dim, dtype=h.dtype, device=h.device
-        ).index_copy(0, order, torch.cat(returned, dim=0))
-
-        message = self.mix(outward.reshape(n_grid, self.n_kernels * self.latent_dim))
-        return self.up(F.silu(message)) * damping.unsqueeze(-1)
+            if torch.is_grad_enabled():
+                # Recomputed in backward: memory O(block x N_c), not O(N x N_c).
+                outputs.append(checkpoint(self._attend, *arguments, use_reentrant=False))
+            else:
+                outputs.append(self._attend(*arguments))
+        attended = torch.zeros(shape, dtype=h.dtype, device=h.device).index_copy(
+            0, order, torch.cat(outputs, dim=0)
+        )
+        message = self.out(attended.reshape(n_grid, self.n_heads * self.head_dim))
+        return message * damping.unsqueeze(-1)

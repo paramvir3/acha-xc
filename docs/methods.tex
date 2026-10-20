@@ -1412,9 +1412,11 @@ $\abs{\log\ell}$.
 \section{Nonlocal blocks}
 \label{sec:nonlocal_blocks}
 
-Semilocal descriptors know nothing beyond a point. Two blocks supply context;
-both cost $O(N_g M)$ with $M\ll N_g$, and both feed the correlation branch only,
-for the reason given in Sec.~\ref{sec:nonlocal_placement}.
+Semilocal descriptors know nothing beyond a point. Two blocks supply context:
+an atom-centred one, at $O(N_gN_{\rm atoms})$, and a density-only one at
+$O(N_gN_c)$. Both are exactly translation and rotation invariant and size
+consistent, and both feed the correlation branch only, for the reason given in
+Sec.~\ref{sec:nonlocal_placement}.
 
 \subsection{Atom-centered factorized attention}
 
@@ -1488,7 +1490,8 @@ wavelength with a trainable length $L$,
 \end{equation}
 which is dimensionless, smooth and monotone in the density.
 
-\subsection{Density-anchored nonlocal block}
+\subsection{Density attention}
+\label{sec:density_attention}
 
 Attending to nuclei makes $E_{\rm xc}$ depend on $\{\mathbf R_A,Z_A\}$. For
 Coulombic matter this is formally harmless, because Kato's cusp theorem,
@@ -1503,74 +1506,102 @@ forces acquire an explicit $\partial E_{\rm xc}/\partial\mathbf R_A$; and an
 atom-typed model can memorize chemical environments, which is a force field's
 failure mode rather than a functional's.
 
-The object one would like instead is the two-point integral shared by the
-van der Waals functionals,
+The object one would like instead is a two-point integral over the density, the
+form shared by the van der Waals functionals. This block evaluates one, with
+weights that are attention weights. For heads $h=1\ldots H$, with queries, keys
+and values linear in the local embedding, $\bm q^h=W_q^h\bm h$,
+$\bm k^h=W_k^h\bm h$, $\bm v^h=W_v^h\bm h$,
 \begin{equation}
-  E^{\rm nl}=\iint n(\rr)\,\Phi(\rr,\rr')\,n(\rr')\,\dd\rr\,\dd\rr',
-  \label{eq:two_point}
+  \bm o^{h}(\rr)=
+  \frac{\displaystyle\int n(\rr')\,f(u^2)\,
+        e^{\bm q^h(\rr)\cdot\bm k^h(\rr')/\sqrt d-\gamma_hu^2}\,\bm v^h(\rr')\,\dd\rr'}
+       {\displaystyle\varepsilon+\int n(\rr')\,f(u^2)\,
+        e^{\bm q^h(\rr)\cdot\bm k^h(\rr')/\sqrt d-\gamma_hu^2}\,\dd\rr'},
+  \qquad u=\abs{\rr-\rr'},
+  \label{eq:density_attention}
 \end{equation}
-which costs $O(N_g^2)$. On a uniform mesh a separable kernel could be applied by
-fast Fourier transform in $O(N_g\log N_g)$; molecular quadratures are Becke
-grids, radially bunched and atom-partitioned, so an FFT would require an
-interpolation whose error would dominate. The kernel is therefore factored
-through $M\ll N_g$ anchors,
+with a learned width $\gamma_h=e^{\vartheta_h}>0$ per head and the envelope
 \begin{equation}
-  \Phi(\rr,\rr')\approx\sum_{c=1}^{M}K(\rr,\mathbf X_c)\,K(\mathbf X_c,\rr'),
-  \label{eq:nystrom}
+  f(u^2)=\left(1-u^2/r_c^2\right)^3\quad(u<r_c),\qquad f=0\quad(u\ge r_c).
+  \label{eq:envelope}
 \end{equation}
-the Nystr\"om low-rank approximation, which costs $O(N_gM)$ and never forms an
-$N_g\times N_g$ object.
+On the grid, $\int\dd\rr'\,n(\rr')F(\rr')\to\sum_jw_jn_jF(\rr_j)$, so the
+weights are
+\begin{equation}
+  A^h_{ij}=\mu_j\,f(u_{ij}^2)\,
+  \exp\!\left(\bm q^h_i\cdot\bm k^h_j/\sqrt d-\gamma_hu_{ij}^2\right),
+  \qquad \mu_j=w_jn_j ,
+  \label{eq:attention_weights}
+\end{equation}
+the number of electrons in cell $j$ times a learned affinity, and
+$\bm o^h_i=\sum_jA^h_{ij}\bm v^h_j/(\varepsilon+\sum_jA^h_{ij})$. The heads are
+concatenated and projected back to the embedding by a zero-initialized matrix,
+so an untrained block contributes nothing.
 
-Like the atom-centred block this is a kernel contraction, not attention: there
-is no softmax and no content-dependent weighting. The anchors are determined by
-the density alone. Space carries a cubic lattice of spacing $L_c$; each grid
-point spreads its charge over the 27 nearest vertices with quadratic B-spline
-weights $b_{ic}$, which sum to one, and each vertex becomes an anchor at the
-charge-weighted centroid of what it receives,
-\begin{equation}
-  q_c=\sum_i w_i\,n_i\,b_{ic},
-  \qquad
-  \mathbf X_c=\frac{1}{q_c}\sum_i w_i\,n_i\,b_{ic}\,\rr_i .
-  \label{eq:anchors}
-\end{equation}
-Both are functionals of $n$, so $E_{\rm xc}$ remains a density functional.
-Vertices below $10^{-5}$ electrons are dropped and those just above are switched
-in by a $C^1$ function of $q_c$, so the energy is continuously differentiable in
-the density and in the grid positions. There is no cap on the number of
-anchors: an earlier version kept the 512 heaviest cells, a global ranking that
-broke size consistency once a system exceeded it ($E[A{+}B]-E[A]-E[B]=-6.5\times
-10^{-5}\,E_h$ measured; benzene has 2277 vertex anchors) and assigned points to
-cells wholly, which made the energy jump when a grid point crossed a face. The
-cost is bounded by locality instead: each spatially compact block of grid
-points is contracted only against the anchors within the cutoff, where the
-kernel vanishes identically, which is exact. The
-kernel is a learned sum of Gaussians times the same quintic cutoff,
-$K_k(u)=e^{-\beta_ku^2}f_{\rm cut}(u)$ with $\beta_k=e^{\vartheta_k}>0$, and the
-two legs are
-\begin{equation}
-  \bm A^{(k)}_c=\sum_i w_i\,n_i\,K_k(u_{ic})\,\bm q_i,
-  \qquad
-  \bm m_i=\sum_{c,k}q_c\,K_k(u_{ic})\,W^{(k)}\bm A^{(k)}_c .
-  \label{eq:anchor_message}
-\end{equation}
-Gaussians are used because they are the separable family: the same expansion is
-what would permit an FFT on a uniform mesh, so a future uniform-grid backend can
-reuse these parameters unchanged.
+Each property below follows from the construction and is tested.
 
-Measured on a hydrogen atom the anchors recover $99.96\%$ of the electron and the
-heaviest lands within one cell of the nucleus. The atom-centered inductive bias
-is thus \emph{recovered without being assumed}, and it disappears by itself in a
-uniform gas, where every vertex carries the same charge.
+\begin{itemize}
+\item \textbf{Translation and rotation invariance.} Only distances $u_{ij}$ and
+  rotation-invariant scalar features enter. Measured with unsaturated weights,
+  for a block contributing $-8.8\times10^{-2}\,E_h$, arbitrary translations
+  change the energy by at most $2.2\times10^{-16}\,E_h$ and rotations by
+  $4.4\times10^{-16}\,E_h$. A rigid translation of N$_2$ computed on its own
+  PySCF grid gives the same energy to $10^{-9}$ relative, the residual being
+  the grid construction's own rounding.
+\item \textbf{Size consistency.} $f$ vanishes beyond $r_c$ and nothing is ranked
+  or selected globally: $\abs{E[A{+}B]-E[A]-E[B]}=6.7\times10^{-16}\,E_h$ for two
+  fragments of 1500 points each.
+\item \textbf{A functional of the density, convergent in the grid.} The cell
+  measure $\mu_j$ makes the sums quadratures of the continuum integrals of
+  Eq.~\eqref{eq:density_attention}, and the output at fixed points converges as
+  the grid is refined. A softmax over raw grid points, without $w_j$, has no
+  continuum limit at all.
+\item \textbf{Smoothness.} $f$ is a polynomial in $u^2$ whose value and first two
+  derivatives vanish at $r_c$, so the energy is $C^2$ in the density and the
+  grid positions, and has no $\sqrt{u^2}$ singularity at the self-pair; the
+  position gradient matches central finite differences to $10^{-6}$.
+\item \textbf{Vacuum.} $\varepsilon=10^{-6}$ electrons acts as an attention sink of
+  value zero, so the output goes smoothly to zero where the neighbourhood is
+  empty and is an intensive average where it is not.
+\item \textbf{No nuclear information.} Nuclear positions never enter.
+\end{itemize}
 
-The block is \emph{not} translation invariant, and the defect is not small. The
-lattice is fixed in space, so a rigid translation of the molecule by a fraction
-of $L_c$ changes the anchors and the energy. With unsaturated weights on
-N$_2$ (B3LYP density, level-2 grid) the energy varies by
-$5.8\times10^{-5}\,E_h$ (0.04 kcal/mol) over one lattice spacing, $3\%$ of the
-block's own contribution; with hard cells it was $2.8\times10^{-4}\,E_h$.
-Translation by a lattice vector is exact. Removing the defect needs anchors
-that move with the density, and until then the exactly invariant atom-centred
-block is the default.
+The block it replaces factored the kernel through $M\ll N_g$ anchors on a cubic
+lattice, the Nystr\"om approximation
+$\Phi(\rr,\rr')\approx\sum_cK(\rr,\mathbf X_c)K(\mathbf X_c,\rr')$. That cost
+$O(N_gM)$, but the lattice is fixed in space, so a rigid translation by a
+fraction of its spacing changed the energy --- by $5.8\times10^{-5}\,E_h$
+(0.04 kcal/mol) on N$_2$, and by $6.1\times10^{-5}\,E_h$ in the test above. No
+choice of anchors on a fixed lattice can remove that; evaluating the integral
+itself does.
+
+The exact integral is more expensive: $O(N_gN_c)$ with $N_c$ the grid points
+within $r_c$, and on molecular Becke grids $N_c$ is a large fraction of $N_g$
+(44\% for N$_2$ at level~3, $3.2\times10^8$ pairs). Two exact devices keep the
+constant down. Points are processed in spatially compact blocks, in Morton
+order, against only the keys within reach of each block. And the distance term
+is folded into the dot product: with positions measured from the block's own
+centroid, $\bm a=\rr_i-\mathbf c$, $\bm b=\rr_j-\mathbf c$,
+\begin{equation}
+  \frac{\bm q\cdot\bm k}{\sqrt d}-\gamma u^2
+  =\Big[\tfrac{\bm q}{\sqrt d},\,2\gamma\bm a,\,-\gamma\abs{\bm a}^2,\,1\Big]\cdot
+   \Big[\bm k,\,\bm b,\,1,\,-\gamma\abs{\bm b}^2\Big],
+\end{equation}
+an identity, so every logit is a single matrix product. Under automatic
+differentiation each block is recomputed in the backward pass, which keeps
+memory at $O(\text{block}\times N_c)$. On a CPU, in float64, one forward pass
+for N$_2$ takes $7.6$~s against $2.3$~s for the anchored block, and forward
+plus backward $26$~s; the backward pass is dominated by that recomputation. A
+fused attention kernel, as on a GPU, is where this block is meant to run.
+
+Like the atom-centred block it is not covariant under uniform coordinate
+scaling --- $r_c$ and $\gamma_h$ are lengths --- and so it feeds the correlation
+branch only. Softmax attention over physical space has been proposed for density
+functionals before~\cite{DistanceWeighted2025}, and attention viewed as a
+quadrature of an integral operator is the view of the neural-operator
+literature; what is specific here is the combination that makes it admissible
+in an exchange--correlation functional: the electron count of each cell as the
+measure, compact support, and the sink.
 
 \section{A transformer over the coupling constant}
 \label{sec:lambda_transformer}
@@ -2135,7 +2166,7 @@ radial hole, local                & $51$ & $132$ & $492$  & $0.83$ \\
 radial hole, atom-centred attention & $83$ & $250$ & $815$  & $0.83$ \\
 interpolation, local              & $49$ & $158$ & $687$  & $0.95$ \\
 interpolation, coupling transformer & $78$ & $253$ & $819$ & $0.87$ \\
-interpolation, density anchors    & $116$& $400$ & $1511$ & $0.95$ \\
+interpolation, density anchors$^\ast$ & $116$& $400$ & $1511$ & $0.95$ \\
 \hline
 \end{tabular}
 \end{center}
@@ -2151,23 +2182,11 @@ and its derivative takes $99\%$ of the time of a self-consistent calculation.
 At molecular sizes the prefactor of the functional, not the cubic step, sets
 the cost.
 
-The density-anchored variant was initially measured at an exponent of $1.26$.
-That was not algorithmic. Its cost is $O(N_gM)$ with $M$ the number of anchors,
-and $M$ is bounded by the volume of the molecule rather than by the density of
-the grid --- refining the grid of a hydrogen atom from $144$ to $576$ points
-moves $M$ from $34$ to $40$ and no further. What broke was the implementation,
-which built the whole $N_g\times M\times K$ kernel at once: about a gigabyte at
-sixty-four thousand points, far outside cache. Accumulating in chunks made it
-$2.8$ times faster at that size and restored the measured exponent to $0.95$.
-
-Two honest remarks on the constant factor. The density-anchored variant places
-its anchors on lattice vertices --- 789 for N$_2$ and 2277 for benzene --- where
-an atom-centred scheme places one per nucleus. The two have the same scaling and
-the former has the larger prefactor, which is the price of a model that reads
-only the density. The timings above predate the removal of the 512-anchor cap
-(Sec.~\ref{sec:nonlocal_blocks}); without it the block costs $1.7$ times more
-on N$_2$ and $3.5$ times more on benzene, and the old figure for benzene was low
-only because the cap discarded anchors carrying about one electron. And the functional derivative, obtained here by
+$^\ast$The density-anchored block has since been replaced by the density
+attention of Sec.~\ref{sec:density_attention}, which is exact where the anchored
+block was not, at $O(N_gN_c)$ rather than $O(N_gM)$: one forward pass for N$_2$
+on a CPU takes $7.6$~s against $2.3$~s. The atom-centred variant remains the
+fast option. And the functional derivative, obtained here by
 automatic differentiation, accounts for between $53$ and $69$ per cent of the
 cost of a self-consistent step; a hand-coded potential would recover most of
 that, and is not attempted in this work.
@@ -2355,11 +2374,11 @@ densities and for collections of non-overlapped, spin-polarized one-electron
 densities.
 
 Two design choices are recorded as unvalidated rather than justified. The
-density-anchored nonlocal block reads only the density, which keeps
-$E_{\rm xc}$ a functional of $n$ alone and extends to systems with no nuclei,
-but it is not translation invariant (0.04 kcal/mol over one lattice spacing on
-N$_2$, Sec.~\ref{sec:nonlocal_blocks}), it costs several times an atom-centred
-scheme, and no ablation has shown it more accurate. And the logarithmic feature map, motivated by the saturation of
+density attention of Sec.~\ref{sec:density_attention} reads only the density,
+which keeps $E_{\rm xc}$ a functional of $n$ alone and extends to systems with no
+nuclei; it is exactly invariant and size consistent, but on a CPU it costs
+several times the atom-centred block, and no ablation has yet shown it more
+accurate. And the logarithmic feature map, motivated by the saturation of
 the bounded maps --- the derivative of $s^2/(1+s^2)$ is $2\times10^{-3}$ at
 $s=10$, so a network cannot distinguish $s=10$ from $s=20$ --- failed its
 three-seed test, favouring the logarithm in only one seed of three. Both remain

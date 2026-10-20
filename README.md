@@ -89,13 +89,45 @@ randomized parameters.
 **What "attention" means here, precisely.** The atom-centred block keeps the
 name of the paper it comes from, but it has no softmax and no query–key
 products: it is a grid→atom→grid message pass with learned radial filters and
-spherical harmonics, i.e. one equivariant message-passing layer. The
-density-anchored block is a kernel (Nyström) contraction, also without softmax.
-The only softmax attention in the functional is the coupling-constant
-transformer below, and it acts within each grid point: its tokens are all
-functions of `(h, η)` at that point, so it can see nothing a network with `Q+1`
-outputs on `(h, η)` cannot. Whether it trains better than such a network is
-tested against an attention-free control (`--lambda-head mlp`).
+spherical harmonics, i.e. one equivariant message-passing layer. Genuine
+softmax attention appears twice. The **density attention** of
+`--nonlocal-mode density` attends, from each grid point, over the electrons
+within 4 bohr (below). The coupling-constant transformer acts within each grid
+point: its tokens are all functions of `(h, η)` at that point, so it can see
+nothing a network with `Q+1` outputs on `(h, η)` cannot, and it is tested
+against an attention-free control (`--lambda-head mlp`).
+
+### Density attention: exact, local, density-only
+
+For each head, with queries, keys and values from the local embedding and
+`μ_j = w_j n_j` the electrons in grid cell `j`,
+
+```text
+A_ij = μ_j · (1 − u_ij²/r_c²)³ · exp(q_i·k_j/√d − γ_h u_ij²)       (u < r_c = 4 bohr)
+o_i  = Σ_j A_ij v_j / (ε + Σ_j A_ij)                                (ε = 1e-6 electrons)
+```
+
+the quadrature of a two-point integral over the density. Measured, with
+weights small enough that nothing saturates and a block contributing
+−8.8e-2 Eh:
+
+| property | residual |
+| --- | --- |
+| arbitrary translation | `2.2e-16 Eh` |
+| rotation | `4.4e-16 Eh` |
+| size consistency, 1500-point fragments | `6.7e-16 Eh` |
+| translated N₂ on its own PySCF grid | `1e-9` rel. (grid rounding) |
+| position gradient vs finite differences | `≤ 1e-6` |
+
+It replaces a Nyström factorization through anchors on a lattice fixed in
+space, which was not translation invariant: 5.8e-5 Eh (0.04 kcal/mol) on N₂,
+6.1e-5 Eh in the same test. The weights `μ_j` make it converge with the grid,
+which a softmax over raw grid points does not; the envelope is a polynomial in
+`u²`, `C²` at the cutoff and smooth at the self-pair; the sink sends the output
+smoothly to zero in vacuum; no nuclear positions enter. The price is cost:
+`O(N·N_c)` with `N_c` the points within 4 bohr — 44% of all pairs for N₂ — so
+on a CPU one forward pass takes 7.6 s against 2.3 s for the old block (N₂,
+level 3, float64). It is meant for a GPU.
 
 ### What `ℓ` is, and is not
 
@@ -272,8 +304,8 @@ from attn_dft import SemilocalACFunctional
 
 model = SemilocalACFunctional(
     hidden_dim=128, num_layers=3,
-    nonlocal_mode="attf",      # atom-centred, exactly invariant; "density"
-                               # reads only n but is not translation invariant
+    nonlocal_mode="attf",      # atom-centred and fast; "density" is exact
+                               # density-only attention, several times slower on CPU
     lambda_nodes=8,            # >0: transformer over the coupling constant
 )
 out = model(rho_up=..., rho_down=..., ...)   # same signature as the hole model
@@ -449,7 +481,7 @@ Time in ms, 4 atoms, grid refined 4k → 64k; exponent is the log-log slope.
 | radial hole, atom attention | 83 | 250 | 815 | 0.83 |
 | interpolation, local | 49 | 158 | 687 | 0.95 |
 | interpolation, λ-transformer | 78 | 253 | 819 | 0.87 |
-| interpolation, density anchors | 116 | 400 | 1511 | 0.95 |
+| interpolation, density anchors\* | 116 | 400 | 1511 | 0.95 |
 
 **Linear in the grid** — the same complexity class as any semilocal functional.
 Exponents below 1 are fixed-cost amortisation, not sublinear work. That does
@@ -457,21 +489,11 @@ Exponents below 1 are fixed-cost amortisation, not sublinear work. That does
 level-3 grid and with a network much smaller than the production one, the
 functional and its derivative take **99%** of the SCF time.
 
-> The density-anchored mode first measured 1.26. That was **not** algorithmic:
-> cost is `O(N·M)` with `M` bounded by molecular volume, not grid density
-> (refining an H atom 144→576 points moves M 34→40→40). The implementation was
-> building the whole `[N, M, K]` kernel — ~1 GB at 64k. Chunking gave 2.8× and
-> restored the exponent.
-
-Two honest caveats on the *constant*. Density anchors number in the hundreds
-to thousands (N₂ 789, benzene 2277), where an atom-centred scheme uses one per
-nucleus, so the scaling is the same but the prefactor is larger: the price of
-reading only the density. The density-anchored rows above predate the removal of
-the 512-anchor cap, which broke size consistency and discarded about one
-electron of benzene's charge; without it the block costs 1.7× more on N₂ and
-3.5× more on benzene (CPU, float64). And the functional derivative is autograd,
-accounting for **53–69%** of an SCF step; a hand-coded potential would recover
-most of that and is not attempted here.
+\* The density-anchored block has been replaced by the exact density attention
+above, which is `O(N·N_c)` rather than `O(N·M)`: on a CPU one forward pass for
+N₂ takes 7.6 s against 2.3 s. The atom-centred mode remains the fast option. The
+functional derivative is autograd, accounting for **53–69%** of an SCF step; a
+hand-coded potential would recover most of that and is not attempted here.
 
 ## Install and test
 
@@ -614,11 +636,9 @@ PYTHONPATH=src python scripts/pretrain_exact_conditions.py \
 `--architecture semilocal-ac` is the default and the production functional; it
 consumes the `v_hartree` the dataset builder emits, which is what makes
 fractional charge exact. `--nonlocal-mode attf` is the atom-centred nonlocal
-block, which is exactly translation and rotation invariant. `--nonlocal-mode
-density` keeps `E_xc` a functional of the density alone, but its anchor lattice
-is fixed in space, so rigidly translating a molecule changes the energy
-(measured: 0.04 kcal/mol over one lattice spacing on N₂); it is size consistent
-and continuous, but not yet recommended. `--lambda-nodes 8` enables the
+block, which is exactly translation and rotation invariant and fast.
+`--nonlocal-mode density` is the density attention: equally exact, a functional
+of the density alone, and several times slower on a CPU. `--lambda-nodes 8` enables the
 coupling-constant transformer. `--deviation-scale` means different things for the two
 architectures (the bound on the logit of `Phi` for `semilocal-ac`, default 4.0;
 the fractional pair-factor change for `hole`, default 0.35), so leave it unset

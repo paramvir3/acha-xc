@@ -327,9 +327,9 @@ def local_electron_count(
     rho: torch.Tensor,
     grid_positions: torch.Tensor,
     quadrature_weights: torch.Tensor,
-    cell_size: float = 1.0,
     window: float = 3.0,
     floor: float = 1.0,
+    chunk_size: int = 2048,
 ) -> torch.Tensor:
     r"""A size-consistent local electron count :math:`N^{\rm loc}(\mathbf r)`.
 
@@ -343,45 +343,44 @@ def local_electron_count(
 
     Dividing by the electron count repairs it, provided the count is *local*:
     a global :math:`N_\sigma` would destroy size consistency, since two
-    hydrogen atoms far apart would divide by two rather than by one.  Using the
-    density anchors of :mod:`attn_dft.nonlocal_density`, which are themselves
-    functionals of the density,
+    hydrogen atoms far apart would divide by two rather than by one.  The count
+    is the windowed integral of the density itself,
 
     .. math::
 
         N^{\rm loc}(\mathbf r)
-        = \sum_c q_c\,\exp\!\left[-\frac{|\mathbf r-\mathbf X_c|^2}{2L^2}\right],
+        = \int n(\mathbf r')\,e^{-u^2/2L^2}\,f(u^2)\,d\mathbf r'
+        \approx\sum_j w_jn_j\,e^{-u_j^2/2L^2}f(u_j^2),
+        \qquad u=\lvert\mathbf r-\mathbf r'\rvert ,
 
-    with :math:`q_c` the charge of anchor :math:`c`.  Near an isolated fragment
-    only that fragment's anchors contribute, so two separated replicas each see
-    their own count and size consistency survives.  The window :math:`L` sets
-    what "nearby" means; it must be large enough to cover an atom and small
-    enough not to bridge a dissociating bond.
+    with the compact envelope :math:`f` of
+    :func:`attn_dft.nonlocal_density.envelope` at :math:`r_c=4L`.  It depends only
+    on distances, so it is exactly translation and rotation invariant; it is
+    exactly zero beyond :math:`r_c`, so two fragments further apart each see
+    their own count; and it is a quadrature of a continuum integral, so it
+    converges with the grid.  An earlier version summed over density anchors on
+    a lattice fixed in space, which was none of these exactly.
 
     Clamped from below at ``floor = 1``: a region can never hold less than the
     one electron whose self-interaction is being removed, and without the clamp
     the vacuum tail would divide by a vanishing count and amplify rather than
     cancel.
-
-    Cost is one pass over grid-anchor pairs, :math:`O(N_gM)` with the same
-    :math:`M` the nonlocal block already uses, so no new scaling is introduced.
     """
 
-    from .nonlocal_density import density_anchors
+    from .nonlocal_density import envelope
 
     if window <= 0.0:
         raise ValueError("window must be positive")
-    anchors, charges = density_anchors(
-        rho,
-        grid_positions,
-        quadrature_weights,
-        cell_size=cell_size,
-    )
-    if anchors.shape[0] == 0:
-        return torch.full_like(rho, floor)
-    distance = torch.cdist(grid_positions, anchors)
-    weight = torch.exp(-distance.pow(2) / (2.0 * window**2))
-    return (weight @ charges).clamp(min=floor)
+    cutoff = 4.0 * window
+    measure = (rho * quadrature_weights).clamp(min=0.0)
+    out = torch.zeros_like(rho)
+    for start in range(0, rho.shape[0], chunk_size):
+        stop = min(start + chunk_size, rho.shape[0])
+        delta = grid_positions[start:stop].unsqueeze(1) - grid_positions.unsqueeze(0)
+        squared = delta.pow(2).sum(-1)
+        kernel = torch.exp(-squared / (2.0 * window**2)) * envelope(squared, cutoff)
+        out[start:stop] = kernel @ measure
+    return out.clamp(min=floor)
 
 
 def normalized_self_interaction_energy_density(
