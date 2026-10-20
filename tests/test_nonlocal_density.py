@@ -1,7 +1,12 @@
-r"""Density-anchored nonlocal attention.
+r"""Density attention: every claimed property, tested exactly.
 
-The point of this block is that its anchors are a functional of the density, so
-:math:`E_{\rm xc}` never acquires an explicit dependence on nuclear positions.
+The block replaced a Nystrom factorization through anchors on a lattice fixed
+in space, which made the energy depend on where the molecule sat relative to
+that lattice: a rigid translation of N2 changed E_xc by 5.8e-5 Eh.  Here the
+two-point integral is evaluated itself, as local attention weighted by the
+electron count of each cell, and the tests below hold it to the properties
+that follow from that construction -- with arbitrary translation vectors, not
+lattice vectors, and with weights small enough that nothing saturates.
 """
 
 import math
@@ -12,11 +17,15 @@ import torch
 from attn_dft import SemilocalACFunctional
 from attn_dft.energy import spin_lda_xc_energy_density
 from attn_dft.hartree import hydrogenic_hartree_potential
-from attn_dft.nonlocal_density import DensityAnchoredNonlocalBlock, density_anchors
+from attn_dft.nonlocal_density import DensityAttentionBlock, envelope
 from attn_dft.stages import hydrogenic_one_electron_density, uniform_gas_cell
+
+DTYPE = torch.float64
 
 
 def _randomized(mode: str, seed: int = 0) -> SemilocalACFunctional:
+    """Every weight at scale 1.5: right for identities that hold for any parameters."""
+
     torch.manual_seed(seed)
     model = SemilocalACFunctional(
         hidden_dim=16, num_layers=1, nonlocal_mode=mode,
@@ -29,20 +38,17 @@ def _randomized(mode: str, seed: int = 0) -> SemilocalACFunctional:
     return model
 
 
-def _moderate(mode: str, seed: int = 0, sigma: float = 0.1) -> SemilocalACFunctional:
-    """Default initialisation plus a small perturbation.
+def _moderate(seed: int = 0, sigma: float = 0.1) -> SemilocalACFunctional:
+    """Default initialization plus a small perturbation: nothing saturates.
 
-    ``_randomized`` draws every weight at scale 1.5, which is right for exact
-    identities -- they must hold for any parameters -- but saturates every
-    ``tanh`` downstream of the nonlocal message, so the energy stops responding
-    to it at all: its derivative with respect to the grid positions is then
-    exactly zero, and a translation artefact of 3e-4 Eh measures as 0.  Tests of
-    *smooth* properties use unsaturated weights instead.
+    Scale-1.5 weights saturate every tanh downstream of the message, so the
+    energy stops responding to it and an artefact of 3e-4 Eh measures as zero.
+    Tests that need the energy to *respond* use these weights instead.
     """
 
     torch.manual_seed(seed)
     model = SemilocalACFunctional(
-        hidden_dim=32, num_layers=2, nonlocal_mode=mode, use_dispersion=False
+        hidden_dim=32, num_layers=2, nonlocal_mode="density", use_dispersion=False
     ).double()
     generator = torch.Generator().manual_seed(seed)
     with torch.no_grad():
@@ -51,101 +57,177 @@ def _moderate(mode: str, seed: int = 0, sigma: float = 0.1) -> SemilocalACFuncti
     return model.eval()
 
 
-class DensityAnchorTests(unittest.TestCase):
-    def test_anchors_carry_the_whole_charge(self):
-        """The anchor charges sum to the electron count, less the vacuum tail.
+def _molecule(center=(0.0, 0.0, 0.0), n=900, seed=0, extent=8.0):
+    """A two-centre density on a random point set; inputs for the functional."""
 
-        Vertices below the charge threshold are dropped and those just above it
-        are switched in smoothly, so a small, documented fraction is not
-        carried: 0.04 % for a hydrogen atom at the default threshold.
-        """
+    generator = torch.Generator().manual_seed(seed)
+    centre = torch.tensor(center, dtype=DTYPE)
+    positions = torch.rand(n, 3, generator=generator, dtype=DTYPE) * extent - extent / 2 + centre
+    a = centre + torch.tensor([0.0, 0.0, -0.7], dtype=DTYPE)
+    b = centre + torch.tensor([0.0, 0.0, 0.7], dtype=DTYPE)
+    rho, grad = torch.zeros(n, dtype=DTYPE), torch.zeros(n, 3, dtype=DTYPE)
+    for nucleus, height in ((a, 1.6), (b, 1.1)):
+        d = positions - nucleus
+        e = height * torch.exp(-1.3 * d.pow(2).sum(-1))
+        rho, grad = rho + e, grad - 2.6 * d * e.unsqueeze(-1)
+    rho = rho + 1.0e-6
+    uniform = 0.3 * (3.0 * math.pi**2) ** (2.0 / 3.0)
+    tau = 1.2 * uniform * rho.pow(5.0 / 3.0) + grad.pow(2).sum(-1) / (8.0 * rho)
+    return {
+        "rho_up": 0.55 * rho, "rho_down": 0.45 * rho,
+        "grad_rho_up": 0.55 * grad, "grad_rho_down": 0.45 * grad,
+        "tau_up": 0.55 * tau, "tau_down": 0.45 * tau,
+        "grid_positions": positions,
+        "quadrature_weights": torch.full((n,), extent**3 / n, dtype=DTYPE),
+    }
 
-        case = hydrogenic_one_electron_density(1.0, n_radial=48)
-        _, charges = density_anchors(
-            case["rho_up"], case["grid_positions"], case["quadrature_weights"]
-        )
-        self.assertGreater(float(charges.sum()), 0.999)
-        self.assertLessEqual(float(charges.sum()), 1.0 + 1.0e-12)
-        self.assertTrue(torch.all(charges > 0.0))
 
-    def test_anchors_concentrate_where_the_density_is(self):
-        """The heaviest anchor sits within one cell of the nucleus.
+def _energy(model, system):
+    with torch.no_grad():
+        return float(model(**system).xc_energy)
 
-        Nothing tells the block where the nucleus is; the charge-weighted
-        centroid finds it because that is where the charge is.  This is how the
-        atom-centered inductive bias is recovered *without* assuming it.
-        """
 
-        case = hydrogenic_one_electron_density(1.0, n_radial=48)
-        anchors, charges = density_anchors(
-            case["rho_up"], case["grid_positions"], case["quadrature_weights"], cell_size=1.0
-        )
-        heaviest = anchors[int(charges.argmax())]
-        self.assertLess(float(torch.linalg.norm(heaviest)), 1.0)
+def _nonlocal_part(model, system):
+    """E with the block minus E without it: what the tests must actually move."""
 
-    def test_separated_fragments_get_disjoint_anchors(self):
-        """Two replicas 60 a0 apart give exactly twice the anchors."""
+    with torch.no_grad():
+        full = float(model(**system).xc_energy)
+        block, model.nonlocal_block = model.nonlocal_block, None
+        try:
+            local = float(model(**system).xc_energy)
+        finally:
+            model.nonlocal_block = block
+    return full - local
 
-        case = hydrogenic_one_electron_density(1.0, n_radial=48)
-        single, _ = density_anchors(
-            case["rho_up"], case["grid_positions"], case["quadrature_weights"]
-        )
-        shift = torch.tensor([0.0, 0.0, 60.0], dtype=torch.float64)
-        pair, charges = density_anchors(
-            torch.cat([case["rho_up"]] * 2),
-            torch.cat([case["grid_positions"], case["grid_positions"] + shift]),
-            torch.cat([case["quadrature_weights"]] * 2),
-        )
-        _, single_charges = density_anchors(
-            case["rho_up"], case["grid_positions"], case["quadrature_weights"]
-        )
-        self.assertEqual(pair.shape[0], 2 * single.shape[0])
-        # disjoint: the pair carries exactly twice what one replica carries
-        self.assertAlmostEqual(float(charges.sum()), 2.0 * float(single_charges.sum()), places=12)
 
-    def test_an_empty_system_produces_no_anchors_and_no_message(self):
-        case = hydrogenic_one_electron_density(1.0, n_radial=48)
-        empty = torch.zeros_like(case["rho_up"])
-        anchors, charges = density_anchors(
-            empty, case["grid_positions"], case["quadrature_weights"]
-        )
-        self.assertEqual(anchors.shape, (0, 3))
-        self.assertEqual(charges.shape, (0,))
+def _rotation(seed=0):
+    generator = torch.Generator().manual_seed(seed)
+    q, _ = torch.linalg.qr(torch.randn(3, 3, generator=generator, dtype=DTYPE))
+    return q
 
+
+class EuclideanInvarianceTests(unittest.TestCase):
+    def test_the_block_contributes_so_the_invariance_tests_mean_something(self):
+        model, system = _moderate(1), _molecule()
+        self.assertGreater(abs(_nonlocal_part(model, system)), 1.0e-5)
+
+    def test_translation_by_arbitrary_vectors_is_exact(self):
+        """The defect this block was written to remove: 5.8e-5 Eh on N2 before."""
+
+        model, system = _moderate(1), _molecule()
+        reference = _energy(model, system)
+        for shift in ((0.37, -1.29, 2.71), (0.5, 0.5, 0.5), (113.3, -57.1, 9.9)):
+            moved = dict(system)
+            moved["grid_positions"] = system["grid_positions"] + torch.tensor(shift, dtype=DTYPE)
+            self.assertLess(abs(_energy(model, moved) - reference), 1.0e-12 * abs(reference), shift)
+
+    def test_rotation_is_exact(self):
+        model, system = _moderate(2), _molecule(seed=1)
+        reference = _energy(model, system)
+        for seed in range(3):
+            rotation = _rotation(seed)
+            turned = dict(system)
+            turned["grid_positions"] = system["grid_positions"] @ rotation.T
+            turned["grad_rho_up"] = system["grad_rho_up"] @ rotation.T
+            turned["grad_rho_down"] = system["grad_rho_down"] @ rotation.T
+            self.assertLess(abs(_energy(model, turned) - reference), 1.0e-12 * abs(reference))
+
+    def test_the_order_of_the_grid_points_is_irrelevant(self):
+        model, system = _moderate(3), _molecule(seed=2)
+        permutation = torch.randperm(system["rho_up"].shape[0], generator=torch.Generator().manual_seed(4))
+        shuffled = {key: value[permutation] for key, value in system.items()}
+        self.assertLess(abs(_energy(model, shuffled) - _energy(model, system)),
+                        1.0e-12 * abs(_energy(model, system)))
+
+
+class LocalityTests(unittest.TestCase):
+    def test_size_consistency_is_exact_for_large_fragments(self):
+        for model in (_randomized("density", 4), _moderate(4)):
+            a = _molecule((0.0, 0.0, 0.0), n=1500, seed=5)
+            b = _molecule((40.0, -3.0, 1.0), n=1500, seed=6)
+            joined = {key: torch.cat([a[key], b[key]]) for key in a}
+            separate = _energy(model, a) + _energy(model, b)
+            self.assertLess(abs(_energy(model, joined) - separate), 1.0e-12 * abs(separate))
+
+    def test_blocking_and_culling_are_exact(self):
         torch.manual_seed(0)
-        block = DensityAnchoredNonlocalBlock(embedding_dim=16, latent_dim=8, n_kernels=3).double()
+        system = _molecule(n=1200, seed=7, extent=16.0)
+        rho = system["rho_up"] + system["rho_down"]
+        h = torch.randn(rho.shape[0], 16, dtype=DTYPE)
+        block = DensityAttentionBlock(embedding_dim=16).double()
         with torch.no_grad():
             for parameter in block.parameters():
-                parameter.copy_(torch.randn(parameter.shape, dtype=torch.float64) * 0.5)
-            message = block(
-                h=torch.randn(empty.shape[0], 16, dtype=torch.float64),
-                rho=empty,
-                grid_positions=case["grid_positions"],
-                quadrature_weights=case["quadrature_weights"],
-            )
-        self.assertEqual(float(message.abs().max()), 0.0)
-
-    def test_block_output_is_finite_and_zero_at_initialization(self):
-        case = hydrogenic_one_electron_density(1.0, n_radial=48)
-        torch.manual_seed(0)
-        block = DensityAnchoredNonlocalBlock(embedding_dim=16, latent_dim=8, n_kernels=3).double()
-        h = torch.randn(case["rho_up"].shape[0], 16, dtype=torch.float64)
-        arguments = dict(
-            h=h,
-            rho=case["rho_up"],
-            grid_positions=case["grid_positions"],
-            quadrature_weights=case["quadrature_weights"],
-        )
+                parameter.add_(0.3 * torch.randn(parameter.shape, dtype=DTYPE))
+        arguments = dict(h=h, rho=rho, grid_positions=system["grid_positions"],
+                         quadrature_weights=system["quadrature_weights"])
         with torch.no_grad():
-            self.assertEqual(float(block(**arguments).abs().max()), 0.0)
+            block.chunk_elements = 10**12           # one block, no culling
+            whole = block(**arguments)
+            block.chunk_elements = 50_000           # many small, culled blocks
+            culled = block(**arguments)
+        self.assertLess(float((whole - culled).abs().max()), 1.0e-12 * float(whole.abs().max()))
+
+    def test_the_envelope_is_twice_differentiable_at_the_cutoff(self):
+        cutoff = 4.0
+        u2 = torch.tensor([cutoff**2], dtype=DTYPE, requires_grad=True)
+        value = envelope(u2, cutoff)
+        (first,) = torch.autograd.grad(value.sum(), u2, create_graph=True)
+        (second,) = torch.autograd.grad(first.sum(), u2)
+        self.assertEqual(float(value), 0.0)
+        self.assertEqual(float(first), 0.0)
+        self.assertEqual(float(second), 0.0)
+
+
+class ContinuumLimitTests(unittest.TestCase):
+    def test_the_output_converges_as_the_grid_is_refined(self):
+        """The cell measure w_j n_j makes the sums quadratures of an integral."""
+
+        torch.manual_seed(0)
+        block = DensityAttentionBlock(embedding_dim=4).double()
+        with torch.no_grad():
             for parameter in block.parameters():
-                parameter.copy_(torch.randn(parameter.shape, dtype=torch.float64) * 0.5)
-            message = block(**arguments)
-        self.assertTrue(torch.all(torch.isfinite(message)))
+                parameter.add_(0.3 * torch.randn(parameter.shape, dtype=DTYPE))
+        probes = torch.tensor([[0.3, 0.1, -0.2], [1.1, -0.4, 0.6], [-0.8, 0.9, 0.2]], dtype=DTYPE)
+
+        def at_probes(n_radial):
+            case = hydrogenic_one_electron_density(1.0, n_radial=n_radial)
+            positions = torch.cat([case["grid_positions"], probes])
+            rho = torch.cat([case["rho_up"], (1.0 / math.pi) * torch.exp(-2.0 * probes.norm(dim=-1))])
+            weights = torch.cat([case["quadrature_weights"], torch.zeros(3, dtype=DTYPE)])
+            r = positions.norm(dim=-1, keepdim=True)
+            h = torch.cat([torch.exp(-r), positions / (1.0 + r)], dim=-1)   # smooth fields
+            with torch.no_grad():
+                return block(h=h, rho=rho, grid_positions=positions,
+                             quadrature_weights=weights, damping=torch.ones_like(rho))[-3:]
+
+        coarse, medium, fine = at_probes(24), at_probes(48), at_probes(96)
+        first = float((medium - coarse).abs().max())
+        second = float((fine - medium).abs().max())
+        self.assertGreater(first, 0.0)
+        self.assertLess(second, 0.5 * first)
 
 
-class DensityModeExactConditionTests(unittest.TestCase):
-    """Every exact condition must survive the new block."""
+class SmoothnessTests(unittest.TestCase):
+    def test_the_position_derivative_matches_finite_differences(self):
+        model, system = _moderate(5), _molecule(n=500, seed=8, extent=6.0)
+        positions = system["grid_positions"].clone().requires_grad_(True)
+        system_grad = dict(system, grid_positions=positions)
+        model(**system_grad).xc_energy.backward()
+        step = 1.0e-5
+        for index in (0, 123, 377):
+            for axis in range(3):
+                plus, minus = system["grid_positions"].clone(), system["grid_positions"].clone()
+                plus[index, axis] += step
+                minus[index, axis] -= step
+                numeric = (_energy(model, dict(system, grid_positions=plus))
+                           - _energy(model, dict(system, grid_positions=minus))) / (2.0 * step)
+                analytic = float(positions.grad[index, axis])
+                self.assertLess(abs(numeric - analytic), 1.0e-6 * max(1.0, abs(analytic)),
+                                (index, axis))
+
+
+class ExactConditionTests(unittest.TestCase):
+    """Every exact condition of the host functional must survive the block."""
 
     def test_one_electron_limit_is_still_structural(self):
         case = hydrogenic_one_electron_density(1.0, n_radial=48)
@@ -157,186 +239,73 @@ class DensityModeExactConditionTests(unittest.TestCase):
                 energy = float(_randomized("density", seed)(**case, v_hartree=potential).xc_energy)
                 errors.append(abs(energy + 0.3125))
         self.assertLess(max(errors), 1.0e-5)
-        # The residual seed dependence is the density tail, where tau and
-        # tau_unif both reach the eps floor so alpha returns 1, the
-        # one-electron indicator closes and the network is briefly live again.
-        # It is 4e-7 Eh against a 0.3125 Eh energy.
         self.assertLess(max(errors) - min(errors), 1.0e-6)
 
     def test_uniform_gas_limit_is_still_exact(self):
         for rs in (1.0, 2.0, 5.0):
             density = 3.0 / (4.0 * math.pi * rs**3)
             cell = uniform_gas_cell(density / 2.0, density / 2.0, n_side=5)
-            reference = float(
-                torch.sum(
-                    spin_lda_xc_energy_density(cell["rho_up"], cell["rho_down"])
-                    * cell["quadrature_weights"]
-                )
-            )
+            reference = float(torch.sum(
+                spin_lda_xc_energy_density(cell["rho_up"], cell["rho_down"])
+                * cell["quadrature_weights"]))
             arguments = dict(cell)
-            arguments["grid_positions"] = torch.randn(
-                cell["rho_up"].shape[0], 3, dtype=torch.float64
-            )
-            with torch.no_grad():
-                energy = float(_randomized("density", 0)(**arguments).xc_energy)
-            self.assertAlmostEqual(energy, reference, places=12)
-
-    def test_size_consistency_is_still_exact(self):
-        case = hydrogenic_one_electron_density(1.0, n_radial=48)
-        model = _randomized("density", 1)
-        shift = torch.tensor([0.0, 0.0, 80.0], dtype=torch.float64)
-        doubled = {key: torch.cat([value, value], dim=0) for key, value in case.items()}
-        doubled["grid_positions"] = torch.cat(
-            [case["grid_positions"], case["grid_positions"] + shift]
-        )
-        with torch.no_grad():
-            single = float(model(**case).xc_energy)
-            pair = float(model(**doubled).xc_energy)
-        self.assertLess(abs(pair - 2.0 * single), 1.0e-12)
+            arguments["grid_positions"] = torch.randn(cell["rho_up"].shape[0], 3, dtype=DTYPE)
+            self.assertAlmostEqual(_energy(_randomized("density", 0), arguments), reference, places=12)
 
     def test_the_block_needs_no_nuclear_information(self):
-        """`atom_positions` is never passed, so E_xc is a functional of n alone."""
-
         case = hydrogenic_one_electron_density(1.0, n_radial=48)
         model = _randomized("density", 2)
         with torch.no_grad():
             without = float(model(**case).xc_energy)
-            with_atoms = float(
-                model(**case, atom_positions=torch.zeros(1, 3, dtype=torch.float64)).xc_energy
-            )
+            with_atoms = float(model(**case, atom_positions=torch.zeros(1, 3, dtype=DTYPE)).xc_energy)
         self.assertEqual(without, with_atoms)
 
-
-def _molecule_like(center, n=1600, seed=0, extent=12.0):
-    """A diffuse blob spanning well over 512 occupied lattice vertices."""
-
-    generator = torch.Generator().manual_seed(seed)
-    centre = torch.tensor(center, dtype=torch.float64)
-    positions = torch.rand(n, 3, generator=generator, dtype=torch.float64) * extent - extent / 2 + centre
-    displacement = positions - centre
-    rho = 0.4 * torch.exp(-0.15 * displacement.pow(2).sum(-1))
-    gradient = -0.3 * displacement * rho.unsqueeze(-1)
-    uniform = 0.3 * (3.0 * math.pi**2) ** (2.0 / 3.0)
-    tau = 1.2 * uniform * rho.pow(5.0 / 3.0) + gradient.pow(2).sum(-1) / (8.0 * rho)
-    return {
-        "rho_up": rho / 2, "rho_down": rho / 2,
-        "grad_rho_up": gradient / 2, "grad_rho_down": gradient / 2,
-        "tau_up": tau / 2, "tau_down": tau / 2,
-        "grid_positions": positions,
-        "quadrature_weights": torch.full((n,), extent**3 / n, dtype=torch.float64),
-    }
-
-
-def _join(*systems):
-    return {key: torch.cat([system[key] for system in systems]) for key in systems[0]}
-
-
-class AnchorExactnessTests(unittest.TestCase):
-    """Properties the anchor construction must hold exactly, for any system size."""
-
-    def test_size_consistency_holds_beyond_the_old_512_anchor_cap(self):
-        """The cap ranked anchors globally; above it fragments interacted.
-
-        Measured before the fix: E[A+B] - E[A] - E[B] = -6.5e-5 Eh with each
-        fragment alone already over the cap.
-        """
-
-        model = _randomized("density", 4)
-        a = _molecule_like((0.0, 0.0, 0.0), seed=1)
-        b = _molecule_like((500.0, 0.0, 0.0), seed=2)
-        anchors, _ = density_anchors(
-            a["rho_up"] + a["rho_down"], a["grid_positions"], a["quadrature_weights"]
-        )
-        self.assertGreater(anchors.shape[0], 512)
+    def test_vacuum_gives_no_message_and_initialization_gives_none(self):
+        case = hydrogenic_one_electron_density(1.0, n_radial=48)
+        block = DensityAttentionBlock(embedding_dim=16).double()
+        h = torch.randn(case["rho_up"].shape[0], 16, dtype=DTYPE)
+        arguments = dict(h=h, rho=case["rho_up"], grid_positions=case["grid_positions"],
+                         quadrature_weights=case["quadrature_weights"])
         with torch.no_grad():
-            separate = float(model(**a).xc_energy) + float(model(**b).xc_energy)
-            together = float(model(**_join(a, b)).xc_energy)
-        self.assertLess(abs(together - separate), 1.0e-11 * abs(separate))
-
-    def test_the_energy_is_continuous_where_a_point_crosses_a_lattice_face(self):
-        """Hard cells made E jump when a grid point changed cell.
-
-        The energy is not translation invariant (see the module docstring), so
-        it has a genuine slope under rigid displacement and the test cannot ask
-        for zero change.  It asks instead that the change across a face be no
-        larger than the slope predicts: a step there, of any size, fails.
-        """
-
-        model = _moderate("density", 5)
-        system = _molecule_like((0.0, 0.0, 0.0), n=600, seed=3, extent=6.0)
-        charge = (system["rho_up"] + system["rho_down"]) * system["quadrature_weights"]
-        probe = int(torch.argmax(charge))
-        x = float(system["grid_positions"][probe, 0])
-
-        def energy(shift):
-            moved = dict(system)
-            moved["grid_positions"] = system["grid_positions"] + torch.tensor(
-                [shift, 0.0, 0.0], dtype=torch.float64
-            )
-            with torch.no_grad():
-                return float(model(**moved).xc_energy)
-
-        step = 1.0e-10
-        for face in (0.5, 1.0):          # B-spline switch and old cell face
-            crossing = face - (x % 1.0)
-            across = abs(energy(crossing + step) - energy(crossing - step))
-            # slope measured close by, away from the face
-            slope = abs(energy(crossing + 1.0e-3 + 1.0e-6) - energy(crossing + 1.0e-3 - 1.0e-6)) / 2.0e-6
-            self.assertLess(across, 10.0 * slope * 2.0 * step + 1.0e-13, f"face {face}")
-
-    def test_translation_by_a_lattice_vector_is_exact(self):
-        model = _randomized("density", 6)
-        system = _molecule_like((0.3, -0.2, 0.1), n=600, seed=4, extent=6.0)
-        moved = dict(system)
-        moved["grid_positions"] = system["grid_positions"] + torch.tensor(
-            [3.0, -2.0, 7.0], dtype=torch.float64
-        )
-        with torch.no_grad():
-            self.assertAlmostEqual(
-                float(model(**system).xc_energy), float(model(**moved).xc_energy), places=12
-            )
-
-    def test_spatial_culling_is_exact(self):
-        """Contracting each block against only the anchors in reach changes nothing."""
-
-        torch.manual_seed(0)
-        system = _join(
-            _molecule_like((0.0, 0.0, 0.0), n=800, seed=5),
-            _molecule_like((20.0, 0.0, 0.0), n=800, seed=6),
-        )
-        rho = system["rho_up"] + system["rho_down"]
-        h = torch.randn(rho.shape[0], 16, dtype=torch.float64)
-        block = DensityAnchoredNonlocalBlock(embedding_dim=16, latent_dim=8, n_kernels=3).double()
-        with torch.no_grad():
+            self.assertEqual(float(block(**arguments).abs().max()), 0.0)   # zero-init output
             for parameter in block.parameters():
-                parameter.copy_(torch.randn(parameter.shape, dtype=torch.float64) * 0.5)
-        arguments = dict(h=h, rho=rho, grid_positions=system["grid_positions"],
-                         quadrature_weights=system["quadrature_weights"])
-        with torch.no_grad():
-            block.chunk_elements = 10**12          # one block: no culling at all
-            whole = block(**arguments)
-            block.chunk_elements = 20_000          # many small blocks, culled
-            culled = block(**arguments)
-            block.cache_elements = 0               # and recomputed in the return pass
-            recomputed = block(**arguments)
-        scale = float(whole.abs().max())
-        self.assertLess(float((whole - culled).abs().max()), 1.0e-12 * scale)
-        self.assertLess(float((whole - recomputed).abs().max()), 1.0e-12 * scale)
+                parameter.add_(0.5 * torch.randn(parameter.shape, dtype=DTYPE))
+            empty = dict(arguments, rho=torch.zeros_like(case["rho_up"]))
+            self.assertEqual(float(block(**empty).abs().max()), 0.0)
+            self.assertTrue(torch.isfinite(block(**arguments)).all())
 
-    def test_anchors_are_differentiable_in_the_grid_positions(self):
-        """Grid-response forces need a finite, non-zero dE/dr_i through the block.
 
-        A smoke test: hard cells also passed it, through the kernel distances.
-        What hard cells broke is continuity of E itself, tested above.
-        """
+def _has_pyscf() -> bool:
+    try:
+        import pyscf  # noqa: F401
+    except Exception:
+        return False
+    return True
 
-        model = _moderate("density", 7)
-        system = _molecule_like((0.0, 0.0, 0.0), n=400, seed=8, extent=6.0)
-        positions = system["grid_positions"].clone().requires_grad_(True)
-        system["grid_positions"] = positions
-        model(**system).xc_energy.backward()
-        self.assertTrue(torch.isfinite(positions.grad).all())
-        self.assertGreater(float(positions.grad.abs().max()), 0.0)
+
+@unittest.skipUnless(_has_pyscf(), "PySCF is required")
+class RealGridTests(unittest.TestCase):
+    def test_a_translated_molecule_on_its_own_pyscf_grid_has_the_same_energy(self):
+        """Becke grids move with the atoms, so the whole calculation must too."""
+
+        from pyscf import dft, gto
+
+        from attn_dft.pyscf_interface import pyscf_mgga_grid_inputs
+
+        model = _moderate(6)
+        energies = []
+        for shift in (0.0, 0.437):
+            mol = gto.M(atom=f"N {shift} 0 0; N {shift} 0 1.0977", basis="sto-3g", verbose=0)
+            mf = dft.RKS(mol)
+            mf.xc = "lda"
+            mf.grids.level = 1
+            mf.kernel()
+            grid = pyscf_mgga_grid_inputs(mol, mf.grids, mf.make_rdm1())
+            inputs = {key: grid[key] for key in ("rho_up", "rho_down", "grad_rho_up",
+                                                  "grad_rho_down", "tau_up", "tau_down",
+                                                  "grid_positions", "quadrature_weights")}
+            energies.append(_energy(model, inputs))
+        self.assertLess(abs(energies[1] - energies[0]), 1.0e-9 * abs(energies[0]))
 
 
 if __name__ == "__main__":

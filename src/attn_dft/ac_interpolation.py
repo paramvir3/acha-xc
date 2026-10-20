@@ -475,7 +475,7 @@ class SemilocalACFunctional(nn.Module):
         from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
         from .dispersion import LearnedDampedDispersion
         from .lambda_curve import LAMBDA_HEADS
-        from .nonlocal_density import DensityAnchoredNonlocalBlock
+        from .nonlocal_density import DensityAttentionBlock
         from .radial_hole import LocalRadialHoleTransport, make_radial_hole_basis
 
         if nonlocal_mode not in {"attf", "density", "local"}:
@@ -570,12 +570,11 @@ class SemilocalACFunctional(nn.Module):
             if lambda_nodes > 0
             else None
         )
-        # "density" reads anchors derived from the density itself rather than
-        # nuclei, so E_xc remains a pure functional of n -- see
-        # attn_dft.nonlocal_density.  It is NOT the recommended mode: its
-        # lattice is fixed in space, so a rigid translation of the molecule
-        # changes E_xc (measured 0.04 kcal/mol over one lattice spacing on N2).
-        # "attf" is exactly translation and rotation invariant.
+        # "density" is local softmax attention over the electrons near each
+        # point, weighted by the electron count of each grid cell, so E_xc
+        # remains a pure functional of n -- see attn_dft.nonlocal_density.
+        # Both it and "attf" are exactly translation and rotation invariant
+        # and size consistent; "attf" is several times cheaper on a CPU.
         if nonlocal_mode == "attf":
             self.nonlocal_block = AtomCenteredFactorizedAttentionBlock(
                 embedding_dim=hidden_dim,
@@ -583,9 +582,8 @@ class SemilocalACFunctional(nn.Module):
                 cutoff=attention_cutoff,
             )
         elif nonlocal_mode == "density":
-            self.nonlocal_block = DensityAnchoredNonlocalBlock(
+            self.nonlocal_block = DensityAttentionBlock(
                 embedding_dim=hidden_dim,
-                latent_dim=max(8, hidden_dim // 2),
                 cutoff=attention_cutoff,
             )
         else:

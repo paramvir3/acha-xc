@@ -16,7 +16,7 @@ from .scf_training import (
     self_consistent_record,
     self_consistent_total_energy,
 )
-from .nonlocal_density import DensityAnchoredNonlocalBlock, density_anchors
+from .nonlocal_density import DensityAttentionBlock
 from .hartree import (
     hartree_potential_from_pyscf,
     hartree_energy,
@@ -135,8 +135,7 @@ __all__ = [
     "hartree_potential_from_pyscf",
     "LambdaCurveTransformer",
     "curve_from_descent",
-    "DensityAnchoredNonlocalBlock",
-    "density_anchors",
+    "DensityAttentionBlock",
     "interpolation_shape_from_endpoints",
     "sce_zero_point_energy_density",
     "hartree_energy",
