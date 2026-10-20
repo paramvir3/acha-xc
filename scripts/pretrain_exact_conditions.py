@@ -46,10 +46,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--nonlocal-mode", default="local", choices=["local", "attf", "density"])
     parser.add_argument("--attention-cutoff", default=4.0, type=float)
     parser.add_argument(
+        "--dispersion", action="store_true",
+        help="include the learned pairwise dispersion term (off by default); it "
+             "is part of the parameter set, so enable it here if Stage 2 is to "
+             "train it",
+    )
+    parser.add_argument(
         "--no-dispersion", action="store_true",
-        help="omit the dispersion term.  It contributes nothing to the one-atom "
-             "cases here, but it is part of the parameter set, so leave it on if "
-             "Stage 2 is to train it",
+        help="kept for old command lines; dispersion is off unless --dispersion",
     )
     parser.add_argument("--n-radial", default=48, type=int)
     parser.add_argument("--report-every", default=50, type=int)
@@ -71,7 +75,7 @@ def main() -> None:
             "n_coupling_nodes": args.coupling_nodes,
             "lambda_nodes": args.lambda_nodes,
             "lambda_head": args.lambda_head,
-            "use_dispersion": not args.no_dispersion,
+            "use_dispersion": args.dispersion and not args.no_dispersion,
         }
     )
     model = build_model(config).to(device=device, dtype=torch.float64)

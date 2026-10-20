@@ -22,7 +22,7 @@ averaged exchange-correlation hole -- in **relative coordinates**,
 
 spherically averaged in ``u``.  Every exact condition then becomes a *pointwise
 linear constraint* on a small coefficient vector, and the ``u`` integral is done
-analytically.  The result is ``O(N_grid K)`` with ``K ~ 12``, is manifestly size
+analytically.  The result is ``O(N_grid K)`` with ``K = 13``, is manifestly size
 consistent, needs no pair quadrature, and reduces **exactly** to LSDA when the
 inhomogeneity gate vanishes.
 
@@ -503,77 +503,6 @@ def semilocal_invariants(
         "kf_up": kf_up,
         "kf_down": kf_down,
     }
-
-
-# Exact second-order gradient coefficient of the exchange energy,
-# F_x = 1 + mu s^2 + O(s^4).  Kirzhnits / Antoniewicz-Kleinman.  SCAN and
-# PBEsol use this value; PBE deliberately uses 0.2195 instead, to recover the
-# LDA linear response rather than the gradient expansion.
-GRADIENT_EXPANSION_MU = 10.0 / 81.0
-# Lieb-Oxford bound on the *exchange* enhancement, F_x <= 1 + kappa.
-LIEB_OXFORD_KAPPA = 0.804
-# Width of the switch between the single-orbital and slowly-varying limits.
-ALPHA_SWITCH = 6.0
-
-
-def exchange_enhancement(
-    invariants: dict[str, torch.Tensor],
-    mu: float = GRADIENT_EXPANSION_MU,
-    kappa: float = LIEB_OXFORD_KAPPA,
-    switch: float = ALPHA_SWITCH,
-) -> torch.Tensor:
-    r"""Return :math:`F_x(s,\alpha)`, the target exchange enhancement.
-
-    Two exact limits are interpolated, which is the construction that gives
-    SCAN its accuracy and which this functional previously threw away: the
-    analytic prior reproduced LSDA and *nothing else*, so its enhancement
-    factor was flat in both :math:`s` and :math:`\alpha` (measured: 1.0011
-    everywhere) and every gradient correction had to be learned from data.
-
-    Slowly-varying limit (:math:`\alpha\to1`).  The exchange energy has an
-    exact second-order gradient expansion
-
-    .. math::  F_x = 1 + \mu s^2 + O(s^4),\qquad \mu=\tfrac{10}{81},
-
-    which is imposed through the bounded PBE form
-
-    .. math::
-
-        F_x^{\rm sv}(s)=1+\kappa-\frac{\kappa}{1+\mu s^2/\kappa} .
-
-    Expanding for small :math:`s` gives :math:`1+\mu s^2` exactly, and
-    :math:`F_x^{\rm sv}\to1+\kappa` as :math:`s\to\infty`, so the local
-    Lieb--Oxford bound holds for every gradient.
-
-    Single-orbital limit (:math:`\alpha\to0`).  Here the enhancement is the
-    universal constant :math:`F_1=\tfrac{80}{81}6^{-1/3}\pi^{2/3}` derived in
-    this work, and it must be **independent of** :math:`s`.  That is not a
-    stylistic choice: for a hydrogenic density
-    :math:`s=Z/k_F` diverges in the tail, so any :math:`s` dependence surviving
-    at :math:`\alpha=0` would destroy the exact one-electron energy.
-
-    The interpolation
-
-    .. math::
-
-        F_x(s,\alpha)=F_1\,g(\alpha)+F_x^{\rm sv}(s)\left[1-g(\alpha)\right],
-        \qquad g(\alpha)=e^{-c\alpha^2},
-
-    therefore returns :math:`F_1` at :math:`\alpha=0` with no :math:`s`
-    dependence, and :math:`F_x^{\rm sv}` once :math:`\alpha\gtrsim1`.  With
-    :math:`c=6`, :math:`g(1)=2.5\times10^{-3}`, so the residual admixture of
-    :math:`F_1` at a uniform density is :math:`0.04\%`; the uniform-gas limit
-    itself remains *exact* regardless, because the blend of
-    Eq. `uniform_blend` returns the LSDA anchor wherever
-    :math:`G(s,\alpha)=0`.
-    """
-
-    if mu <= 0.0 or kappa <= 0.0 or switch <= 0.0:
-        raise ValueError("mu, kappa and switch must be positive")
-    s2 = invariants["s"].pow(2)
-    slowly_varying = 1.0 + kappa - kappa / (1.0 + mu * s2 / kappa)
-    g = torch.exp(-switch * invariants["alpha"].pow(2))
-    return ONE_ELECTRON_ENHANCEMENT * g + slowly_varying * (1.0 - g)
 
 
 def one_electron_indicator(
@@ -1698,9 +1627,11 @@ class LocalRadialHoleTransport(nn.Module):
             # reason PW86 exchange was never used with LSDA correlation.
             #
             # Imposing the gradient expansion therefore requires a matched
-            # correlation enhancement, not an exchange one alone.  The
-            # machinery to deliver it is now in place -- see
-            # exchange_enhancement and the broadened shell family.
+            # correlation enhancement, not an exchange one alone, and it is not
+            # imposed: the second-order coefficient mu = 10/81 of the exchange
+            # gradient expansion is not an exact condition of this functional.
+            # The function that encoded the reverted target was removed as dead
+            # code; the broadened shell family it needed remains.
             target_moment = -ONE_ELECTRON_ENHANCEMENT * FERMI_ENERGY_MOMENT
             amplitude = torch.where(
                 direction_moment.abs() > 1.0e-12,
@@ -2160,13 +2091,13 @@ class LocalRadialHoleTransport(nn.Module):
             # that has bitten this code three times before, arriving by a fourth
             # route.  The softness is set by the magnitude of the bound itself,
             # so where the bound is zero there is nothing to smooth anyway.
-            active = total > VACUUM_DENSITY_FLOOR
+            occupied = total > VACUUM_DENSITY_FLOOR
             softness = 1.0e-4 * floor.abs()
-            safe = torch.where(active, softness, torch.ones_like(softness))
+            safe = torch.where(occupied, softness, torch.ones_like(softness))
             bounded = floor + torch.nn.functional.softplus(
                 (energy_density - floor) / safe
             ) * safe
-            energy_density = torch.where(active, bounded, energy_density)
+            energy_density = torch.where(occupied, bounded, energy_density)
         xc_energy = torch.sum(energy_density * quadrature_weights)
 
         coefficients = torch.stack([channels[c] for c in _CHANNELS], dim=-2)

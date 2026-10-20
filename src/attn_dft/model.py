@@ -61,7 +61,7 @@ class ACHARadialHoleFunctional(nn.Module):
         basis: RadialHoleBasis | None = None,
         enforce_lieb_oxford: bool = True,
         exchange_only: bool = False,
-        use_dispersion: bool = True,
+        use_dispersion: bool = False,
     ) -> None:
         super().__init__()
         if nonlocal_mode not in {"attf", "local"}:

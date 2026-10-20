@@ -9,7 +9,7 @@ radial basis with network-predicted per-point coefficients.
 In that representation every exact condition becomes a **pointwise linear
 constraint**, imposed by closed-form projections, and the integral over `u` is
 analytic — no pair quadrature, no softened Coulomb kernel, no Hartree
-subtraction. Cost is `O(N_grid · K)` with `K ≈ 12`.
+subtraction. Cost is `O(N_grid · K)` with `K = 13`.
 
 This is a trainable functional core, not a trained production functional.
 Accuracy claims require training on high-level reference data and held-out
@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 167 tests total.
+initialization. 194 tests total.
 
 | condition | residual |
 | --- | --- |

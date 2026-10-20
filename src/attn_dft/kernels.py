@@ -5,23 +5,12 @@ from __future__ import annotations
 import torch
 
 
-def pairwise_distances(x: torch.Tensor, y: torch.Tensor | None = None) -> torch.Tensor:
-    """Return Euclidean pairwise distances."""
-
-    if y is None:
-        y = x
-    delta = x.unsqueeze(-2) - y.unsqueeze(-3)
-    return torch.linalg.norm(delta, dim=-1)
-
-
-def exp_cubic_distance_kernel(distances: torch.Tensor, gamma: float = 0.5) -> torch.Tensor:
-    """2025 distance kernel ``exp(-gamma * d^3)``."""
-
-    return torch.exp(-gamma * distances.pow(3))
-
-
 def quintic_cutoff(distances: torch.Tensor, cutoff: float) -> torch.Tensor:
-    """Smooth envelope with value and first derivative vanishing at cutoff."""
+    r"""``1 - 10x^3 + 15x^4 - 6x^5`` with ``x = d/r_c``; zero beyond the cutoff.
+
+    :math:`f'=-30x^2(1-x)^2` and :math:`f''=-60x(1-x)(1-2x)`, so the value and
+    the first two derivatives vanish at the cutoff: the envelope is :math:`C^2`.
+    """
 
     x = torch.clamp(distances / cutoff, min=0.0, max=1.0)
     envelope = 1.0 - 10.0 * x.pow(3) + 15.0 * x.pow(4) - 6.0 * x.pow(5)

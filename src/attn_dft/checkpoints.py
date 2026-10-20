@@ -49,7 +49,10 @@ MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     "attention_cutoff": 4.0,
     "gate_scale": 4.0,
     "deviation_scale": None,
-    "use_dispersion": True,
+    # Off by default: the learned pairwise term is indexed by nuclear charge
+    # and position, so trained jointly on thermochemistry it can act as a
+    # bond-pair correction rather than a dispersion correction.
+    "use_dispersion": False,
     # semilocal-ac only
     "lambda_nodes": 0,
     "lambda_head": "transformer",
