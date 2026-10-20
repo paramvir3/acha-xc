@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 149 tests total.
+initialization. 167 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -357,6 +357,30 @@ and `W_0 = w_0`. Not clipping — the parametrization.
 The output is a *difference* of two quadratures on identical nodes, so the rule's
 error cancels identically and the uniform-gas limit stays exact in closed form.
 Cost: 3.56 → 6.69 µs/grid point.
+
+**Measured against an attention-free control.** Every token is a function of
+`(h, η)` at one grid point, so the attention can see nothing a network with
+`Q+1` outputs on `(h, η)` cannot. `--lambda-head mlp` keeps everything else
+identical and replaces only the token mixing. Three paired seeds, same protocol
+as the on-top ablation, held-out atomization MAE in kcal/mol:
+
+| | transformer | MLP control | transformer − MLP |
+| --- | --- | --- | --- |
+| held-out, best epoch | 40.63 ± 0.53 | 40.32 ± 0.79 | +0.31 ± 0.22 |
+| held-out, final epoch | 41.00 ± 0.54 | 40.69 ± 0.90 | +0.31 ± 0.22 |
+| head parameters | 11 074 | 6 602 | |
+| CPU time per run | 2217 s | 692 s | |
+
+The transformer wins in 0 of 3 seeds: a tie (t = 1.4) at 68% more parameters
+and 3.2× the training cost. Seven training reactions cannot exclude an
+advantage at scale, but on the data seen so far the attention over the coupling
+constant earns nothing. `experiments/ablate_lambda_head.py` reproduces it.
+
+Both arms sit near 40 kcal/mol, about twice the 22.79 of the on-top ablation
+above under the same protocol. That number predates the spin-resolved exchange
+and later changes; which of them moved it is not isolated. This revision's
+corrections are not the cause: from the same seed, the code before and after
+them gives 44.408 vs 44.411 kcal/mol after seven epochs.
 
 Full derivations, and the machine-learning architecture in full detail:
 [`docs/methods.tex`](docs/methods.tex).
