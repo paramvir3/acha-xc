@@ -370,7 +370,6 @@ def correlation_strength(
     exchange_energy_density: torch.Tensor,
     rho: torch.Tensor,
     calibration: str = "wigner",
-    eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
     r"""Dimensionless strong-correlation coordinate (idea 3).
 
@@ -395,8 +394,14 @@ def correlation_strength(
     """
 
     infinity = sce_energy_density(rho, calibration=calibration)
-    scale = torch.clamp(exchange_energy_density.abs(), min=eps)
-    eta = (exchange_energy_density - infinity) / scale
+    # A ratio of two energy densities, so it is scale free -- provided the
+    # denominator is not floored at an absolute value.  An earlier version used
+    # max(|w_0|, 1e-7), reached below n ~ 1e-5, which drove eta towards zero
+    # across every molecular tail.  In vacuum both vanish and eta is set to 0.
+    present = exchange_energy_density < 0.0
+    scale = torch.where(present, -exchange_energy_density, torch.ones_like(exchange_energy_density))
+    eta = torch.where(present, (exchange_energy_density - infinity) / scale,
+                      torch.zeros_like(exchange_energy_density))
     eta = torch.clamp(eta, min=0.0)
     return eta / (1.0 + eta)
 
@@ -487,7 +492,6 @@ def interpolation_shape_from_endpoints(
     w0: torch.Tensor,
     w_inf: torch.Tensor,
     w_inf_prime: torch.Tensor,
-    eps: float = 1.0e-30,
 ) -> torch.Tensor:
     r"""Fix the interpolation parameter :math:`a` from three exact endpoints.
 
@@ -521,7 +525,12 @@ def interpolation_shape_from_endpoints(
     correlate.
     """
 
+    # w'_inf is exactly zero in vacuum (screened_power), and the test is for
+    # that, not for an absolute threshold: an earlier caller passed 1e-7, which
+    # w'_inf = 1.535 n^{3/2} falls below at n ~ 5e-5, switching the three-point
+    # interpolation off across every molecular tail.
+    present = w_inf_prime > 0.0
     span = (w0 - w_inf).clamp(min=0.0)
-    safe = torch.where(w_inf_prime > eps, w_inf_prime, torch.ones_like(w_inf_prime))
-    ratio = torch.where(w_inf_prime > eps, span / safe, torch.zeros_like(span))
+    safe = torch.where(present, w_inf_prime, torch.ones_like(w_inf_prime))
+    ratio = torch.where(present, span / safe, torch.zeros_like(span))
     return ratio.pow(2)
