@@ -199,7 +199,8 @@ four parameter draws and three densities, from **4.7** before.
 Coefficients are assembled as `C = C_prior + G(s,α) · Π₀[ΔC_θ]`, where
 `Π₀ = I − Aᵀ(AAᵀ)⁻¹A` is the null-space projector — the neural term can never
 break a sum rule. `C_prior` is built so its energy density is exactly
-`e_x^Slater + n ε_c^PZ81`, which makes the uniform-gas limit an architectural
+`e_x^Slater + n ε_c^PW92` (Perdew–Wang 1992, matching libxc's `LDA_C_PW_MOD`
+to 4e-12), which makes the uniform-gas limit an architectural
 guarantee rather than a training outcome.
 
 ### One-electron exactness

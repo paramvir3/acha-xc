@@ -1811,7 +1811,7 @@ class LocalRadialHoleTransport(nn.Module):
 
         # In the exchange-only limit (lambda -> 0 of the adiabatic connection)
         # there is no opposite-spin hole and no cusp, and the anchor must be
-        # Slater exchange rather than LSDA: PZ81 correlation is not covariant
+        # Slater exchange rather than LSDA: PW92 correlation is not covariant
         # under n_gamma(r) = gamma^3 n(gamma r).  Restricting to the two
         # same-spin channels -- whose constraint rows and targets contain no
         # density at all -- is what makes E_x[n_gamma] = gamma E_x[n] exact.

@@ -29,7 +29,7 @@ from .dispersion import LearnedDampedDispersion
 from .energy import (
     VACUUM_DENSITY_FLOOR,
     XCResult,
-    lda_correlation_per_particle_pz81,
+    lda_correlation_per_particle_pw92,
     screened_power,
     spin_lda_exchange_energy_density,
     spin_lda_xc_energy_density,
@@ -199,7 +199,7 @@ __all__ = [
     "hydrogenic_one_electron_density",
     "inhomogeneity_gate",
     "iter_tae25_records",
-    "lda_correlation_per_particle_pz81",
+    "lda_correlation_per_particle_pw92",
     "make_acha_uks",
     "make_analytic_condition_cases",
     "make_radial_hole_basis",
