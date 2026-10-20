@@ -1677,7 +1677,8 @@ function class, and it mixes no information between grid points. Whether that
 parametrization trains better is an empirical question. The control is
 \texttt{LambdaCurveMLP}, which keeps the nodes, the softmax increments with a
 leftover, the zero-initialized gain and the difference against the analytic
-descent, and replaces only the token mixing by an MLP.
+descent, and replaces only the token mixing by an MLP; the comparison is
+reported in Sec.~\ref{sec:lambda_ablation}.
 
 \subsection{Why the output is a difference}
 
@@ -1708,6 +1709,53 @@ softmax accumulates to $1+2\times10^{-16}$, which would place $W_\lambda$ just
 below $w_\infty$. The cumulative sum is clamped to $[0,1]$; this is exact rather
 than approximate, since it restores a value the arithmetic was only able to
 leave by rounding.
+
+\subsection{Measured against the attention-free control}
+\label{sec:lambda_ablation}
+
+The comparison uses the protocol of Sec.~\ref{sec:ontop}: the CCSD(T)/cc-pVDZ
+set of \texttt{experiments/build\_mini\_tae.py}, seven reactions in training
+and H$_2$O, N$_2$ and C$_2$H$_2$ held out, three paired seeds and twenty epochs,
+with models identical except for the head. With the same seed every module
+built before the head is initialized identically, so the pairing is genuine.
+Two held-out errors are reported: the minimum over epochs, as in the earlier
+ablations, which selects on the held-out set and is optimistic, and the error
+at the last epoch, which does not. All in kcal/mol; arms are mean $\pm$
+standard deviation over seeds, differences are paired mean $\pm$ standard
+error.
+
+\begin{center}
+\begin{tabular}{lccc}
+\hline
+ & transformer & MLP control & transformer $-$ MLP \\
+\hline
+held-out, best epoch  & $40.63\pm0.53$ & $40.32\pm0.79$ & $+0.31\pm0.22$ \\
+held-out, final epoch & $41.00\pm0.54$ & $40.69\pm0.90$ & $+0.31\pm0.22$ \\
+training set          & $22.39\pm0.29$ & $22.25\pm0.44$ & $+0.14\pm0.09$ \\
+head parameters       & $11\,074$ & $6\,602$ & \\
+CPU time per run      & $2217$~s & $692$~s & \\
+\hline
+\end{tabular}
+\end{center}
+
+The transformer is better in none of the three seeds. The difference,
+$+0.31\pm0.22$~kcal/mol in favour of the control, is not significant
+($t=1.4$), so the result is a tie at $68\%$ more parameters and $3.2$ times the
+training cost. The test is small --- seven training reactions --- and does not
+exclude an advantage on a large dataset. What it establishes is narrower and
+still decisive for the present version: on the only data the functional has
+seen, attention over the coupling constant buys nothing that a network with
+the same outputs does not, which is what Sec.~\ref{sec:lambda_transformer}
+predicts from the structure of its tokens. The harness is
+\texttt{experiments/ablate\_lambda\_head.py}.
+
+Both arms sit near $40$~kcal/mol, about twice the $22.79$~kcal/mol reported for
+the learned arm of Sec.~\ref{sec:ontop} under the same protocol. That figure was
+obtained before the spin-resolved exchange of Sec.~\ref{sec:spin_scaling} and
+several later changes, and which of them moved it has not been isolated. The
+corrections of this revision are not the cause: trained from the same seed,
+the code before and after them follows the same trajectory, $44.408$ against
+$44.411$~kcal/mol after seven epochs, the longest the comparison ran.
 
 \section{Training}
 \label{sec:training}
@@ -1808,7 +1856,7 @@ analytic $-0.268053\,E_h$.
 \label{sec:verification}
 
 The implementation is tested at the equation level and at every seam between
-stages; the suite contains $165$ tests, including one that runs the documented
+stages; the suite contains $167$ tests, including one that runs the documented
 pipeline --- dataset construction, Stages~1--3 and evaluation --- end to end on
 a real PySCF dataset. Tests of the exact conditions deliberately randomize the parameters to a
 large scale, because those properties are claimed for \emph{every} parameter
