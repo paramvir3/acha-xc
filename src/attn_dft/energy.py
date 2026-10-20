@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import torch
 
-from .constants import DEFAULT_EPS, PI
+from .constants import PI
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,6 @@ def screened_power(
 def spin_lda_exchange_energy_density(
     rho_up: torch.Tensor,
     rho_down: torch.Tensor,
-    eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
     r"""Spin-resolved Slater exchange energy density used as a constraint.
 
@@ -67,7 +66,6 @@ def spin_lda_exchange_energy_density(
     vanishes exactly in vacuum -- see :func:`screened_power`.
     """
 
-    del eps  # the vacuum floor, not the log stabilizer, is what matters here
     spin_sum = screened_power(rho_up, 4.0 / 3.0) + screened_power(rho_down, 4.0 / 3.0)
     return -0.75 * (6.0 / PI) ** (1.0 / 3.0) * spin_sum
 
@@ -161,16 +159,14 @@ def lda_correlation_per_particle_pw92(
 def spin_lda_xc_energy_density(
     rho_up: torch.Tensor,
     rho_down: torch.Tensor,
-    eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
     r"""Spin-LSDA: Slater exchange plus Perdew--Wang 1992 correlation.
 
     Both terms vanish exactly in vacuum; see
-    :func:`lda_correlation_per_particle_pw92`.  ``eps`` is accepted for
-    interface compatibility and unused: no stabilizer enters either term.
+    :func:`lda_correlation_per_particle_pw92`.  No stabilizer enters either
+    term.
     """
 
-    del eps
     rho = rho_up + rho_down
     correlation = rho * lda_correlation_per_particle_pw92(rho_up, rho_down)
     return spin_lda_exchange_energy_density(rho_up, rho_down) + correlation

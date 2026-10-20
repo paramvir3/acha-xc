@@ -277,7 +277,7 @@ class ACInterpolationFunctional(nn.Module):
         if exchange_energy_density.shape != rho_up.shape:
             raise ValueError("exchange_energy_density must match the density grid")
         invariants = semilocal_invariants(
-            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
+            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down
         )
         rho = rho_up + rho_down
         w0 = exchange_energy_density
@@ -302,7 +302,7 @@ class ACInterpolationFunctional(nn.Module):
         # both bounds hold pointwise as well as globally.
         w_inf_eff = torch.minimum(w_inf_eff, w0)
 
-        eta = correlation_strength(w0, rho, calibration=self.sce_calibration, eps=self.eps)
+        eta = correlation_strength(w0, rho, calibration=self.sce_calibration)
         gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
 
         # Anchor: the value of Phi that reproduces LSDA exactly.  The span
@@ -310,10 +310,13 @@ class ACInterpolationFunctional(nn.Module):
         # the same (exact) answer, so the division is guarded and the anchor is
         # irrelevant there.
         span = w0 - w_inf_eff
-        lsda = spin_lda_xc_energy_density(rho_up, rho_down, eps=self.eps)
-        safe_span = torch.where(span.abs() > 1.0e-12, span, torch.ones_like(span))
+        lsda = spin_lda_xc_energy_density(rho_up, rho_down)
+        # span >= 0 by construction.  The test is span > 0, not an absolute
+        # threshold: span ~ n^{4/3}, and a fixed 1e-12 is reached below
+        # n ~ 1e-9, which made the anchor depend on the density scale.
+        safe_span = torch.where(span > 0.0, span, torch.ones_like(span))
         anchor = torch.where(
-            span.abs() > 1.0e-12,
+            span > 0.0,
             (lsda - w_inf_eff) / safe_span,
             torch.full_like(span, 0.5),
         ).clamp(1.0e-6, 1.0 - 1.0e-6)
@@ -640,7 +643,7 @@ class SemilocalACFunctional(nn.Module):
         w0 = exchange.xc_energy_density
 
         invariants = semilocal_invariants(
-            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
+            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down
         )
         rho = rho_up + rho_down
 
@@ -685,7 +688,7 @@ class SemilocalACFunctional(nn.Module):
         )
         w_inf_eff = torch.minimum(w0 + (1.0 - theta) * (w_inf - w0), w0)
 
-        eta = correlation_strength(w0, rho, calibration=self.sce_calibration, eps=self.eps)
+        eta = correlation_strength(w0, rho, calibration=self.sce_calibration)
         gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
 
         # Idea 2: the three-point (ISI-family) shape.  The interpolation
@@ -702,16 +705,19 @@ class SemilocalACFunctional(nn.Module):
         # anchored on the uniform-gas value so the LSDA limit stays exact, and
         # an inaccurate zero-point prefactor can therefore cost accuracy but
         # can never violate an exact condition.
-        w_inf_prime = sce_zero_point_energy_density(rho, eps=self.eps)
+        w_inf_prime = sce_zero_point_energy_density(rho)
         phi_isi = phi_from_shape(
-            interpolation_shape_from_endpoints(w0, w_inf, w_inf_prime, eps=self.eps)
+            interpolation_shape_from_endpoints(w0, w_inf, w_inf_prime)
         )
 
         span = w0 - w_inf_eff
-        lsda = spin_lda_xc_energy_density(rho_up, rho_down, eps=self.eps)
-        safe_span = torch.where(span.abs() > 1.0e-12, span, torch.ones_like(span))
+        lsda = spin_lda_xc_energy_density(rho_up, rho_down)
+        # span >= 0 by construction.  The test is span > 0, not an absolute
+        # threshold: span ~ n^{4/3}, and a fixed 1e-12 is reached below
+        # n ~ 1e-9, which made the anchor depend on the density scale.
+        safe_span = torch.where(span > 0.0, span, torch.ones_like(span))
         anchor = torch.where(
-            span.abs() > 1.0e-12,
+            span > 0.0,
             (lsda - w_inf_eff) / safe_span,
             torch.full_like(span, 0.5),
         ).clamp(1.0e-6, 1.0 - 1.0e-6)

@@ -369,6 +369,22 @@ def project_onto_constraint_null_space(
 # ----------------------------------------------------------------------
 # dimensionless descriptors
 # ----------------------------------------------------------------------
+def vacuum_floor(dtype: torch.dtype) -> float:
+    r"""The smallest density treated as occupied, in the working precision.
+
+    :data:`~attn_dft.energy.VACUUM_DENSITY_FLOOR` (``1e-30``) in float64.  In
+    float32 that is below where :math:`n^{5/3}` underflows, so the floor is
+    ``1e-20``: :math:`n^{5/3}=2\times10^{-34}` is representable and the
+    derivative :math:`\partial s/\partial n\sim s/n` stays below the float32
+    maximum.  Both are physical vacuum: the energy below them is
+    :math:`\lesssim n^{4/3}`, under :math:`10^{-26}`.
+    """
+
+    from .energy import VACUUM_DENSITY_FLOOR
+
+    return VACUUM_DENSITY_FLOOR if torch.finfo(dtype).bits > 32 else 1.0e-20
+
+
 def semilocal_invariants(
     rho_up: torch.Tensor,
     rho_down: torch.Tensor,
@@ -376,69 +392,116 @@ def semilocal_invariants(
     grad_rho_down: torch.Tensor,
     tau_up: torch.Tensor,
     tau_down: torch.Tensor,
-    eps: float = DEFAULT_EPS,
 ) -> dict[str, torch.Tensor]:
-    r"""Dimensionless meta-GGA invariants.
+    r"""Dimensionless meta-GGA invariants, exactly covariant under scaling.
 
-    Under the exchange scaling ``n_gamma(r) = gamma^3 n(gamma r)`` the reduced
-    gradient ``s``, the iso-orbital indicator ``alpha`` and the polarization
-    ``zeta`` are invariant, while ``r_s -> r_s/gamma``.  Consumers that must
-    respect exact uniform coordinate scaling of exchange therefore use
-    ``(s, alpha, zeta)`` only; ``r_s`` is reserved for correlation.
+    Under :math:`n_\gamma(\mathbf r)=\gamma^3n(\gamma\mathbf r)` the reduced
+    gradient :math:`s`, the iso-orbital indicator :math:`\alpha` and the
+    polarization :math:`\zeta` are invariant, while :math:`r_s\to r_s/\gamma`.
+    Consumers that must respect exact uniform coordinate scaling of exchange
+    use :math:`(s_\sigma,\alpha_\sigma)` only; :math:`r_s` is reserved for
+    correlation.
 
-    The polarization uses the standard convention ``zeta = (n_up - n_down)/n``.
+    With :math:`k_F=(3\pi^2n)^{1/3}`, :math:`k_{F\sigma}=(6\pi^2n_\sigma)^{1/3}`,
+    :math:`\tau_{\rm unif}=\tfrac3{10}(3\pi^2)^{2/3}n^{5/3}d_s(\zeta)`,
+    :math:`d_s=\tfrac12[(1+\zeta)^{5/3}+(1-\zeta)^{5/3}]` and
+    :math:`\tau_{\rm unif}^\sigma=\tfrac3{10}(6\pi^2)^{2/3}n_\sigma^{5/3}`,
+
+    .. math::
+
+        s=\frac{|\nabla n|}{2k_Fn},\qquad
+        \alpha=\frac{\tau}{\tau_{\rm unif}}-\frac53\frac{s^2}{d_s},\qquad
+        s_\sigma=\frac{|\nabla n_\sigma|}{2k_{F\sigma}n_\sigma},\qquad
+        \alpha_\sigma=\frac{\tau_\sigma}{\tau^\sigma_{\rm unif}}-\frac53s_\sigma^2 .
+
+    The forms for :math:`\alpha` are exact rewritings of
+    :math:`(\tau-\tau_W)/\tau_{\rm unif}`, since
+    :math:`\tau_W/\tau_{\rm unif}=\tfrac53s^2/d_s` identically.  Written as
+    ratios they never square a tiny gradient, so they hold in single precision
+    too.
+
+    Every ratio is evaluated on the true densities wherever they exceed the
+    vacuum floor of :func:`vacuum_floor`, and below it the invariants take their
+    uniform-gas values :math:`s=0`, :math:`\alpha=1`, which switch every learned
+    term off; the energy there is zero anyway.  An earlier version clamped the
+    densities, :math:`\tau` and :math:`\tau_{\rm unif}` at :math:`10^{-7}`.
+    Those are absolute scales, so the invariants were wrong wherever
+    :math:`\tau_{\rm unif}<10^{-7}` -- below :math:`n\approx10^{-5}`, across every
+    molecular tail -- and uniform scaling held only to :math:`4\times10^{-5}`.
+    In the tail of a one-electron density they made :math:`\alpha` tend to one
+    instead of zero, which reopened the network there and made the
+    one-electron energy depend on the parameters.
+
+    Precision.  In a one-orbital tail :math:`\alpha` is a difference of two
+    equal quantities of size :math:`\tau/\tau_{\rm unif}\propto n^{-2/3}`, so in
+    any algebraic form its absolute rounding error is about
+    :math:`\epsilon_{\rm mach}\tau/\tau_{\rm unif}`.  Measured on a hydrogenic
+    tail in float64: below :math:`4\times10^{-13}` for :math:`n>10^{-5}`,
+    :math:`4\times10^{-6}` for :math:`n>10^{-15}`, and of order one only near
+    :math:`n\sim10^{-23}`, where the energy density is below :math:`10^{-30}`.
+
+    The returned ``rho``, ``rho_up``, ``rho_down`` and the Fermi wavevectors are
+    floored at the vacuum floor, so a consumer may divide by them.
     """
 
-    rho = torch.clamp(rho_up + rho_down, min=eps)
-    rho_up_c = torch.clamp(rho_up, min=eps)
-    rho_down_c = torch.clamp(rho_down, min=eps)
-    zeta = torch.clamp((rho_up - rho_down) / rho, min=-1.0 + eps, max=1.0 - eps)
+    floor = vacuum_floor(rho_up.dtype)
+    total = rho_up + rho_down
+    occupied = total > floor
+    occupied_up, occupied_down = rho_up > floor, rho_down > floor
+    rho = torch.where(occupied, total, torch.full_like(total, floor))
+    up = torch.where(occupied_up, rho_up, torch.full_like(rho_up, floor))
+    down = torch.where(occupied_down, rho_down, torch.full_like(rho_down, floor))
+    zeta = torch.where(occupied, (rho_up - rho_down) / rho, torch.zeros_like(rho))
+    zeta = zeta.clamp(min=-1.0, max=1.0)
+
+    kf = (3.0 * PI**2 * rho).pow(1.0 / 3.0)
+    kf_up = (6.0 * PI**2 * up).pow(1.0 / 3.0)
+    kf_down = (6.0 * PI**2 * down).pow(1.0 / 3.0)
+
     grad_norm = torch.linalg.norm(grad_rho_up + grad_rho_down, dim=-1)
-    kf = torch.clamp((3.0 * PI**2 * rho).pow(1.0 / 3.0), min=eps)
-    tau_total = torch.clamp(tau_up + tau_down, min=eps)
-    tau_weizsacker = grad_norm.pow(2) / (8.0 * rho)
-    tau_uniform = (
-        0.3 * (6.0 * PI**2) ** (2.0 / 3.0) * (rho_up_c.pow(5.0 / 3.0) + rho_down_c.pow(5.0 / 3.0))
-    )
-    kf_up = torch.clamp((6.0 * PI**2 * rho_up_c).pow(1.0 / 3.0), min=eps)
-    kf_down = torch.clamp((6.0 * PI**2 * rho_down_c).pow(1.0 / 3.0), min=eps)
-    # Spin-resolved iso-orbital indicators.  Exchange is diagonal in spin, so a
-    # same-spin channel may only see its own spin's variables; the total-density
-    # alpha above mixes them and breaks the Oliver-Perdew relation.  For each
-    # channel separately,
-    #     tau_W^sigma   = |grad n_sigma|^2 / (8 n_sigma)
-    #     tau_unif^sigma = (3/10)(6 pi^2)^{2/3} n_sigma^{5/3}
-    #     alpha_sigma   = (tau_sigma - tau_W^sigma) / tau_unif^sigma
-    # These reduce correctly in both limits used elsewhere: alpha_sigma = 1 for
-    # a uniform density, and alpha_sigma = 0 whenever the channel holds a single
-    # orbital -- which covers a one-electron system and each channel of a
-    # two-electron singlet alike.
+    s = torch.where(occupied, grad_norm / (2.0 * kf * rho), torch.zeros_like(rho))
+    d_s = 0.5 * ((1.0 + zeta).pow(5.0 / 3.0) + (1.0 - zeta).pow(5.0 / 3.0))
+    tau_uniform = 0.3 * (3.0 * PI**2) ** (2.0 / 3.0) * rho.pow(5.0 / 3.0) * d_s
+    alpha = torch.where(
+        occupied,
+        (tau_up + tau_down) / tau_uniform - (5.0 / 3.0) * s.pow(2) / d_s,
+        torch.ones_like(rho),
+    ).clamp(min=0.0)
+
+    spin = {}
     uniform_scale = 0.3 * (6.0 * PI**2) ** (2.0 / 3.0)
-    spin_alpha = {}
-    for name, density, gradient, kinetic in (
-        ("alpha_up", rho_up_c, grad_rho_up, tau_up),
-        ("alpha_down", rho_down_c, grad_rho_down, tau_down),
+    for name, raw_grad, tau, density, kf_sigma, present in (
+        ("up", grad_rho_up, tau_up, up, kf_up, occupied_up),
+        ("down", grad_rho_down, tau_down, down, kf_down, occupied_down),
     ):
-        weizsacker = torch.linalg.norm(gradient, dim=-1).pow(2) / (8.0 * density)
-        uniform = torch.clamp(uniform_scale * density.pow(5.0 / 3.0), min=eps)
-        spin_alpha[name] = torch.clamp(
-            (torch.clamp(kinetic, min=eps) - weizsacker) / uniform, min=0.0
+        # Exchange is diagonal in spin, so a same-spin channel may only see its
+        # own spin's variables; using the total-density invariants there breaks
+        # the Oliver-Perdew relation.  alpha_sigma = 1 for a uniform density and
+        # 0 wherever the channel holds a single orbital -- a one-electron system
+        # and each channel of a two-electron singlet alike.
+        s_sigma = torch.where(
+            present,
+            torch.linalg.norm(raw_grad, dim=-1) / (2.0 * kf_sigma * density),
+            torch.zeros_like(density),
         )
+        alpha_sigma = torch.where(
+            present,
+            tau / (uniform_scale * density.pow(5.0 / 3.0)) - (5.0 / 3.0) * s_sigma.pow(2),
+            torch.ones_like(density),
+        ).clamp(min=0.0)
+        spin[f"s_{name}"] = s_sigma
+        spin[f"alpha_{name}"] = alpha_sigma
     return {
-        **spin_alpha,
+        **spin,
         "rho": rho,
-        "rho_up": rho_up_c,
-        "rho_down": rho_down_c,
+        "rho_up": up,
+        "rho_down": down,
         "zeta": zeta,
         "rs": (3.0 / (4.0 * PI * rho)).pow(1.0 / 3.0),
-        "s": grad_norm / (2.0 * kf * rho),
-        "alpha": torch.clamp(
-            (tau_total - tau_weizsacker) / torch.clamp(tau_uniform, min=eps), min=0.0
-        ),
+        "s": s,
+        "alpha": alpha,
         "kf_up": kf_up,
         "kf_down": kf_down,
-        "s_up": torch.linalg.norm(grad_rho_up, dim=-1) / (2.0 * kf_up * rho_up_c),
-        "s_down": torch.linalg.norm(grad_rho_down, dim=-1) / (2.0 * kf_down * rho_down_c),
     }
 
 
@@ -850,7 +913,6 @@ def smooth_lieb_oxford_bound(
     factor: float = LIEB_OXFORD_FACTOR,
     onset: float = 1.8,
     lower_onset: float = 0.2,
-    eps: float = DEFAULT_EPS,
 ) -> torch.Tensor:
     r"""Two-sided ``C^1`` cap on the XC enhancement factor.
 
@@ -895,7 +957,15 @@ def smooth_lieb_oxford_bound(
     # far-tail quadrature weights of an unbounded radial grid (up to 1e10 a_0^3)
     # that summed to -19 Ha for a hydrogen atom.
     lda = -0.75 * (3.0 / PI) ** (1.0 / 3.0) * screened_power(rho, 4.0 / 3.0)
-    enhancement = energy_density / torch.clamp(lda.abs(), min=eps) * torch.sign(lda)
+    # F = e / e_x^LDA wherever the reference is non-zero.  An earlier version
+    # divided by max(|e_x^LDA|, 1e-7): an absolute floor that is reached below
+    # n ~ 1e-5, so across every molecular tail F was underestimated by orders of
+    # magnitude, fell below lower_onset, and the cap REPLACED the exchange
+    # energy density there by ~0.074 e_x^LDA.  Where the reference vanishes the
+    # output does too, whatever F is set to.
+    occupied = lda < 0.0
+    safe = torch.where(occupied, lda, -torch.ones_like(lda))
+    enhancement = torch.where(occupied, energy_density / safe, torch.ones_like(lda))
     span = factor - onset
     capped_above = onset + span * torch.tanh((enhancement - onset) / span)
     # exp is evaluated on a clamped argument so the unused branch cannot overflow
@@ -1689,7 +1759,7 @@ class LocalRadialHoleTransport(nn.Module):
         if torch.any(rho_up < 0.0) or torch.any(rho_down < 0.0):
             raise ValueError("spin densities must be non-negative")
         invariants = semilocal_invariants(
-            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down, eps=self.eps
+            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down
         )
         gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
         # Everything the network controls must be switched off in a one-electron
@@ -1785,7 +1855,8 @@ class LocalRadialHoleTransport(nn.Module):
         # (measured: |C| ~ 4e4 at n_down = 1e-10), which poisons dE/dn_sigma in
         # exactly the spin-polarized systems the functional must handle.
         scale_os = torch.exp(bounded_log(self.opposite_scale_head, h_os))
-        kf_total = torch.clamp((3.0 * PI**2 * invariants["rho"]).pow(1.0 / 3.0), min=self.eps)
+        # invariants["rho"] is floored at the vacuum floor, so this is positive
+        kf_total = (3.0 * PI**2 * invariants["rho"]).pow(1.0 / 3.0)
         lam_os = scale_os / kf_total
 
         rho = invariants["rho"]
@@ -1817,10 +1888,10 @@ class LocalRadialHoleTransport(nn.Module):
         # density at all -- is what makes E_x[n_gamma] = gamma E_x[n] exact.
         if self.exchange_only:
             active = ("uu", "dd")
-            anchor = spin_lda_exchange_energy_density(rho_up, rho_down, eps=self.eps)
+            anchor = spin_lda_exchange_energy_density(rho_up, rho_down)
         else:
             active = _CHANNELS
-            anchor = spin_lda_xc_energy_density(rho_up, rho_down, eps=self.eps)
+            anchor = spin_lda_xc_energy_density(rho_up, rho_down)
 
         energy_args = (rho_up, rho_down, rho, lam_up, lam_down, lam_os)
         rho_lambda_cube = rho * lam_os.pow(3)
@@ -1980,10 +2051,10 @@ class LocalRadialHoleTransport(nn.Module):
         # mode the second bracket is absent and each remaining term is a
         # functional of one spin, so spin scaling holds to machine precision.
         slater_up = spin_lda_exchange_energy_density(
-            rho_up, torch.zeros_like(rho_down), eps=self.eps
+            rho_up, torch.zeros_like(rho_down)
         )
         slater_down = spin_lda_exchange_energy_density(
-            torch.zeros_like(rho_up), rho_down, eps=self.eps
+            torch.zeros_like(rho_up), rho_down
         )
         # The two same-spin terms, each a functional of its own spin alone.
         # Built once and used both here and by the per-spin Lieb-Oxford cap
@@ -1996,12 +2067,24 @@ class LocalRadialHoleTransport(nn.Module):
         energy_density = same_spin_terms[0][0] + same_spin_terms[1][0]
         if not self.exchange_only:
             correlation_anchor = anchor - (slater_up + slater_down)
-            energy_density = energy_density + (
+            # One-electron self-correlation freedom: E_c = 0 for any density
+            # with a single electron.  The blend alone leaks (1 - G) of the LSDA
+            # correlation, and at alpha = 0 G is only 1 - e^{-4(1+s^2)}:
+            # measured -0.023 mEh of spurious correlation in hydrogen.  The
+            # factor 1 - theta, with the sharp indicator below, is exactly 0
+            # where alpha = 0 and |zeta| = 1, and differs from 1 by less than
+            # 4e-44 at alpha = 1, so the uniform-gas limit is untouched in
+            # double precision; a two-electron singlet (zeta = 0) keeps its
+            # correlation, since there theta ~ e^{-100}.
+            self_correlation_free = 1.0 - one_electron_indicator(
+                invariants, alpha_width=0.1, polarization_width=0.1
+            )
+            energy_density = energy_density + self_correlation_free * (
                 gate * hole_terms["os"] + (1.0 - gate) * correlation_anchor
             )
-        # Vacuum contributes nothing to E_xc, so say so exactly.  Every
-        # semilocal invariant is built from a density clamped at `eps`, which
-        # leaves a small but nonzero energy density in empty space; on a radial
+        # Vacuum contributes nothing to E_xc, so say so exactly.  The semilocal
+        # invariants take finite placeholder values there, which would otherwise
+        # leave a small but nonzero energy density in empty space; on a radial
         # grid whose outermost cells have volumes of order 1e11 a_0^3 that is
         # not negligible, and it is the mechanism behind every vacuum leak this
         # functional has had.  Masking on the *raw* density removes the whole
@@ -2042,7 +2125,7 @@ class LocalRadialHoleTransport(nn.Module):
             # bound whenever zeta != 0: at zeta = 1 it admitted F_x = 2.79
             # against unpolarized LDA, where the theorem allows 2.215.
             capped = [
-                smooth_lieb_oxford_bound(term, density, eps=self.eps)
+                smooth_lieb_oxford_bound(term, density)
                 for term, density in same_spin_terms
             ]
             energy_density = capped[0] + capped[1]
@@ -2055,9 +2138,7 @@ class LocalRadialHoleTransport(nn.Module):
             # constant energy density F_lo/e * e_x^LDA(eps) = -2.5e-11, which is
             # invisible on a normal grid and worth -19 Ha on a radial grid whose
             # tail cells have volumes of order 1e11 a_0^3.
-            energy_density = smooth_lieb_oxford_bound(
-                energy_density, rho_up + rho_down, eps=self.eps
-            )
+            energy_density = smooth_lieb_oxford_bound(energy_density, rho_up + rho_down)
         if self.enforce_sce_bound and not self.exchange_only:
             # Idea 2: the *density-resolved* form of the Lieb-Oxford bound.
             # Since dW_lambda/dlambda <= 0, every W_lambda exceeds W_infty and

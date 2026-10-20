@@ -135,10 +135,10 @@ class FractionalChargeTests(unittest.TestCase):
                     energy = float(_randomized(seed)(**case, v_hartree=potential).xc_energy)
                     errors.append(abs(energy + 5.0 * atomic_number / 16.0))
             self.assertLess(max(errors), 1.0e-5)
-            # The residual seed dependence is the density tail, where alpha
-            # returns to 1 at the eps floor, theta drops below one and the
-            # endpoints no longer coincide, so the learned anchor mixing acts.
-            self.assertLess(max(errors) - min(errors), 1.0e-6)
+            # Independent of the parameters to rounding.  It used not to be: an
+            # absolute 1e-7 floor on tau and tau_unif made alpha return to 1 in
+            # the tail, which reopened the network there.
+            self.assertLess(max(errors) - min(errors), 1.0e-13)
 
     def test_uniform_gas_limit_survives_an_absurd_potential(self):
         r"""LSDA must be returned exactly even for a huge ``v_H``.

@@ -30,13 +30,14 @@ initialization. 167 tests total.
 | coupling-averaged cusp ratio | `≤ 9e-15` |
 | **pair-density positivity `g(r,u) ≥ 0`** | `≥ -1e-14` |
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
-| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `3e-16` rel.; `4e-5` on a hydrogenic density with its tail (absolute floors in the tail, not the Lieb–Oxford cap) |
+| exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `≤ 1e-14` rel., including a hydrogenic density's tail |
 | local Lieb–Oxford per spin, `e_σ ≥ −C_LO n_σ^{4/3}` | enforced; implies the total bound at every `ζ` |
 | single precision | float32 agrees with float64 to `1e-4` rel. with active heads |
 | spin-label symmetry | `0` |
 | **spin scaling `E_x[n↑,n↓] = ½(E_x[2n↑]+E_x[2n↓])`** | `≤ 1.7e-16` rel. |
 | **fractional charge `E_xc[f·n_1s] = -f²·5Z/16`** | `0.003 mEh` with `v_hartree` (`46 mEh` without) |
-| **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.11 mEh` (functional, not quadrature); spread over parameter draws `6e-7 mEh` |
+| **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.125 mEh` (functional, grid-converged); independent of the parameters to rounding |
+| **one-electron correlation `E_c[n_1s] = 0`** | `≤ 1e-14` rel. |
 | **AC bounds `w_∞ ≤ e_xc ≤ w_0`** | `≥ 0` pointwise |
 | **vacuum contributes nothing to `E_xc`** | `≤ 1e-12 Eh` |
 | local Lieb–Oxford `0 ≤ F_xc ≤ 2.215` | enforced (two-sided C¹ cap) |
@@ -229,22 +230,28 @@ On the hydrogen 1s density (exact = −5/16 Eh):
 | functional | error |
 | --- | --- |
 | SCAN, TPSS | 0.00 mEh (exact by construction) |
-| **ACHA-XC** (hole) | **0.11 mEh** |
-| **ACHA-XC** (AC) | **0.13 mEh** |
+| **ACHA-XC** (hole and AC) | **0.125 mEh** |
 | PBE | 0.58 mEh |
 | M06-L | −3.55 mEh |
 | LDA | 22.3 mEh |
 
-The 0.11 mEh is **functional** error, not quadrature. Refining the grid from 240
-to 1920 points leaves it at 0.110, 0.115, 0.114, 0.114 mEh while the analytic
-Slater reference converges to 0.0000 on the same grids — it plateaus.
+The 0.125 mEh is **functional** error, not quadrature: it is 0.1252 mEh on
+radial grids of 240, 480, 960 and 1920 points alike, while the analytic Slater
+reference converges to 0.0000. And it is **structural**: randomizing every
+parameter leaves it unchanged to rounding. The construction fixes the hole's
+energy *moment* exactly, and the residual is what the finite radial basis leaves
+once that moment is imposed along a null-space direction subject to positivity.
 
-What *is* structural is the parameter independence: randomizing every parameter
-moves the answer by **6e-7 mEh**. The functional returns the same value whatever
-it is trained to; that value simply sits 0.11 mEh from `-5Z/16`. The
-construction fixes the hole's energy *moment* exactly, and the residual is what
-the finite radial basis leaves once that moment is imposed along a null-space
-direction subject to positivity.
+Both used to be weaker. The semilocal invariants were computed with densities,
+`τ` and `τ_unif` clamped at `1e-7` — absolute scales, reached below `n ≈ 1e-5`
+in every tail — so `α` tended to 1 instead of 0 there and reopened the network
+(spread up to 3e-4 mEh between draws, 5.7e-3 between grids), the Lieb–Oxford cap
+replaced the tail exchange by `0.074 e_x^LDA`, and uniform scaling held to 4e-5.
+They are now exact ratios, `α = τ/τ_unif − (5/3) s²/d_s(ζ)`, on the true
+densities down to a precision-dependent vacuum floor. The hole model also leaked
+`(1 − G)` of the LSDA correlation into one-electron densities (−0.023 mEh in H);
+its correlation is now multiplied by `1 − θ`, exactly zero for one electron and
+`< 4e-44` from one at the uniform gas.
 
 ### Fractional charge: broken semilocally, repaired by `v_H`
 

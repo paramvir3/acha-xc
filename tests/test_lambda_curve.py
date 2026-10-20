@@ -184,9 +184,8 @@ class LambdaResolvedFunctionalTests(unittest.TestCase):
                 )
                 errors.append(abs(energy + 0.3125))
         self.assertLess(max(errors), 1.0e-5)
-        # residual seed dependence is the density tail, where alpha returns to
-        # 1 at the eps floor and the one-electron gate briefly reopens
-        self.assertLess(max(errors) - min(errors), 1.0e-6)
+        # independent of the parameters to rounding (see test_scale_free_invariants)
+        self.assertLess(max(errors) - min(errors), 1.0e-13)
 
     def test_bounds_and_negativity_hold_on_an_inhomogeneous_case(self):
         torch.manual_seed(5)

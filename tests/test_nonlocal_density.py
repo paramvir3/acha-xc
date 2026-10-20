@@ -239,7 +239,7 @@ class ExactConditionTests(unittest.TestCase):
                 energy = float(_randomized("density", seed)(**case, v_hartree=potential).xc_energy)
                 errors.append(abs(energy + 0.3125))
         self.assertLess(max(errors), 1.0e-5)
-        self.assertLess(max(errors) - min(errors), 1.0e-6)
+        self.assertLess(max(errors) - min(errors), 1.0e-13)
 
     def test_uniform_gas_limit_is_still_exact(self):
         for rs in (1.0, 2.0, 5.0):

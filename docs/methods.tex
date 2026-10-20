@@ -1884,45 +1884,62 @@ Pauli on-top, Eq.~\eqref{eq:pauli_rule} & $\le1\times10^{-11}$ \\
 cusp ratio, Eq.~\eqref{eq:cusp_rule} & $\le9\times10^{-15}$ \\
 positivity, Eq.~\eqref{eq:positivity} & $\ge-1\times10^{-14}$ \\
 on-top bound, Eq.~\eqref{eq:on_top_bound} & satisfied \\
-exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $3\times10^{-16}$ rel. \\
-\quad hydrogenic density with its tail & $4\times10^{-5}$ rel. \\
+exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $\le10^{-14}$ rel. \\
+\quad hydrogenic density with its tail & $\le10^{-14}$ rel. \\
 local Lieb--Oxford, per spin, Eq.~\eqref{eq:spin_lo} & enforced \\
 spin-label symmetry & $0$ \\
 spin scaling, Eq.~\eqref{eq:oliver_perdew} & $\le1.7\times10^{-16}$ rel. \\
 $e_{\rm xc}\le0$ & satisfied \\
-one-electron energy, Eq.~\eqref{eq:one_electron_target} & $0.11$~m$E_h$ \\
-\quad spread over parameter draws & $6\times10^{-7}$~m$E_h$ \\
+one-electron energy, Eq.~\eqref{eq:one_electron_target} & $0.125$~m$E_h$ \\
+\quad spread over parameter draws & $\le10^{-11}$~m$E_h$ \\
+one-electron correlation & $\le10^{-14}$ rel. \\
 AC bounds, Eq.~\eqref{eq:ac_bounds} & $\ge0$ pointwise \\
 vacuum contribution to $E_{\rm xc}$ & $\le10^{-12}\,E_h$ \\
 \hline
 \end{tabular}
 \end{center}
 
-The one-electron residual deserves comment, and an earlier version of this
-manuscript described it incorrectly. It is \emph{not} quadrature error.
-Refining the radial grid from $240$ to $1920$ points leaves it at
-$0.110$, $0.115$, $0.114$ and $0.114$~m$E_h$ while the analytic Slater
-reference converges to $0.0000$~m$E_h$ on the same grids; the residual
-plateaus and is therefore functional.
+The one-electron residual deserves comment, and earlier versions of this
+manuscript described it incorrectly twice. It is \emph{not} quadrature error:
+on radial grids of $240$, $480$, $960$ and $1920$ points it is
+$0.1252$~m$E_h$ on every one, while the analytic Slater reference converges to
+$0.0000$~m$E_h$. And it does not depend on the parameters at all: drawing every
+parameter from $\mathcal N(0,1.5^2)$ leaves the hydrogen energy unchanged to
+rounding, for the hole and the adiabatic-connection functional alike, which
+now give the same value. The construction of Sec.~\ref{sec:one_electron} fixes
+the energy \emph{moment} of the hole exactly; the residual is what the finite
+radial basis leaves when that moment is imposed through a null-space direction
+subject to positivity.
 
-The scaling residual of $4\times10^{-5}$ on a hydrogenic density is likewise
-not quadrature. It comes from the absolute numerical floors applied in the
-density tail --- the stabilizers on the semilocal invariants and on the
-reference of the Lieb--Oxford cap --- which do not transform under
-$n\to\gamma^3n(\gamma\rr)$. It is $2\times10^{-5}$ with the cap switched off,
-so the cap is not its cause, and it is $3\times10^{-16}$ on densities that stay
-above the floors.
+Both statements used to be weaker, for one reason. The semilocal invariants
+were computed with densities, $\tau$ and $\tau_{\rm unif}$ clamped at
+$10^{-7}$, and the Lieb--Oxford cap divided by $\max(\abs{e_x^{\rm LDA}},10^{-7})$.
+Those are absolute scales, reached below $n\approx10^{-5}$ across every
+molecular tail. There $\alpha$ tended to one instead of zero, which reopened
+the network in the tail of a one-electron density, so the hydrogen energy
+moved by up to $3\times10^{-4}$~m$E_h$ between parameter draws and by
+$5.7\times10^{-3}$~m$E_h$ between grids; the cap mistook the tail exchange for a
+vanishing enhancement and replaced it by about $0.074\,e_x^{\rm LDA}$; and
+uniform scaling held to $4\times10^{-5}$ rather than to rounding. The
+invariants are now written as exact ratios,
+$\alpha=\tau/\tau_{\rm unif}-\tfrac53s^2/d_s(\zeta)$ with
+$d_s=\tfrac12[(1+\zeta)^{5/3}+(1-\zeta)^{5/3}]$, evaluated on the true densities
+down to a vacuum floor set by the working precision. In a one-orbital tail
+$\alpha$ is a difference of two equal quantities of size
+$\tau/\tau_{\rm unif}\propto n^{-2/3}$, so its absolute rounding error is about
+$\epsilon_{\rm mach}\tau/\tau_{\rm unif}$: below $4\times10^{-6}$ for
+$n>10^{-15}$, and of order one only near $n\sim10^{-23}$, where the energy
+density is under $10^{-30}$.
 
-What \emph{is} structural is the second row. Drawing every parameter from
-$\mathcal N(0,1.5^2)$ moves the hydrogen energy by $6\times10^{-7}$~m$E_h$, so
-the value the functional returns does not depend on training --- it simply
-converges to a point $0.11$~m$E_h$ from $-5Z/16$ rather than to $-5Z/16$
-itself. The construction of Sec.~\ref{sec:one_electron} fixes the energy
-\emph{moment} of the hole exactly; the residual is what the finite radial basis
-leaves when that moment is imposed through a null-space direction subject to
-positivity. The adiabatic-connection functional gives $0.13$~m$E_h$ with a
-spread of $3\times10^{-4}$~m$E_h$, the larger spread reflecting the extra
-interpolation field.
+The hole model had a second, physical defect in the same place. Its
+correlation was blended as $Ge^{\rm os}+(1-G)e_c^{\rm LSDA}$, and for a
+one-electron density $1-G=e^{-4(1+s^2)}$ is small but not zero, so hydrogen
+acquired $-0.023$~m$E_h$ of correlation. A one-electron density has none. The
+blend is now multiplied by $1-\theta$, with
+$\theta=e^{-(\alpha/0.1)^2}e^{-((1-\abs\zeta)/0.1)^2}$: exactly one where
+$\alpha=0$ and $\abs\zeta=1$, below $4\times10^{-44}$ at $\alpha=1$, so the
+uniform-gas limit is untouched in double precision, and $e^{-100}$ for a
+two-electron singlet, which keeps its correlation.
 
 On the same grid, and against the exact $-5Z/16$:
 
@@ -1933,8 +1950,8 @@ functional & $E_{\rm xc}$ ($E_h$) & error (m$E_h$) \\
 \hline
 TPSS~\cite{TPSS2003}        & $-0.312500$ & $0.00$ \\
 SCAN~\cite{SCAN2015}        & $-0.312499$ & $0.00$ \\
-this work, hole             & $-0.312385$ & $0.11$ \\
-this work, semilocal AC     & $-0.312369$ & $0.13$ \\
+this work, hole             & $-0.312375$ & $0.125$ \\
+this work, semilocal AC     & $-0.312375$ & $0.125$ \\
 PBE~\cite{PBE1996}          & $-0.311917$ & $0.58$ \\
 M06-L                       & $-0.316052$ & $-3.55$ \\
 LSDA                        & $-0.290180$ & $22.32$ \\
@@ -1943,7 +1960,7 @@ LSDA                        & $-0.290180$ & $22.32$ \\
 \end{center}
 
 SCAN and TPSS are exact for this density by construction; this functional is
-constructed to be, and misses by the $0.11$~m$E_h$ discussed above. PBE, M06-L
+constructed to be, and misses by the $0.125$~m$E_h$ discussed above. PBE, M06-L
 and LSDA are not. The comparison shows only that the
 construction of Sec.~\ref{sec:one_electron} works, not that the functional is
 accurate for chemistry, which is untested.
