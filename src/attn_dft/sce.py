@@ -59,7 +59,7 @@ import math
 
 import torch
 
-from .constants import DEFAULT_EPS, PI
+from .constants import PI
 from .energy import VACUUM_DENSITY_FLOOR, screened_power
 
 #: ``-(9/10)(4 pi/3)^(1/3)``: the point-charge-plus coefficient of ``n^(4/3)``.
@@ -111,10 +111,15 @@ def sce_energy_density(
     return -coefficient * screened_power(rho, 4.0 / 3.0)
 
 
-def sce_hole_radius(rho: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.Tensor:
-    r"""Radius of the fully depleted SCE hole, ``R = r_s = (3/4 pi n)^{1/3}``."""
+def sce_hole_radius(rho: torch.Tensor, floor: float = VACUUM_DENSITY_FLOOR) -> torch.Tensor:
+    r"""Radius of the fully depleted SCE hole, ``R = r_s = (3/4 pi n)^{1/3}``.
 
-    return (3.0 / (4.0 * PI * torch.clamp(rho, min=eps))).pow(1.0 / 3.0)
+    The density is floored at the vacuum floor only, so ``R`` is the true
+    Wigner--Seitz radius across the whole tail; an earlier 1e-7 floor capped it
+    at 13.4 bohr.
+    """
+
+    return (3.0 / (4.0 * PI * torch.clamp(rho, min=floor))).pow(1.0 / 3.0)
 
 
 def sce_pair_factor(rho: torch.Tensor, u: torch.Tensor, sharpness: float = 12.0) -> torch.Tensor:
@@ -384,10 +389,14 @@ def correlation_strength(
     ``(r_s, zeta, s, alpha)`` carries this information, because it requires
     knowing :math:`w_\infty`.
 
-    For the uniform gas :math:`w_0=-0.4582/r_s` and
-    :math:`w_\infty=-0.8959/r_s` per electron, so ``eta -> 0.955`` at every
-    density; the coordinate becomes informative only away from uniformity,
-    where the exchange energy density departs from its LDA value.
+    For the uniform gas, per electron, :math:`w_\infty=-0.89593/r_s` with the
+    Wigner calibration and :math:`w_0=-0.45817\,\phi(\zeta)/r_s`, with
+    :math:`\phi=\tfrac12[(1+\zeta)^{4/3}+(1-\zeta)^{4/3}]`.  So :math:`\eta` is
+    independent of the density -- it is exactly scale invariant -- and depends
+    only on the polarization: :math:`\eta=0.9555` unpolarized and
+    :math:`0.5521` fully polarized (mapped values 0.4886 and 0.3557).  It
+    becomes informative away from uniformity, where the exchange energy
+    density departs from its LDA value.
 
     Returned mapped into ``[0,1)`` as ``eta/(1+eta)`` so that it is bounded like
     every other descriptor.
@@ -414,7 +423,7 @@ ZERO_POINT_COEFFICIENT = 0.75 * (4.0 * PI / 3.0) ** 0.5
 def sce_zero_point_energy_density(
     rho: torch.Tensor,
     coefficient: float = ZERO_POINT_COEFFICIENT,
-    eps: float = 1.0e-30,
+    floor: float = 1.0e-30,
 ) -> torch.Tensor:
     r"""Return :math:`w_\infty'`, the leading correction to the SCE limit.
 
@@ -485,7 +494,7 @@ def sce_zero_point_energy_density(
 
     if coefficient < 0.0:
         raise ValueError("the zero-point coefficient must be non-negative")
-    return coefficient * screened_power(rho, 1.5, floor=eps)
+    return coefficient * screened_power(rho, 1.5, floor=floor)
 
 
 def interpolation_shape_from_endpoints(

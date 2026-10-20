@@ -284,8 +284,11 @@ with $\mu=\beta/2$, $b=\beta^3/(8\pi)$ and $b'=-\beta^4/(8\pi)$. These are the
 only family with a nonvanishing derivative at the origin, so they are what
 carries the cusp condition.
 
-The default basis uses one Fermi element, four Gaussians, four shell Gaussians
-and three Slater elements, with exponents on geometric grids; $K=12$.
+The default basis uses one Fermi element, four Gaussians, five shell Gaussians
+and three Slater elements, with exponents on geometric grids; $K=13$. The fifth
+shell Gaussian, and the extension of the shell exponents down to $0.02$, give
+the null space a direction broad enough to carry the one-electron enhancement
+of Sec.~\ref{sec:one_electron} within the positivity constraint.
 
 \section{Exact conditions as linear equalities}
 \label{sec:equalities}
@@ -1866,7 +1869,7 @@ analytic $-0.268053\,E_h$.
 \label{sec:verification}
 
 The implementation is tested at the equation level and at every seam between
-stages; the suite contains $167$ tests, including one that runs the documented
+stages; the suite contains $194$ tests, including one that runs the documented
 pipeline --- dataset construction, Stages~1--3 and evaluation --- end to end on
 a real PySCF dataset. Tests of the exact conditions deliberately randomize the parameters to a
 large scale, because those properties are claimed for \emph{every} parameter
@@ -2479,10 +2482,14 @@ largest advantage over enhancement-factor functionals.
 
 The spherical average in $u$ is exact for the energy but discards the angular
 structure of the hole, which is not recoverable for other properties. The
-completeness of the $K=12$ basis is asserted, not demonstrated; a convergence
+completeness of the $K=13$ basis is asserted, not demonstrated; a convergence
 study in $K$ is required. The nonlocal context is strictly local within $r_c$,
 so genuinely long-range correlation is not described by the hole and is left to
-a separate dispersion term, which remains minimal. The positivity line search
+a separate dispersion term. The one provided is a learned pairwise
+$-C_6/(r^6+r_0^6)$ indexed by nuclear charge, and it is off by default: trained
+jointly on thermochemistry, an atom-pair term can act as a bond-pair correction
+rather than a dispersion correction. A production calculation should use an
+independently fitted correction such as D3(BJ) or VV10. The positivity line search
 introduces optimization fragility that the feasibility penalty mitigates but
 does not remove.
 

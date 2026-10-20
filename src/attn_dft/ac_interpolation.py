@@ -167,6 +167,10 @@ class ACInterpolationResult:
     correlation_strength: torch.Tensor
     lower_bound_residual: torch.Tensor
     upper_bound_residual: torch.Tensor
+    #: The learned pairwise dispersion energy when the term is enabled, else
+    #: ``None``.  It is included in ``xc_energy`` and absent from
+    #: ``xc_energy_density``, which is the semilocal part alone.
+    dispersion_energy: torch.Tensor | None = None
     #: Positivity line-search step of the exchange sub-model, ``[N]`` in
     #: ``[0, 1]``, or ``None`` where there is no such sub-model.  Exposed under
     #: the name :class:`~attn_dft.energy.XCResult` uses, because the Stage 1
@@ -365,6 +369,7 @@ class ACInterpolationFunctional(nn.Module):
             correlation_strength=eta,
             lower_bound_residual=energy_density - w_inf_eff,
             upper_bound_residual=w0 - energy_density,
+            dispersion_energy=dispersion_energy,
         )
 
     def energy(self, **kwargs) -> XCResult:
@@ -374,11 +379,14 @@ class ACInterpolationFunctional(nn.Module):
         rho = torch.clamp(
             kwargs["rho_up"] + kwargs["rho_down"], min=torch.finfo(kwargs["rho_up"].dtype).eps
         )
+        dispersion = result.dispersion_energy
         return XCResult(
             energy_density=result.xc_energy_density,
             epsilon_xc=result.xc_energy_density / rho,
-            semilocal_xc_energy=result.xc_energy,
-            dispersion_energy=None,
+            semilocal_xc_energy=(
+                result.xc_energy if dispersion is None else result.xc_energy - dispersion
+            ),
+            dispersion_energy=dispersion,
             total_xc_energy=result.xc_energy,
         )
 
@@ -468,7 +476,7 @@ class SemilocalACFunctional(nn.Module):
         sic_alpha_width: float = 0.10,
         sic_polarization_width: float = 0.10,
         use_hartree_endpoint: bool = False,
-        use_dispersion: bool = True,
+        use_dispersion: bool = False,
         lambda_nodes: int = 0,
         lambda_head: str = "transformer",
         feature_map: str = "mobius",
@@ -536,16 +544,20 @@ class SemilocalACFunctional(nn.Module):
             nonlocal_block=None,
             exchange_only=True,
             feature_map=feature_map,
-            # Both bounds stay ON.  An earlier version disabled them on the
-            # grounds that "the AC bounds below are stronger", which is wrong:
-            # w_inf_eff <= e_xc <= w_0 is stated *relative to* w_0 and says
-            # nothing about w_0 itself.  With the cap off, randomized
+            # The Lieb-Oxford cap stays ON.  An earlier version disabled it on
+            # the grounds that "the AC bounds below are stronger", which is
+            # wrong: w_inf_eff <= e_xc <= w_0 is stated *relative to* w_0 and
+            # says nothing about w_0 itself.  With the cap off, randomized
             # parameters drove w_0 positive at 213 of 300 grid points and the
             # total E_xc to +3.8 Eh -- while every AC residual stayed
             # non-negative, because the bounds were being satisfied around an
             # unphysical endpoint.
             enforce_lieb_oxford=True,
-            enforce_sce_bound=True,
+            # The strong-coupling floor is a bound on e_xc, not on exchange, so
+            # it does not apply to this sub-model; the interpolation below
+            # imposes it on the total.  (Passing True here was inert -- the
+            # exchange-only branch skips it -- and only misled the reader.)
+            enforce_sce_bound=False,
         )
         # The interpolation field.
         # 8 inputs: 5 bounded scaling features, r_s/(1+r_s), eta, and the
@@ -833,8 +845,10 @@ class SemilocalACFunctional(nn.Module):
 
         energy_density = w_inf_eff + span * phi
         xc_energy = torch.sum(energy_density * quadrature_weights)
+        dispersion_energy = None
         if self.dispersion is not None and atomic_numbers is not None and atom_positions is not None:
-            xc_energy = xc_energy + self.dispersion(atomic_numbers, atom_positions)
+            dispersion_energy = self.dispersion(atomic_numbers, atom_positions)
+            xc_energy = xc_energy + dispersion_energy
         return ACInterpolationResult(
             xc_energy=xc_energy,
             xc_energy_density=energy_density,
@@ -848,6 +862,7 @@ class SemilocalACFunctional(nn.Module):
             correlation_strength=eta,
             lower_bound_residual=energy_density - w_inf_eff,
             upper_bound_residual=w0 - energy_density,
+            dispersion_energy=dispersion_energy,
             feasible_step=exchange.feasible_step,
         )
 
@@ -858,10 +873,13 @@ class SemilocalACFunctional(nn.Module):
         rho = torch.clamp(
             kwargs["rho_up"] + kwargs["rho_down"], min=torch.finfo(kwargs["rho_up"].dtype).eps
         )
+        dispersion = result.dispersion_energy
         return XCResult(
             energy_density=result.xc_energy_density,
             epsilon_xc=result.xc_energy_density / rho,
-            semilocal_xc_energy=result.xc_energy,
-            dispersion_energy=None,
+            semilocal_xc_energy=(
+                result.xc_energy if dispersion is None else result.xc_energy - dispersion
+            ),
+            dispersion_energy=dispersion,
             total_xc_energy=result.xc_energy,
         )

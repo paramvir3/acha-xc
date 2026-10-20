@@ -44,7 +44,7 @@ def config_from_args(args: argparse.Namespace) -> dict:
         {
             **vars(args),
             "enforce_lieb_oxford": not args.no_lieb_oxford,
-            "use_dispersion": not args.no_dispersion,
+            "use_dispersion": args.dispersion and not args.no_dispersion,
         }
     )
 
@@ -131,7 +131,14 @@ def parse_args() -> argparse.Namespace:
              "which keeps E_xc a functional of n alone",
     )
     parser.add_argument("--attention-cutoff", default=4.0, type=float)
-    parser.add_argument("--no-dispersion", action="store_true")
+    parser.add_argument(
+        "--dispersion", action="store_true",
+        help="add the learned pairwise -C6/(r^6 + r0^6) term.  Off by default: it "
+             "is indexed by nuclear charge and position, so trained on "
+             "thermochemistry it can act as a bond-pair correction",
+    )
+    parser.add_argument("--no-dispersion", action="store_true",
+                        help="kept for old command lines; dispersion is off unless --dispersion")
     parser.add_argument("--n-coupling-nodes", default=3, choices=[1, 2, 3, 4], type=int)
     return parser.parse_args()
 

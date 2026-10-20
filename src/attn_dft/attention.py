@@ -10,12 +10,7 @@ from torch.nn import functional as F
 from e3nn import o3
 
 from .constants import PI
-from .kernels import (
-    exp_cubic_distance_kernel,
-    normalized_edge_envelope,
-    pairwise_distances,
-    quintic_cutoff,
-)
+from .kernels import normalized_edge_envelope, quintic_cutoff
 
 
 def _spherical_harmonics_lmax2(unit_vectors: torch.Tensor) -> list[torch.Tensor]:
@@ -174,16 +169,29 @@ class AtomCenteredFactorizedAttentionBlock(nn.Module):
         if atom_positions.numel() == 0:
             return torch.zeros_like(h)
 
-        diff = grid_positions[:, None, :] - atom_positions[None, :, :]
-        distances = torch.linalg.norm(diff, dim=-1)
-        edge_index = torch.nonzero(distances <= self.cutoff, as_tuple=False)
+        # The edge list is built in blocks of grid points, so no
+        # [N_grid, N_atoms, 3] tensor is ever formed -- 40 MB for benzene, but
+        # tens of GB for a large system on a device.  Selection uses detached
+        # positions; the displacement of each selected edge is recomputed from
+        # the live tensors, so gradients are exactly those of the dense form.
+        n_atoms = atom_positions.shape[0]
+        fixed_grid, fixed_atoms = grid_positions.detach(), atom_positions.detach()
+        block = max(1, 4_000_000 // max(n_atoms, 1))
+        pieces = []
+        for start in range(0, n_grid, block):
+            squared = (fixed_grid[start:start + block, None, :] - fixed_atoms[None, :, :]).pow(2).sum(-1)
+            local = torch.nonzero(squared <= self.cutoff**2, as_tuple=False)
+            local[:, 0] += start
+            pieces.append(local)
+        edge_index = torch.cat(pieces, dim=0)
         if edge_index.numel() == 0:
             return torch.zeros_like(h)
 
         grid_index = edge_index[:, 0]
         atom_index = edge_index[:, 1]
-        edge_dist = distances[grid_index, atom_index].clamp_min(1.0e-12)
-        unit = diff[grid_index, atom_index] / edge_dist.unsqueeze(-1)
+        displacement = grid_positions.index_select(0, grid_index) - atom_positions.index_select(0, atom_index)
+        edge_dist = torch.linalg.norm(displacement, dim=-1).clamp_min(1.0e-12)
+        unit = displacement / edge_dist.unsqueeze(-1)
         harmonics = _spherical_harmonics_lmax2(unit)
 
         u = F.silu(self.down(h))
