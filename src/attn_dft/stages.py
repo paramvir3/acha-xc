@@ -270,7 +270,7 @@ def make_analytic_condition_cases(
                 inputs=inputs,
                 target_xc_energy=target.detach(),
                 role="verify",
-                metadata={"rho_up": up, "rho_down": down, "exact": "LSDA (Slater + PZ81)"},
+                metadata={"rho_up": up, "rho_down": down, "exact": "LSDA (Slater + PW92)"},
             )
         )
     return tuple(cases)

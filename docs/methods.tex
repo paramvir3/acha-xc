@@ -602,9 +602,19 @@ $e^{\rm os}$,
     +\left(1-G\right)\left(e_{\rm xc}^{\rm LSDA}-e_x^{\rm S}\right)\Big],
   \label{eq:uniform_blend}
 \end{equation}
-with $e^{\rm LSDA}_{\rm xc}$ built from Slater exchange and Perdew--Zunger
-correlation~\cite{PerdewZunger1981} fitted to the quantum Monte Carlo data of
-Ceperley and Alder~\cite{CeperleyAlder1980}. Since $G$ vanishes only for a
+with $e^{\rm LSDA}_{\rm xc}$ built from Slater exchange and Perdew--Wang 1992
+correlation~\cite{PW1992} fitted to the quantum Monte Carlo data of Ceperley and
+Alder~\cite{CeperleyAlder1980}, with the parameters of libxc's
+\texttt{LDA\_C\_PW\_MOD}, which it matches to $4\times10^{-12}$. An earlier
+version used Perdew--Zunger 1981~\cite{PerdewZunger1981}, whose two branches meet
+at $r_s=1$ with a jump of $3.2\times10^{-5}\,E_h$ per electron, which has no spin
+stiffness, and whose implementation here clamped the density at $10^{-7}$ and so
+froze $\varepsilon_c$ over the tail of every molecule. The reference matters
+beyond its own accuracy: with Perdew--Zunger the LSDA energy density fell below
+the strong-coupling floor of Sec.~\ref{sec:sce} from $r_s\approx300$, so the
+uniform-gas anchor could not be met there. With Perdew--Wang it stays above the
+floor for $r_s<3\times10^4$ at every polarization; beyond, at full polarization,
+the fit extrapolates past the exact Wigner limit and the floor is correct. Since $G$ vanishes only for a
 strictly uniform density, Eq.~\eqref{eq:uniform_blend} is active there and
 identically zero for every inhomogeneous density. The result is that
 \begin{equation}
@@ -2485,6 +2495,8 @@ does not remove.
   Phys. Rev. Lett. \textbf{45}, 566 (1980).
 \bibitem{PerdewZunger1981} J.~P. Perdew and A.~Zunger,
   Phys. Rev. B \textbf{23}, 5048 (1981).
+\bibitem{PW1992} J.~P. Perdew and Y.~Wang,
+  Phys. Rev. B \textbf{45}, 13244 (1992).
 \bibitem{LiebOxford1981} E.~H. Lieb and S.~Oxford,
   Int. J. Quantum Chem. \textbf{19}, 427 (1981).
 \bibitem{ChanHandy1999} G.~K.-L. Chan and N.~C. Handy,
