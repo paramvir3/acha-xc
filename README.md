@@ -20,7 +20,7 @@ Derivations and the full architecture are in [`docs/methods.tex`](docs/methods.t
 
 ```bash
 python -m pip install -e ".[pyscf]"      # PySCF is optional; needed for SCF and datasets
-python -m unittest discover -s tests     # 202 tests, about 40 s on a laptop CPU
+python -m unittest discover -s tests     # 205 tests, about 40 s on a laptop CPU
 ```
 
 Use `float64`. The model solves small linear systems at every grid point, and
