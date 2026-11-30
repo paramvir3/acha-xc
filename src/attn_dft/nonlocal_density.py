@@ -78,12 +78,23 @@ The block is not covariant under uniform coordinate scaling: :math:`r_c` and
 :math:`\gamma_h` are lengths in bohr.  It therefore feeds the correlation branch
 only, exactly as the atom-centred block does; see
 :class:`~attn_dft.radial_hole.LocalRadialHoleTransport`.  A softmax over
-physical space is also not new as an idea -- distance-weighted self-attention
-over the grid has been proposed for density functionals -- and nor is treating
-attention as a quadrature of an integral operator, which is the view of the
-neural-operator literature.  What is specific here is the combination that
-makes it a legitimate piece of an exchange--correlation functional: weighting
-by the electron count of each cell, compact support, and the sink.
+physical space is also not new as an idea.  Kulaev et al. applied softmax
+self-attention between grid points with the weights scaled by a function of
+their distance (AI4X 2025, Eq. (3), https://openreview.net/forum?id=WCKeq3QW3k),
+and wrote the nonlocal operator as a quadrature-weighted, distance-gated sum
+over the grid (AI4X 2026, Eq. (2), https://openreview.net/forum?id=mC818000qd).
+Treating attention as a quadrature of an integral operator is also not new:
+it is the view of the neural-operator literature (Kovachki et al., JMLR 24, 89
+(2023); Cao, NeurIPS 2021).  What is specific here is the combination that
+makes it a legitimate piece of an exchange--correlation functional:
+  * each cell is weighted by its electron count, :math:`\mu_j = w_j n_j`, not by
+    its volume alone;
+  * the distance enters the logit, so the kernel is a positive Gaussian times
+    a compact envelope, rather than a factor applied after the softmax;
+  * the support is compact in :math:`|\mathbf r_i-\mathbf r_j|` itself, so
+    neighbours are found without grouping points by atom and the block needs
+    no nuclear positions;
+  * the sink.
 
 Cost
 ----

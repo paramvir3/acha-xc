@@ -67,11 +67,9 @@ nonlocal block v4 ships. Its own docstring says:
 > "2026 AttF-style atom-centered factorized attention... The block follows the
 > downsample-gate-upsample structure of **Eqs. 6-13**."
 
-`docs/equation_audit.md` names the source as `398_Towards_Data_Driven_Nonloc.pdf`
-and maps "2026 Eqs. (6)-(13): AttF downsample/gate/upsample" onto this class.
-So this is a deliberate reimplementation of a specific published architecture,
-identified only by an equation range in a filename that does not appear in the
-repository and is not cited anywhere in the manuscript.
+The source is Kulaev *et al.*, AI4X 2026 (https://openreview.net/forum?id=mC818000qd),
+whose Eqs. (6)-(13) define the AttF block this class reimplements. *(Resolved: it is
+now cited by name in `attention.py` and in the manuscript, `\cite{Kulaev2026}`.)*
 
 This must be fixed before publication or release. Concretely: cite the paper by
 author and DOI in both the docstring and §"Atom-Centered Factorized Attention"
@@ -117,9 +115,9 @@ not a database.
 | Sinkhorn diagonal scaling *(v2/v3, now removed)* | Sinkhorn & Knopp (1967); Cuturi (2013) |
 | Pair density as an optimal-transport object *(v2/v3, now removed)* | Buttazzo, De Pascale & Gori-Giorgi (2012); Cotar, Friesecke & Klüppelberg (2013) — **the SCE/OT-DFT literature. v3 reinvented a known connection without knowing it.** |
 | Neural XC functionals trained on reaction energies | DM21: Kirkpatrick *et al.*, Science **374**, 1385 (2021) |
-| Constrained-enhancement prefactor, weighted reaction loss, TAE25 protocol | Skala (Microsoft Research AI for Science, 2025) |
-| Atom-centered factorized attention block | `398_Towards_Data_Driven_Nonloc.pdf` — **name and cite it** |
-| Dense distance-weighted attention *(removed)* | `235_Distance_weighted_self_att.pdf` |
+| Constrained-enhancement prefactor, weighted reaction loss, TAE25 protocol | Skala: Luise *et al.*, arXiv:2506.14665 (2025) |
+| Atom-centered factorized attention block | Kulaev, Protsenko, Ryabov, Guda, Burnaev & Vanovskiy, "Towards Data-Driven Nonlocal Density Functionals: Deep Learning DFT with Attention to approach Chemical Accuracy", AI4X 2026, https://openreview.net/forum?id=mC818000qd, Eqs. (6)-(13) — cited |
+| Distance-weighted attention over grid points (dense reproduction removed; idea behind the density-mode block) | Kulaev, Protsenko, Ryabov, Guda, Burnaev & Vanovskiy, "Distance weighted self-attention for nonlocal density functional approximation by artificial neural network", AI4X 2025, https://openreview.net/forum?id=WCKeq3QW3k — cited |
 | Real spherical harmonics, `lmax=2` | `e3nn` (Geiger & Smidt) — dependency, correctly used |
 | Multicenter quadrature | Becke (1988) |
 | Implicit / one-step differentiation of a fixed point | Standard (OptNet, deep declarative networks) |
