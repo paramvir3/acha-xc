@@ -17,22 +17,21 @@
 \title{ACHA-XC: a machine-learned exchange--correlation functional built from a
 constraint-exact local exchange--correlation hole}
 
-\author{Implementation note}
-\affiliation{ACHA-XC functional core}
+\author{Paramvir Ahlawat}
 
 \date{\today}
 
 \begin{abstract}
-We describe a machine-learned exchange--correlation (XC) functional at
-meta-GGA cost whose learned object is the coupling-constant-averaged XC
+We describe a machine-learned exchange--correlation (XC) functional built from
+meta-GGA ingredients, with cost linear in the grid, whose learned object is the coupling-constant-averaged XC
 \emph{hole}, written in relative coordinates and expanded in a fixed radial
 basis whose every element carries unit charge. In this representation the
 exact conditions on the hole --- its charge, the Pauli on-top condition, the
-electron--electron cusp, and the non-negativity of the pair density --- become
-\emph{pointwise linear} conditions on a small coefficient vector. Equalities are
-imposed by a closed-form affine projection and inequalities by a closed-form
-line search, so a neural network can shape the hole freely while being
-structurally unable to violate any of them. The interaction integral over the
+electron--electron cusp, and a local non-negativity condition on the pair
+factor --- become \emph{pointwise linear} conditions on a small coefficient
+vector. Equalities are imposed exactly by a closed-form affine projection and
+inequalities, at a set of sample nodes, by a smooth closed-form step, so a
+neural network can shape the hole freely without violating them. The interaction integral over the
 interelectronic distance is analytic, so no pair quadrature is needed and the
 cost is $O(N_g)$ in the number of grid points. The exchange limit of this hole
 is the upper endpoint of a local adiabatic-connection interpolation whose lower
@@ -41,8 +40,10 @@ limit, and the production functional learns the interpolation field between
 them. For every value of the network parameters the functional reproduces the
 uniform electron gas, is size consistent, satisfies the uniform-scaling and
 spin-scaling relations of exchange, is invariant under a spin-label swap,
-respects the Lieb--Oxford bound, and returns a one-electron energy that does
-not depend on the parameters; the residuals of all of these are tabulated. It
+satisfies a local Lieb--Oxford cap, and is exact for every hydrogenic
+one-electron density; the residuals of all of these are tabulated, and the
+conditions that are model choices rather than theorems are identified as
+such. It
 is not exact for fractional charge, which no semilocal functional can be, and
 it has not been trained on a production dataset, so no accuracy claim is made.
 \end{abstract}
@@ -80,12 +81,22 @@ part of this work is an instance of that local construction, and the
 one-electron exactness it shares with Ref.~\cite{ZBE2015} should be read in
 that light. What is specific here is narrower: the upper endpoint is not Fock
 exchange but the exchange limit of a constraint-exact semilocal hole, so the
-whole functional stays at meta-GGA cost; the interpolation field is learned,
+whole functional uses only meta-GGA ingredients and scales linearly with the
+grid (its prefactor is large; Sec.~\ref{sec:cost}); the interpolation field is learned,
 and anchored so that the uniform-gas limit holds exactly for any parameters;
 and every condition is imposed structurally rather than fitted. Among
-machine-learned functionals, DM21~\cite{DM21} is a hybrid and
-Skala~\cite{Skala2025} is the nearest in cost; the atom-centred nonlocal block
-used here is taken from Ref.~\cite{DataDrivenNonlocal2026}.
+machine-learned functionals, DM21~\cite{DM21} is a hybrid that is trained on
+fractional-charge and fractional-spin conditions, the closest precedent for
+imposing those conditions; Skala~\cite{Skala2025}, trained on the MSR-ACC
+atomization energies~\cite{MSRACC2025}, is the nearest in cost; and
+CIDER~\cite{CIDER2021} builds scale-covariant nonlocal density features that
+can enter exchange. Hartree-potential-dependent ingredients, used here for
+one-electron systems in Sec.~\ref{sec:vh}, were introduced by Constantin,
+Fabiano and Della Sala~\cite{Constantin2016}. The atom-centred nonlocal block
+used here is the factorized attention block (AttF) of Kulaev
+\emph{et al.}~\cite{Kulaev2026}, which routes nonlocal interactions through
+atom-centred coarse points as Skala does; EG-XC~\cite{EGXC2025} likewise
+compresses the density onto the nuclei before an equivariant network acts on it.
 
 Section~\ref{sec:hole} recalls the definitions. Section~\ref{sec:rep} gives the
 representation and Sec.~\ref{sec:basis} the basis. Sections~\ref{sec:equalities}
@@ -428,7 +439,10 @@ $n_\sigma\lambda_\sigma^3=\ell_\sigma^3/(6\pi^2)$,
   \label{eq:pos_opposite}
 \end{align}
 for all $x\ge0$. In practice these are imposed on a fixed grid of $M=48$ sample
-points spanning $x\in[0,12]$.
+points spanning $x\in[0,24]$ (the same-spin contact row is dropped, because
+the Pauli equality already pins it). Positivity is therefore imposed at the
+nodes, not certified between them; on a dense grid the analytic same-spin prior
+dips to $\bar g=-0.022$ near $x\approx0.29$.
 
 One further inequality is available for the opposite-spin channel. Every
 $g_\lambda(0)$ along the adiabatic connection lies in $[0,1]$: it equals one at
@@ -474,8 +488,8 @@ everywhere.
 The prior must be physical, because Eq.~\eqref{eq:feasible_step} measures every
 deviation from it. It is built analytically, not by minimum-norm projection: the
 minimum-norm solution of a constraint set carries no physical information and
-loads whichever basis elements have the largest constraint-row entries. In an
-earlier version that produced an opposite-spin pair factor of $-1.8$ at contact.
+loads whichever basis elements have the largest constraint-row entries, and
+can produce a strongly negative pair factor at contact.
 
 \subsection{Same spin}
 
@@ -533,9 +547,12 @@ by order unity even though every downstream projection remains exact.
 The coefficients are assembled as
 \begin{equation}
   \mathbf C = \mathbf C_{\rm prior}
-  + s^\star\,G(s,\alpha)\,\Pi_0\!\left[\Delta\mathbf C_\theta\right],
+  + s^\star\,\mathcal G\,\Pi_0\!\left[\Delta\mathbf C_\theta\right],
   \label{eq:assembly}
 \end{equation}
+where the gate $\mathcal G$ is $G_\sigma(1-\theta_1^\sigma)$, built from one spin's
+invariants, for the same-spin channels and $G(1-\theta_1)$ for the opposite-spin
+channel,
 with the inhomogeneity gate
 \begin{equation}
   G(s,\alpha) = 1-\exp\!\left[-c_g\left(s^2+(\alpha-1)^2\right)\right],
@@ -562,8 +579,9 @@ excursions depending on which element is loaded. The factor $n\lambda^3$
 converts from coefficients to pair-factor units, since
 $\bar g = 1 + (\sum_kC_kB_k)/(n\lambda^3)$ and $n\lambda^3$ is of order
 $10^{-2}$. Together they make $\delta$ the maximum fractional change of the pair
-factor contributed by a single basis element, a quantity with physical meaning
-and a natural size of $\sim\!0.1$. Omitting the second factor leaves the
+factor contributed by a single basis element, a quantity with physical meaning;
+the defaults are $\delta=0.15$ in the class and $0.35$ in the training
+configuration. Omitting the second factor leaves the
 deviation about a thousand times too large; the line search then clips it to
 $s^\star\sim10^{-3}$ and the model cannot learn.
 
@@ -614,23 +632,23 @@ $e^{\rm os}$,
 \begin{equation}
   e_{\rm xc}=\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
     +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]
-  +\Big[G\,e^{\rm os}
+  +\left(1-\theta_\sharp\right)\Big[G\,e^{\rm os}
     +\left(1-G\right)\left(e_{\rm xc}^{\rm LSDA}-e_x^{\rm S}\right)\Big],
   \label{eq:uniform_blend}
 \end{equation}
+with $G_\sigma$ replaced by
+$\tilde G_\sigma=1-(1-G_\sigma)(1-e^{-(\alpha_\sigma/0.1)^2})$ in single-orbital
+channels (Sec.~\ref{sec:verification}) and $\theta_\sharp$ the sharp one-electron
+indicator, which removes correlation from one-electron densities,
 with $e^{\rm LSDA}_{\rm xc}$ built from Slater exchange and Perdew--Wang 1992
 correlation~\cite{PW1992} fitted to the quantum Monte Carlo data of Ceperley and
 Alder~\cite{CeperleyAlder1980}, with the parameters of libxc's
-\texttt{LDA\_C\_PW\_MOD}, which it matches to $4\times10^{-12}$. An earlier
-version used Perdew--Zunger 1981~\cite{PerdewZunger1981}, whose two branches meet
-at $r_s=1$ with a jump of $3.2\times10^{-5}\,E_h$ per electron, which has no spin
-stiffness, and whose implementation here clamped the density at $10^{-7}$ and so
-froze $\varepsilon_c$ over the tail of every molecule. The reference matters
-beyond its own accuracy: with Perdew--Zunger the LSDA energy density fell below
-the strong-coupling floor of Sec.~\ref{sec:sce} from $r_s\approx300$, so the
-uniform-gas anchor could not be met there. With Perdew--Wang it stays above the
-floor for $r_s<3\times10^4$ at every polarization; beyond, at full polarization,
-the fit extrapolates past the exact Wigner limit and the floor is correct. Since $G$ vanishes only for a
+\texttt{LDA\_C\_PW\_MOD}, which it matches to $4\times10^{-12}$. Perdew--Wang is
+preferred to Perdew--Zunger~\cite{PerdewZunger1981} because it is smooth at
+$r_s=1$ and carries spin stiffness. It also keeps the LSDA energy density above
+the strong-coupling floor of Sec.~\ref{sec:sce} for $r_s<3\times10^4$ at every
+polarization; beyond that, at full polarization, the fit extrapolates past the
+exact Wigner limit, and there the floor is correct. Since $G$ vanishes only for a
 strictly uniform density, Eq.~\eqref{eq:uniform_blend} is active there and
 identically zero for every inhomogeneous density. The result is that
 \begin{equation}
@@ -639,11 +657,9 @@ identically zero for every inhomogeneous density. The result is that
   \label{eq:ueg_limit}
 \end{equation}
 
-We note what this construction replaced. An earlier version solved for a scalar
-multiplier on a fixed shape so that the hole energy matched LSDA pointwise. That
-made the energy purely a hole integral, which is more elegant, but the
-multiplier required to hit LSDA drove the pair factor negative. Between an
-elegant energy expression and a physical pair density, the pair density wins.
+The blend is preferred to rescaling a fixed hole shape until its energy matches
+LSDA pointwise. That alternative makes the energy purely a hole integral, but
+the multiplier it requires drives the pair factor negative.
 
 \subsection{The Lieb--Oxford bound}
 
@@ -652,7 +668,11 @@ $e^{\rm LDA}_{\rm x}=-\tfrac34(3/\pi)^{1/3}n^{4/3}$. The Lieb--Oxford
 theorem~\cite{LiebOxford1981} states
 $E_{\rm xc}\ge-C_{\rm LO}\int n^{4/3}$; Lieb and Oxford proved
 $C_{\rm LO}=1.68$ and Chan and Handy~\cite{ChanHandy1999} tightened it to
-$1.6358$, which corresponds to $F\le2.215$. Separately, the exchange hole is
+$1.6358$, which corresponds to $F\le2.215$; Lewin, Lieb and
+Seiringer~\cite{LewinLiebSeiringer2022} have since proved $1.58$. The theorem
+bounds the integral. Imposed pointwise, as here and in SCAN, it is a design
+choice, and the exact hydrogen exchange energy density exceeds the per-spin cap
+beyond about $3$~bohr. Separately, the exchange hole is
 non-positive everywhere, so the exchange energy density is non-positive
 pointwise and $F\ge0$. Both are imposed by a two-sided $C^1$ cap that is the
 identity in the physically relevant window:
@@ -692,7 +712,10 @@ scaling-\emph{invariant} one,
 and a correlation set that appends the bounded density scale $r_s/(1+r_s)$.
 Every entry lies in $[-1,1]$, so no dataset-dependent standardization is needed
 and the first linear layer is well conditioned. The same-spin channel and the
-hole scale $\ell_\sigma$ see only $\mathbf x^{\rm scal}$; $r_s$ enters the
+hole scale $\ell_\sigma$ see only their own spin's
+$\bigl(s_\sigma^2/(1+s_\sigma^2),\,(1-\alpha_\sigma)/(1+\alpha_\sigma)\bigr)$,
+which is what makes spin scaling exact (Sec.~\ref{sec:spin_scaling}); the
+total-density $\mathbf x^{\rm scal}$, $r_s$ and any nonlocal message enter the
 correlation channel and nowhere else.
 
 In the exchange-only limit --- the $\lambda\to0$ end of the adiabatic connection,
@@ -885,7 +908,8 @@ The point-charge-plus (PC) model gives the local estimate
   \label{eq:pc_model}
 \end{equation}
 which is exactly $-9/(10\,r_s)$ per electron; the Wigner calibration replaces
-$9/10$ by $0.89593$. Both are implemented.
+$9/10$ by $0.89593$. Both are implemented; the production functional uses
+the Wigner value.
 
 Equation~\eqref{eq:ac_bounds} is a statement about \emph{integrals}: the
 monotonicity of $W_\lambda$ is a theorem, and no corresponding theorem is known
@@ -893,19 +917,22 @@ for a local integrand $w_\lambda(\rr)$. Imposing the bounds pointwise on energy
 densities in the hole gauge, as this functional does, is therefore a modelling
 choice --- the same kind of sufficient condition as the local Lieb--Oxford cap
 --- and it is made with a \emph{model} $w_\infty$, not the exact one. With the
-Wigner calibration the coefficient of $n^{4/3}$ becomes $-1.444$, which is the
-conjectured optimal Lieb--Oxford constant~\cite{LiebOxford1981}; the floor
-$e_{\rm xc}\ge w_\infty$ is then stronger than the proven Chan--Handy
-bound~\cite{ChanHandy1999} of Eq.~\eqref{eq:lo_cap}, and to that extent rests
-on the conjecture.
+Wigner calibration the coefficient of $n^{4/3}$ becomes $-1.444$, the jellium
+value long conjectured to be the optimal Lieb--Oxford constant~\cite{LevyPerdew1993}.
+The optimal constant is now known to exceed it, and the best proven bound is
+$1.58$~\cite{LewinLiebSeiringer2022}, tighter than Chan--Handy's
+$1.64$~\cite{ChanHandy1999}. The pointwise floor $e_{\rm xc}\ge w_\infty$ is
+therefore stronger than any proven bound: it is a model choice, and the exact
+conventional-gauge energy density violates it in every density tail, where
+$e_x\to-n/2r$ decays more slowly than $n^{4/3}$.
 
 For two electrons in a spherical density the SCE problem is solved exactly by
 the co-motion function $f$ defined by $N_e(f(r))=2-N_e(r)$, with $N_e$ the
-cumulative electron number~\cite{Seidl1999}. The cost $1/(r+f)$ is convex in
-$r+f$, so by the rearrangement inequality the optimal radial map is
-anti-monotone. An earlier version used the shift $N_e(f)=N_e(r)\pm1$, which
-preserves the measure but is not optimal, and placed $W_\infty$ of a hydrogenic
-He density $52$~m$E_h$ above the minimum. The two electrons sit on opposite sides of the
+cumulative electron number~\cite{Seidl1999,SeidlGoriGiorgiSavin2007}. The cost
+$1/(r+f)$ is convex in $r+f$, so by the rearrangement inequality the optimal
+radial map is anti-monotone; a measure-preserving shift $N_e(f)=N_e(r)\pm1$ is
+not optimal, and gives a $W_\infty$ $52$~m$E_h$ too high for a hydrogenic He
+density. The two electrons sit on opposite sides of the
 nucleus, so $\abs{\rr-f(\rr)}=r+f(r)$ and the interaction energy is a
 one-dimensional integral. This gives exact reference values at zero cost, on
 densities generated in process --- free training data that requires no
@@ -925,7 +952,8 @@ Take the one-parameter family
   \label{eq:ac_shape}
 \end{equation}
 which has $\varphi(0)=1$ and $\varphi(\infty)=0$, so both endpoints are
-reproduced for any $a>0$. Integrating over the coupling constant,
+reproduced for any $a>0$. This is the interpolation of Seidl, Perdew and
+Levy~\cite{SeidlPerdewLevy1999} (their $a=2X$), applied locally. Integrating over the coupling constant,
 \begin{equation}
   \Phi(a)=\int_0^1\!\frac{\dd\lambda}{\sqrt{1+a\lambda}}
         =\frac{2}{a}\left(\sqrt{1+a}-1\right)
@@ -942,9 +970,10 @@ $a=(2/\Phi-1)^2-1$, and $a>0$ is equivalent to $\Phi<1$. The functional is then
   \label{eq:ac_functional}
 \end{equation}
 and the network predicts nothing but the single bounded scalar field
-$\Phi\in(0,1)$. Because $\Phi$ is produced as a sigmoid, the bounds
-\eqref{eq:ac_bounds} hold identically --- not approximately, and not only after
-training.
+$\Phi\in(0,1)$. Because $\Phi$ is produced as a sigmoid,
+$w_\infty^{\rm eff}\le e_{\rm xc}\le w_0$ holds identically for any parameters
+--- the pointwise analogue of Eq.~\eqref{eq:ac_bounds}, with model endpoints in
+place of the exact ones.
 
 This is also what makes the result distillable. A neural checkpoint is not a
 functional the community can use; what gets adopted is a closed-form expression.
@@ -963,7 +992,7 @@ it arises from the zero-point vibration of each electron about its strictly
 correlated position. A neutral cell of radius $r_s$ holding a uniform unit
 positive charge gives a harmonic restoring potential of frequency
 $\omega=(4\pi n/3)^{1/2}$. By the Hellmann--Feynman theorem only half of the
-zero-point energy $\tfrac32\omega$ enters $W_\lambda$, so
+zero-point energy $\tfrac32\omega$ enters $W_\lambda$~\cite{GoriGiorgiVignaleSeidl2009}, so
 \begin{equation}
   w_\infty'(\rr)=\tfrac34\left(\tfrac{4\pi}{3}\right)^{1/2}n^{3/2}
   =\tfrac{\sqrt{3\pi}}{2}\,n^{3/2}=1.535\,n^{3/2},
@@ -978,12 +1007,20 @@ two tails fixes the shape parameter with no free constant,
 \end{equation}
 so both endpoints and the leading approach to the strong-coupling one are
 satisfied together, as in the interaction-strength
-interpolation~\cite{SeidlPerdewLevy1999}. The resulting $\Phi_{\rm ISI}$ enters
+interpolation~\cite{SPK2000ISI,GoriGiorgiVignaleSeidl2009}. Fixing $a$ at the
+strong-coupling end also fixes the weak-coupling slope,
+$w'_0=-z^3/(2w_\infty'^2)$ with $z=w_0-w_\infty$, which for the uniform gas is
+$-0.075$~$E_h$ per electron at every $r_s$, whereas the exact slope diverges
+logarithmically at high density. $\Phi_{\rm ISI}$ is accordingly
+under-correlated: against PW92 it gives $46\%$ too little correlation at
+$r_s=1$ and $10\%$ at $r_s=20$. The resulting $\Phi_{\rm ISI}$ enters
 the functional only as a descriptor and as a candidate anchor whose weight is
 learned and initialized at zero, Eq.~\eqref{eq:three_anchor}, so an inaccurate
 $w_\infty'$ can cost accuracy but cannot violate an exact condition. The
 gradient corrections of the point-charge-plus model to $W_\infty$ and
-$W_\infty'$~\cite{SPK2000} are not included.
+$W_\infty'$~\cite{SPK2000} are not included, and they are not small for atoms:
+for a hydrogenic He density $C\!\int\!n^{3/2}=1.59$, against the SCE value
+$0.62$~\cite{GoriGiorgiVignaleSeidl2009}.
 
 \subsection{The correlation-strength descriptor}
 
@@ -1018,7 +1055,10 @@ What survives is worth stating precisely.
   condition is doubly protected: by the collapse of the endpoints and by the
   gating of the network.
 \item \textbf{The lower bound $e_{\rm xc}\ge w_\infty^{\rm eff}$ holds by
-  construction} for any $w_0$, since $\Phi\in(0,1)$. It is a model bound,
+  construction} for any $w_0$, since $\Phi\in(0,1)$ and
+  $w_\infty^{\rm eff}=\min\!\bigl(w_0+(1-\theta_1)(w_\infty-w_0),\,w_0\bigr)$.
+  Where $w_0<w_\infty$ the floor is dropped and the span closes, so correlation
+  is set to zero there. It is a model bound,
   for the two reasons given in Sec.~\ref{sec:sce}: it is imposed pointwise, and
   $w_\infty$ is the point-charge-plus model rather than the exact
   strong-coupling energy density.
@@ -1070,8 +1110,8 @@ statement about what semilocal functionals can be.
 \label{sec:context}
 
 The coefficients may be conditioned on more than the local descriptors. We use
-the atom-centered factorized attention block of
-Ref.~\cite{DataDrivenNonlocal2026}, whose name we keep. Despite the name it
+the E(3)-equivariant factorized attention block (AttF) of Kulaev
+\emph{et al.}~\cite{Kulaev2026}, whose name we keep. Despite the name it
 contains no softmax and no query--key products: it is a grid$\to$atom$\to$grid
 message pass with learned radial filters and real spherical harmonics, that is,
 a single equivariant message-passing layer. We use it specialized to scalar
@@ -1083,7 +1123,7 @@ harmonics. Since all of its operations are confined to grid--atom pairs within a
 cutoff $r_c$, the block is strictly local and preserves size consistency.
 
 We modify one element of the original block. Its message is damped by
-$\exp(-n)$, which exponentiates a quantity carrying units of $a_0^{-3}$: this is
+$\exp(-n)$ [Eq.~(13) of Ref.~\cite{Kulaev2026}], which exponentiates a quantity carrying units of $a_0^{-3}$: this is
 not covariant under coordinate scaling, and because molecular densities span
 seven orders of magnitude it acts as a hard on/off switch at the nuclei rather
 than as a smooth envelope. We replace it by
@@ -1135,13 +1175,20 @@ has not been trained on chemistry; every number reported here comes from
 analytic conditions and randomized parameters, so its usefulness is at present a
 design argument rather than a measurement.
 
-\subsection{Exact fractional charge from the Hartree potential}
+\subsection{A Hartree-potential endpoint for one-electron systems}
 \label{sec:vh}
 
 Section~\ref{sec:fractional_charge} showed that no semilocal functional can
 satisfy Eq.~\eqref{eq:fractional_charge}, because the exact condition needs
-$f^2$ while any functional of $n^{4/3}$ delivers $f^{4/3}$. The natural
-conclusion --- that exact exchange is the only remedy --- is wrong.
+$f^2$ while any functional of $n^{4/3}$ delivers $f^{4/3}$. For one-electron
+systems the Hartree potential supplies the missing nonlocality without exact
+exchange. Hartree-potential-dependent ingredients were introduced into
+semilocal exchange by Constantin, Fabiano and Della Sala~\cite{Constantin2016};
+here the object serves as an adiabatic-connection endpoint.
+
+\emph{Scope.} The endpoint is exact only for systems with at most one electron
+per spin channel, and it is off by default. The reason is given at the end of
+this section.
 
 In the hole gauge a one-electron density has an exactly known exchange energy
 density. Its density matrix has rank one,
@@ -1163,8 +1210,10 @@ factors scale and the product carries the square:
   \label{eq:vh_fractional}
 \end{equation}
 which is exactly Eq.~\eqref{eq:fractional_charge}. The endpoint is blended in
-where the density is genuinely one-electron,
-$w_0\leftarrow w_0+\theta_1^{\rm SIC}\big(w_0^{\rm SIC}-w_0\big)$, and since
+where a single orbital is occupied, with the iso-orbital gate
+$\theta^{\rm SIC}=e^{-(\alpha/0.1)^2}$ and the spin-resolved form
+$w_0^{\rm SIC}=-\tfrac12\sum_\sigma n_\sigma v_{\rm H}[n_\sigma]$:
+$w_0\leftarrow w_0+\theta^{\rm SIC}\big(w_0^{\rm SIC}-w_0\big)$. Since
 $w_\infty^{\rm eff}\to w_0$ there as well, the interpolation collapses and
 $e_{\rm xc}=w_0$ whatever $\Phi$ does.
 
@@ -1174,10 +1223,12 @@ First, $v_{\rm H}$ is a functional of the density alone, so the construction
 stays a genuine density functional --- unlike an atom-centered feature, and
 unlike exact exchange, which is a functional of the orbitals.
 
-Second, it is \emph{free}. Every self-consistent code already builds
-$v_{\rm H}$ for the Hartree energy. Standalone it is one Poisson solve,
-$O(N\log N)$, against $O(N^2)$--$O(N^3)$ for exact exchange. In a Gaussian basis
-it is analytic,
+Second, it is cheaper than exact exchange, though not free. A Gaussian-basis
+code builds the Coulomb matrix in the AO basis, not $v_{\rm H}$ on the XC grid,
+so the grid potential is an extra $O(N_g N_{\rm ao}^2)$ integral pass (or
+$O(N_gN_{\rm aux})$ with density fitting). Used self-consistently, it also adds
+a term $\sum_g(\partial E_{\rm xc}/\partial v_{\rm H}(\rr_g))\,V_{\mu\nu}(\rr_g)$
+to the Kohn--Sham matrix. In a Gaussian basis $v_{\rm H}$ is analytic,
 $v_{\rm H}(\rr)=\sum_{\mu\nu}D_{\mu\nu}V_{\mu\nu}(\rr)$ with
 $V_{\mu\nu}(\rr)=\int\chi_\mu\chi_\nu/\abs{\rr-\rr'}$, so no Coulomb
 singularity is ever quadratured; verified against the self-consistent Hartree
@@ -1210,6 +1261,16 @@ $1.00$ & $-0.312497$ & $-0.312500$ & $-0.312500$ \\
 The residual is the density tail, where $\tau$ and $\tau_{\rm unif}$ both reach
 the numerical floor so $\alpha$ returns to one and the endpoint reverts to its
 semilocal form.
+
+The scope restriction follows from the derivation. $w_0^{\rm SIC}$ assumes the
+same-spin hole is $-n_\sigma(\rr')$, which integrates to $-N_\sigma$ rather than
+$-1$. No semilocal indicator can detect $N_\sigma=1$: $\alpha\to0$ in the core
+of every atom, where the 1s orbital dominates. Enabled for a many-electron
+molecule, the endpoint places N$_2$ $3.7\,E_h$ below LSDA. The construction is
+therefore exact for H, He$^+$, H$_2^+$ at any bond length, and fractional
+occupations of them, and for each spin channel of a two-electron singlet
+(exchange only). It does not repair the delocalization error of many-electron
+systems, and the production functional does not use it.
 
 Gating a semilocal energy density by an iso-orbital indicator to remove
 one-electron self-interaction is the Perdew--Zunger idea in orbital-free
@@ -1450,8 +1511,10 @@ Sec.~\ref{sec:nonlocal_placement}.
 
 \subsection{Atom-centered factorized attention}
 
-This block follows the architecture of Ref.~\cite{DataDrivenNonlocal2026},
-Eqs.~(6)--(13), to which the credit belongs; it is reproduced here in full
+This block follows the architecture of Kulaev \emph{et al.}~\cite{Kulaev2026},
+Eqs.~(6)--(13), to which the credit belongs; that work routes interactions
+through atom-centred coarse points in the manner of Skala~\cite{Skala2025},
+from which it also takes the per-point normalization of the envelope. The block is reproduced here in full
 because the manuscript should be readable without it.
 
 Messages travel between grid points and nuclei within a cutoff $R_c$. For each
@@ -1510,13 +1573,13 @@ The block is equivariant by construction: rotating the molecule rotates
 $\mathbf Y$, and the contractions in Eq.~\eqref{eq:invariant_contract} are
 rotational scalars.
 
-The damping factor $d_i$ replaces the $e^{-n}$ of the original formulation, which
+The damping factor $d_i$ replaces the $e^{-n}$ of Ref.~\cite{Kulaev2026}, Eq.~(13), which
 exponentiates a quantity carrying units of $a_0^{-3}$ and is therefore neither
 dimensionless nor scaling covariant. The replacement compares the local Fermi
 wavelength with a trainable length $L$,
 \begin{equation}
   d_i=\frac{1}{1+\left(k_F(\rr_i)\,L\right)^2}\in(0,1],
-  \label{eq:damping}
+  \label{eq:attf_damping}
 \end{equation}
 which is dimensionless, smooth and monotone in the density.
 
@@ -1596,17 +1659,14 @@ Each property below follows from the construction and is tested.
 \item \textbf{No nuclear information.} Nuclear positions never enter.
 \end{itemize}
 
-The block it replaces factored the kernel through $M\ll N_g$ anchors on a cubic
-lattice, the Nystr\"om approximation
-$\Phi(\rr,\rr')\approx\sum_cK(\rr,\mathbf X_c)K(\mathbf X_c,\rr')$. That cost
-$O(N_gM)$, but the lattice is fixed in space, so a rigid translation by a
-fraction of its spacing changed the energy --- by $5.8\times10^{-5}\,E_h$
-(0.04 kcal/mol) on N$_2$, and by $6.1\times10^{-5}\,E_h$ in the test above. No
-choice of anchors on a fixed lattice can remove that; evaluating the integral
-itself does.
+A Nystr\"om factorization through $M\ll N_g$ anchors on a fixed lattice,
+$\Phi(\rr,\rr')\approx\sum_cK(\rr,\mathbf X_c)K(\mathbf X_c,\rr')$, would cost only
+$O(N_gM)$. But a lattice fixed in space breaks translation invariance: a shift
+by a fraction of its spacing changes the N$_2$ energy by $5.8\times10^{-5}\,E_h$.
+Evaluating the integral itself does not.
 
 The exact integral is more expensive: $O(N_gN_c)$ with $N_c$ the grid points
-within $r_c$, and on molecular Becke grids $N_c$ is a large fraction of $N_g$
+within $r_c$, and on molecular Becke grids~\cite{Becke1988grid} $N_c$ is a large fraction of $N_g$
 (44\% for N$_2$ at level~3, $3.2\times10^8$ pairs). Two exact devices keep the
 constant down. Points are processed in spatially compact blocks, in Morton
 order, against only the keys within reach of each block. And the distance term
@@ -1626,21 +1686,31 @@ fused attention kernel, as on a GPU, is where this block is meant to run.
 
 Like the atom-centred block it is not covariant under uniform coordinate
 scaling --- $r_c$ and $\gamma_h$ are lengths --- and so it feeds the correlation
-branch only. Softmax attention over physical space has been proposed for density
-functionals before~\cite{DistanceWeighted2025}, and attention viewed as a
-quadrature of an integral operator is the view of the neural-operator
-literature; what is specific here is the combination that makes it admissible
-in an exchange--correlation functional: the electron count of each cell as the
-measure, compact support, and the sink.
+branch only. Softmax attention between grid points, with the weights scaled
+by a function of their distance, was introduced for density functionals by
+Kulaev \emph{et al.}~\cite{Kulaev2025}, who later wrote the nonlocal operator
+as a quadrature-weighted, distance-gated sum over the grid~\cite[Eq.~(2)]{Kulaev2026};
+attention viewed as a quadrature of an integral operator is the view of the
+neural-operator literature~\cite{Kovachki2023,Cao2021}. What is specific here
+is the combination that makes it admissible in an exchange--correlation
+functional: the electron count of each cell as the measure; the distance
+inside the logit, so that the kernel is a positive Gaussian times a compact
+envelope rather than a factor applied after the softmax; support compact in
+$\abs{\rr_i-\rr_j}$ itself, so that no nuclear positions enter; and the sink.
 
 \section{A transformer over the coupling constant}
 \label{sec:lambda_transformer}
 
 The interpolation of Sec.~\ref{sec:ac} compresses the whole curve $W_\lambda$
 into one number. It need not. The curve can be predicted at $Q$
-Gauss--Legendre nodes $\lambda_q\in(0,1)$ with weights $v_q$,
-$\sum_qv_q=1$, and the energy taken as the quadrature
-$E_{\rm xc}=\sum_qv_qW_{\lambda_q}$.
+Gauss--Legendre nodes $\lambda_q\in(0,1)$ with weights $v_q$, $\sum_qv_q=1$.
+The energy is \emph{not} taken as the quadrature $\sum_qv_qW_{\lambda_q}$.
+Only the scalar $d=\sum_qv_q(S^{\rm net}_q-S^{\rm anchor}_q)$ of
+Eq.~\eqref{eq:curve_difference} reaches it, as a gated correction to the logit
+of $\Phi$ multiplied by a learned, unbounded gain. The properties derived below
+therefore belong to the predicted curve, not to the energy. The energy's bounds
+come from the sigmoid of Sec.~\ref{sec:ac}, and $Q$ of the $Q+1$ outputs leave
+it unchanged.
 
 \subsection{Constraints built into the parametrization}
 
@@ -1781,13 +1851,11 @@ the same outputs does not, which is what Sec.~\ref{sec:lambda_transformer}
 predicts from the structure of its tokens. The harness is
 \texttt{experiments/ablate\_lambda\_head.py}.
 
-Both arms sit near $40$~kcal/mol, about twice the $22.79$~kcal/mol reported for
-the learned arm of Sec.~\ref{sec:ontop} under the same protocol. That figure was
-obtained before the spin-resolved exchange of Sec.~\ref{sec:spin_scaling} and
-several later changes, and which of them moved it has not been isolated. The
-corrections of this revision are not the cause: trained from the same seed,
-the code before and after them follows the same trajectory, $44.408$ against
-$44.411$~kcal/mol after seven epochs, the longest the comparison ran.
+These numbers rank nothing in absolute terms. The labels are
+CCSD(T)/cc-pVDZ atomization energies, $6$--$34$~kcal/mol below the basis-set
+limit. Twenty optimizer steps leave the training error above $20$~kcal/mol. And
+on the same frozen densities untrained SCAN scores $18.4$~kcal/mol against these
+labels. The comparison is meaningful only as a paired tie between the two heads.
 
 \section{Training}
 \label{sec:training}
@@ -1888,7 +1956,7 @@ analytic $-0.268053\,E_h$.
 \label{sec:verification}
 
 The implementation is tested at the equation level and at every seam between
-stages; the suite contains $194$ tests, including one that runs the documented
+stages; the suite contains $202$ tests, including one that runs the documented
 pipeline --- dataset construction, Stages~1--3 and evaluation --- end to end on
 a real PySCF dataset. Tests of the exact conditions deliberately randomize the parameters to a
 large scale, because those properties are claimed for \emph{every} parameter
@@ -1921,29 +1989,22 @@ vacuum contribution to $E_{\rm xc}$ & $\le10^{-12}\,E_h$ \\
 \end{tabular}
 \end{center}
 
-The one-electron energy deserves comment, because earlier versions of this
-manuscript reported a $0.125$~m$E_h$ residual and called it structural. It was a
-leak. The uniform-gas blend $e=G_\sigma e_{\rm hole}+(1-G_\sigma)e_x^{\rm S}$ keeps
+The one-electron energy is exact only because of a detail of the blend. The
+uniform-gas blend $e=G_\sigma e_{\rm hole}+(1-G_\sigma)e_x^{\rm S}$ keeps
 $1-G_\sigma=e^{-4(1+s^2)}$ of \emph{uncalibrated} Slater exchange even where
 $\alpha_\sigma=0$, which cost $0.125\,Z$~m$E_h$ for every hydrogenic density and the
-same in every single-orbital channel. The blend gate now opens fully there,
+same in every single-orbital channel. The blend gate therefore opens fully there,
 $\tilde G_\sigma=1-(1-G_\sigma)\bigl(1-e^{-(\alpha_\sigma/0.1)^2}\bigr)$, which
 differs from $G_\sigma$ by less than $4\times10^{-44}$ at the uniform gas. The
 construction of Sec.~\ref{sec:one_electron} fixes the energy \emph{moment} of the
-hole exactly, and the hydrogen energy is now exact to rounding for every
+hole exactly, and the hydrogen energy is exact to rounding for every
 parameter draw, for the hole and the adiabatic-connection functional alike.
 
-Both statements used to be weaker, for one reason. The semilocal invariants
-were computed with densities, $\tau$ and $\tau_{\rm unif}$ clamped at
-$10^{-7}$, and the Lieb--Oxford cap divided by $\max(\abs{e_x^{\rm LDA}},10^{-7})$.
-Those are absolute scales, reached below $n\approx10^{-5}$ across every
-molecular tail. There $\alpha$ tended to one instead of zero, which reopened
-the network in the tail of a one-electron density, so the hydrogen energy
-moved by up to $3\times10^{-4}$~m$E_h$ between parameter draws and by
-$5.7\times10^{-3}$~m$E_h$ between grids; the cap mistook the tail exchange for a
-vanishing enhancement and replaced it by about $0.074\,e_x^{\rm LDA}$; and
-uniform scaling held to $4\times10^{-5}$ rather than to rounding. The
-invariants are now written as exact ratios,
+Both statements also require that no absolute scale enter the invariants. A
+clamp of the densities or of $\tau$ at a fixed value is reached in every
+molecular tail; there it makes $\alpha$ tend to one instead of zero, reopens the
+network in the tail of a one-electron density, and breaks uniform scaling. The
+invariants are therefore written as exact ratios,
 $\alpha=\tau/\tau_{\rm unif}-\tfrac53s^2/d_s(\zeta)$ with
 $d_s=\tfrac12[(1+\zeta)^{5/3}+(1-\zeta)^{5/3}]$, evaluated on the true densities
 down to a vacuum floor set by the working precision. In a one-orbital tail
@@ -2037,12 +2098,13 @@ For a two-electron singlet the pair density is
 with $\Gamma$ the two-body reduced density matrix, so the opposite-spin on-top
 factor is $g_{\rm os}(0)=2P(\rr,\rr)/n(\rr)^2$: unity for an uncorrelated
 singlet, and falling to zero as the electrons localize. Evaluated from full CI
-in a cc-pVDZ basis and averaged with weight $n\,w$:
+in a cc-pVDZ basis and averaged with weight $n\,w$ (on-top densities converge
+slowly with the basis, so these values are not basis-set limits):
 
 \begin{center}
 \begin{tabular}{lrrr}
 \hline
-system & exact & Eq.~\eqref{eq:ontop_prior} & ratio \\
+system & FCI/cc-pVDZ & Eq.~\eqref{eq:ontop_prior} & ratio \\
 \hline
 He              & $0.7048$ & $0.4634$ & $1.52$ \\
 H$_2$ ($R_e$)   & $0.5464$ & $0.3754$ & $1.46$ \\
@@ -2054,9 +2116,10 @@ H$_2$ ($4\,a_0$)& $0.1671$ & $0.3169$ & $0.53$ \\
 
 Two things follow, and the second is the important one. The prior is roughly
 $50\%$ too small at equilibrium geometries, in the direction of too much
-correlation. And \emph{the sign of the error reverses}: at $4\,a_0$ the exact
-on-top collapses towards $0.01$ as the electrons localize on separate atoms,
-while a function of $r_s$ alone returns $0.32$ and rises.
+correlation. And \emph{the sign of the error reverses}: the FCI average falls
+from $0.55$ at $R_e$ to $0.17$ at $4\,a_0$, and continues towards zero, as the
+electrons localize on separate atoms, while a function of $r_s$ alone returns
+$0.32$ and rises.
 
 That collapse is static correlation. It is the same physics the
 symmetry-broken self-interaction-correction literature describes as electrons
@@ -2107,11 +2170,11 @@ learned weight,
 \end{equation}
 with every $p$ initialized to zero, so an untrained functional is exactly the
 anchored one --- the model's own exchange plus PW92 correlation --- and the LSDA
-limit is untouched. An earlier anchor reproduced $e_{\rm xc}^{\rm LSDA}$ itself. It
-lies in $(0,1)$ only where $e^{\rm LSDA}<w_0$, and so it clamped wherever the
+limit is untouched. Anchoring on $e_{\rm xc}^{\rm LSDA}$ itself would not do. That
+value lies in $(0,1)$ only where $e^{\rm LSDA}<w_0$, so it clamps wherever the
 calibrated exchange is deeper than LSDA: all of He and H$_2$ and every 1s core.
-There correlation was zero over $43$--$87\%$ of the XC energy of real molecules,
-and gradients reaching the head were attenuated by about $10^{-6}$.
+There it leaves correlation zero over $43$--$87\%$ of the XC energy of real
+molecules, and the gradients reaching the head are attenuated by about $10^{-6}$.
 
 \subsection{Measured effect}
 
@@ -2134,10 +2197,12 @@ mean & $22.79$ & $45.23$ & $-22.44$ \\
 \end{tabular}
 \end{center}
 
-All in kcal/mol. Three seeds of three, mean paired difference
-$-22.44$ with a standard error of $6.5$ and a paired $t$ of $-3.5$ on two
-degrees of freedom. The effect is fourteen times the seed spread of the frozen
-arm.
+All in kcal/mol. The learned arm is better in three seeds of three: mean paired
+difference $-22.44$, standard error $6.5$, paired $t=-3.5$ on two degrees of
+freedom, so $p=0.07$ (two-sided) and a $95\%$ interval of $[-50,+5.5]$. With
+three pairs no sign or rank test can fall below $p=0.25$. The result is
+suggestive, not established. The learned arm also adds a global mixing weight,
+which may account for part of the gain.
 
 \paragraph{On the necessity of paired seeds.}
 That last comparison is not a formality. On this dataset the held-out error of a
@@ -2270,7 +2335,6 @@ radial hole, local                & $51$ & $132$ & $492$  & $0.83$ \\
 radial hole, atom-centred attention & $83$ & $250$ & $815$  & $0.83$ \\
 interpolation, local              & $49$ & $158$ & $687$  & $0.95$ \\
 interpolation, coupling transformer & $78$ & $253$ & $819$ & $0.87$ \\
-interpolation, density anchors$^\ast$ & $116$& $400$ & $1511$ & $0.95$ \\
 \hline
 \end{tabular}
 \end{center}
@@ -2279,18 +2343,33 @@ Times in milliseconds. An exponent of one is linear; the values below one
 reflect fixed costs being amortized as the grid grows, not sublinear work. The
 functional therefore scales linearly in the grid, which is the same complexity
 class as any semilocal approximation. It does \emph{not} follow that the matrix
-algebra dominates a calculation, and an earlier version of this section said
-it did. Measured on a CPU for H$_2$O in def2-SVP on a level-3 grid, with a
+algebra dominates a calculation. Measured on a CPU for H$_2$O in def2-SVP on a level-3 grid, with a
 network far smaller than the production one, the evaluation of the functional
 and its derivative takes $99\%$ of the time of a self-consistent calculation.
 At molecular sizes the prefactor of the functional, not the cubic step, sets
 the cost.
 
-$^\ast$The density-anchored block has since been replaced by the density
-attention of Sec.~\ref{sec:density_attention}, which is exact where the anchored
-block was not, at $O(N_gN_c)$ rather than $O(N_gM)$: one forward pass for N$_2$
-on a CPU takes $7.6$~s against $2.3$~s. The atom-centred variant remains the
-fast option. And the functional derivative, obtained here by
+The prefactor is large. On N$_2$/def2-SVP at grid level~3 ($45\,248$ points),
+energy plus potential cost, per grid point:
+
+\begin{center}
+\begin{tabular}{lrr}
+\hline
+ & $\mu$s per point & relative to PBE \\
+\hline
+libxc PBE (1 thread)                      & $0.25$ & $1$ \\
+libxc SCAN (1 thread)                     & $0.46$ & $1.9$ \\
+this work, \texttt{local} (6 threads)     & $19.7$ & $79$ \\
+this work, \texttt{attf} (6 threads)      & $32.7$ & $131$ \\
+\hline
+\end{tabular}
+\end{center}
+
+\noindent An H$_2$O/def2-SVP SCF with the untrained functional converges in the
+same seven cycles as PBE, but takes $11.2$~s against $0.3$~s
+(\texttt{experiments/benchmark\_libxc.py}). The density attention of
+Sec.~\ref{sec:density_attention} costs $O(N_gN_c)$; one forward pass for N$_2$ on
+a CPU takes $7.6$~s. The functional derivative, obtained here by
 automatic differentiation, accounts for between $53$ and $69$ per cent of the
 cost of a self-consistent step; a hand-coded potential would recover most of
 that, and is not attempted in this work.
@@ -2367,10 +2446,12 @@ the blend can simply be taken term by term:
 \begin{equation}
   e_{\rm xc}=\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
       +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]
-    +\Big[G\,e^{\rm os}
-      +\left(1-G\right)\left(e_{\rm anchor}-e_x^{\rm S}\right)\Big].
+    +\left(1-\theta_\sharp\right)\Big[G\,e^{\rm os}
+      +\left(1-G\right)\left(e_{\rm anchor}-e_x^{\rm S}\right)\Big],
   \label{eq:spin_blend}
 \end{equation}
+with $G_\sigma\to\tilde G_\sigma$ in single-orbital channels, as in
+Eq.~\eqref{eq:uniform_blend}.
 Spin-Slater exchange is additive over spin to machine precision, so each
 same-spin bracket is a functional of one spin. The uniform-gas limit is
 untouched: at $s=0$, $\alpha=1$ every gate vanishes and
@@ -2402,16 +2483,12 @@ construction behind PBE's $\kappa$: $1+\kappa=1.804$ is $C_{\rm LO}=1.679$
 measured against polarized Slater exchange. With the Chan--Handy constant used
 here the same bound reads $F_x\le1.758$ against polarized Slater exchange.
 
-An earlier version of this section, and of the code, capped
-$\tfrac12\mathcal L(2e^\sigma,2n_\sigma)$ instead, and asserted that this was
-``no weaker than the total cap \ldots since energy and reference are both
-additive''. The reference is not additive:
-$(n_\uparrow+n_\downarrow)^{4/3}\neq\tfrac12\sum_\sigma(2n_\sigma)^{4/3}$
-except at $\zeta=0$. That cap was weaker than Eq.~\eqref{eq:spin_lo} by
-exactly $2^{1/3}$ at every polarization, and at $\zeta=1$ it admitted
-$F_x=2.79$ against unpolarized LDA where the theorem allows $2.215$. The
-test that now forces the cap to bind, \texttt{tests/test\_lieb\_oxford.py},
-fails on the old construction with precisely that value.
+Capping $\tfrac12\mathcal L(2e^\sigma,2n_\sigma)$ instead would be weaker. The
+reference is not additive,
+$(n_\uparrow+n_\downarrow)^{4/3}\neq\tfrac12\sum_\sigma(2n_\sigma)^{4/3}$ except at
+$\zeta=0$, so that cap is weaker than Eq.~\eqref{eq:spin_lo} by $2^{1/3}$ at every
+polarization: at $\zeta=1$ it admits $F_x=2.79$ against unpolarized LDA. The test
+\texttt{tests/test\_lieb\_oxford.py} forces the cap to bind.
 
 The strong-coupling bound $e_{\rm xc}\ge w_\infty$ is irreducibly a
 total-density statement and cannot be spin-resolved. In exchange-only mode it is
@@ -2435,76 +2512,72 @@ the uniform-gas and size-consistency limits.
 This is a trainable functional core, not a trained production functional.
 Nothing here is a benchmark result.
 
-The one-electron limit is now structural, Sec.~\ref{sec:one_electron}, but the
-statement should be read carefully. What is exact is the \emph{energy}, through
-the single universal constant $F_1$ of Eq.~\eqref{eq:F1}. The \emph{hole} is
-not: a hole local in $u$ still cannot reproduce
-$\bar h(\rr,u)=-n(\rr+\uu)$ for an arbitrary one-electron density. The
-construction imposes the correct integral of a hole whose shape remains
-approximate, which is enough for the energy and for every quantity derived from
-it by scaling, but is not the same as representing the exact hole.
+\emph{One electron.} What is exact is the \emph{energy}, through the single
+universal constant $F_1$ of Eq.~\eqref{eq:F1}, for every hydrogenic density. The
+\emph{hole} is not: a hole local in $u$ cannot reproduce
+$\bar h(\rr,u)=-n(\rr+\uu)$, and the positivity bound~\eqref{eq:positivity},
+being relative to the local density, excludes the exact exchange hole wherever
+the density rises away from the reference point. The exchange energy density
+therefore does not acquire the $-n/2r$ tail, and the potential does not acquire
+the $-1/r$ tail.
 
-Fractional-charge linearity is violated by the purely semilocal form, and
-Sec.~\ref{sec:fractional_charge} proves that it must be. It is \emph{repaired}
-by supplying the Hartree potential, Sec.~\ref{sec:vh}, which reduces the error
-from $46$ to $0.003$~m$E_h$ at no extra cost. The repair is conditional on the
-host code passing $v_{\rm H}$; without it the functional reverts to the
-$f^{4/3}$ behaviour, and barrier heights, charge-transfer energies and gaps
-should be expected to suffer accordingly.
+\emph{Fractional charge and delocalization error.} The production functional is
+semilocal and follows $E_{\rm xc}[fn_{1s}]=-\tfrac{5Z}{16}f^{4/3}$, in error by up
+to $46$~m$E_h$ (Sec.~\ref{sec:fractional_charge}). Barrier heights,
+charge-transfer energies and gaps should be expected to suffer accordingly. The
+Hartree-potential endpoint of Sec.~\ref{sec:vh} repairs this only for systems
+with at most one electron per spin. It is off by default, and enabled for a
+many-electron molecule it places N$_2$ $3.7\,E_h$ below LSDA. The exact-exchange
+form of Eq.~\eqref{eq:ac_functional} satisfies fractional charge to
+$10^{-11}$~m$E_h$, but at hybrid cost; it is retained only as a reference
+implementation.
 
-The exact-exchange form of the interpolation, Eq.~\eqref{eq:ac_functional} with
-$w_0$ taken as Fock exchange, does satisfy fractional charge --- to
-$10^{-11}$~m$E_h$ --- but it is hybrid cost and is therefore not the production
-path. It is retained in the code as a reference implementation and as the
-object against which the semilocal endpoint is judged.
+\emph{Fractional spin.} The one condition fitted in Stage~1 is fractional-spin
+constancy for hydrogen. A fractional-spin H density at radius $r$ has exactly the
+local variables $(n,s,\alpha=0,\zeta=0)$ of a two-electron hydrogenic singlet at
+$r+\tfrac12\ln2$. The condition demands correlation equal to $26\%$ of the
+model's exchange, while two-electron singlets need about $6\%$, so no semilocal
+function satisfies both. Fitting it alone deepens correlation in every
+$\alpha\approx0$, $\zeta\approx0$ region. It should be fitted jointly with He, H$^-$
+and H$_2$ correlation targets.
 
-The Hartree endpoint of Sec.~\ref{sec:vh} carries a scope restriction that must
-be stated plainly, because it is easy to miss. The expression
-$w_0^{\rm SIC}=-\tfrac12\sum_\sigma n_\sigma v_{\rm H}[n_\sigma]$ assumes the
-same-spin hole is $-n_\sigma(\rr')$, which integrates to $-N_\sigma$; the exact
-hole integrates to $-1$. It therefore overcounts by exactly the number of
-electrons in the spin channel --- sevenfold in a nitrogen atom --- and is valid
-only where $N_\sigma=1$. No semilocal indicator can detect that condition,
-because $\alpha\to0$ in the core of \emph{every} atom, where the local $1s$
-orbital dominates: an $\alpha$ gate identifies single-orbital \emph{regions},
-not single-electron \emph{systems}. Measured, the unrestricted endpoint places
-N$_2$ $3.7\,E_h$ below LSDA and every first-row atom hundreds of kcal/mol too
-low. The endpoint is therefore off by default and must be enabled deliberately,
-for systems that are globally one- or two-electron. The exact one- and
-two-electron limits reported in Sec.~\ref{sec:vh} are real and do not
-generalize beyond that set. This is the same restriction the
-self-interaction-correction literature states as exactness for one-electron
-densities and for collections of non-overlapped, spin-polarized one-electron
-densities.
+\emph{What the network can learn.} In the hole model every learned term is gated
+by $G_\sigma$ and blended by $G_\sigma$ again, so the second-order gradient
+coefficient of exchange is fixed at $0.050$ (exact $10/81=0.1235$) for every
+parameter value. The correlation deviations are bounded in pair-factor units
+rather than in units of $1-g^\ast\approx r_s$, so generic parameters do not keep
+$E_c[n_\gamma]$ finite as $\gamma\to\infty$. Neither restriction applies to the
+adiabatic-connection functional's anchor, but both remain in its exchange
+endpoint.
 
-Two design choices are recorded as unvalidated rather than justified. The
-density attention of Sec.~\ref{sec:density_attention} reads only the density,
-which keeps $E_{\rm xc}$ a functional of $n$ alone and extends to systems with no
-nuclei; it is exactly invariant and size consistent, but on a CPU it costs
-several times the atom-centred block, and no ablation has yet shown it more
-accurate. And the logarithmic feature map, motivated by the saturation of
-the bounded maps --- the derivative of $s^2/(1+s^2)$ is $2\times10^{-3}$ at
-$s=10$, so a network cannot distinguish $s=10$ from $s=20$ --- failed its
-three-seed test, favouring the logarithm in only one seed of three. Both remain
-available as options and neither is the default.
+\emph{Model constraints.} The cusp ratio comes from a linear model of
+$g_\lambda(0)$, and $\bar g_{\rm os}(0)\le1$ is a model bound: the Heitler--London
+singlet of stretched H$_2$ has $g(0)\to2$ at the bond midpoint. The local
+Lieb--Oxford cap and the floor $e_{\rm xc}\ge w_\infty$ are design choices, not
+theorems. Positivity is imposed at constraint nodes, not certified between them.
 
-Nothing in this work has been trained on a production dataset. The atomization
-energies quoted in Sec.~\ref{sec:ontop} come from a ten-molecule set with
-CCSD(T)/cc-pVDZ references, seven reactions in training and three held out.
-They establish that a stated architectural change survives a controlled
-comparison; they are not benchmark accuracies, and the absolute numbers are not
-comparable between training runs that used different schedules.
+\emph{Smoothness.} A few clamps (the minimum in $w_\infty^{\rm eff}$, the clamp of
+$\Phi_{\rm ISI}$, $\alpha\ge0$) are only $C^0$, and the potential can be large,
+$10^3$--$10^4$, at densities near $10^{-8}$.
 
-The cusp is imposed as the ratio~\eqref{eq:kappa} taken from an analytic prior
-for $g_\lambda(0)$. The ratio is exact given $g_\lambda(0)$; the prior for
-$g_\lambda(0)$ is not, and Sec.~\ref{sec:ontop} measures how far it is from
-full configuration interaction.
+\emph{Evidence.} Nothing has been trained on a production dataset. The
+atomization energies of Secs.~\ref{sec:ontop} and~\ref{sec:lambda_ablation} come
+from a ten-molecule set with CCSD(T)/cc-pVDZ references, which lie
+$6$--$34$~kcal/mol below the basis-set limit. Each ablation ran twenty optimizer
+steps, with three paired seeds and three held-out reactions. Against those
+labels untrained SCAN scores $18.4$~kcal/mol at the same densities. The
+ablations establish paired differences at best: the on-top result has $p=0.07$
+with two degrees of freedom. A credible evaluation needs MSR-ACC/TAE25
+training~\cite{MSRACC2025}, held-out test sets, and self-consistent benchmarks
+against SCAN, r2SCAN, B97M-V and Skala.
 
-Fractional-\emph{charge} linearity~\cite{PPLB1982} is not imposed. It requires
-ensemble or fractional-occupation energies rather than a condition on a fixed
-density, and is the natural next stage; together with
-Eq.~\eqref{eq:fractional_spin} it is where an explicit hole should have the
-largest advantage over enhancement-factor functionals.
+\emph{Unvalidated options.} The density attention of
+Sec.~\ref{sec:density_attention} keeps $E_{\rm xc}$ a functional of $n$ alone and
+extends to systems with no nuclei, but it costs several times the atom-centred
+block, and no ablation has shown either nonlocal block more accurate than none.
+The logarithmic feature map failed its three-seed test. Both remain options;
+neither is the default. Scale-covariant nonlocal features of the CIDER
+type~\cite{CIDER2021} could enter exchange, which the present blocks cannot.
 
 The spherical average in $u$ is exact for the energy but discards the angular
 structure of the hole, which is not recoverable for other properties. The
@@ -2521,6 +2594,26 @@ does not remove.
 
 \begin{thebibliography}{99}
 
+\bibitem{SPK2000ISI} M.~Seidl, J.~P.~Perdew and S.~Kurth,
+  Phys. Rev. Lett. \textbf{84}, 5070 (2000).
+\bibitem{GoriGiorgiVignaleSeidl2009} P.~Gori-Giorgi, G.~Vignale and M.~Seidl,
+  J. Chem. Theory Comput. \textbf{5}, 743 (2009).
+\bibitem{SeidlGoriGiorgiSavin2007} M.~Seidl, P.~Gori-Giorgi and A.~Savin,
+  Phys. Rev. A \textbf{75}, 042511 (2007).
+\bibitem{LevyPerdew1993} M.~Levy and J.~P.~Perdew,
+  Phys. Rev. B \textbf{48}, 11638 (1993).
+\bibitem{LewinLiebSeiringer2022} M.~Lewin, E.~H.~Lieb and R.~Seiringer,
+  ``Improved Lieb--Oxford bound on the indirect and exchange energies'',
+  Lett. Math. Phys. \textbf{112}, 92 (2022).
+\bibitem{Constantin2016} L.~A.~Constantin, E.~Fabiano and F.~Della Sala,
+  ``Hartree potential dependent exchange functional'',
+  J. Chem. Phys. \textbf{145}, 084110 (2016).
+\bibitem{MSRACC2025} T.~Ehlert \emph{et al.}, ``Accurate Chemistry Collection:
+  coupled cluster atomization energies for broad chemical space'',
+  arXiv:2506.14492 (2025).
+\bibitem{CIDER2021} K.~Bystrom and B.~Kozinsky, ``CIDER: an expressive,
+  nonlocal feature set for machine learning density functionals with exact
+  constraints'', arXiv:2109.02788 (2021).
 \bibitem{Seidl1999} M.~Seidl,
   Phys. Rev. A \textbf{60}, 4387 (1999).
 \bibitem{Harris1974} J.~Harris and R.~O. Jones,
@@ -2569,18 +2662,29 @@ does not remove.
   J. Chem. Phys. \textbf{88}, 2547 (1988).
 \bibitem{DM21} J.~Kirkpatrick \emph{et al.},
   Science \textbf{374}, 1385 (2021).
-\bibitem{Skala2025} Microsoft Research AI for Science,
-  ``Skala: a deep-learning exchange--correlation functional'' (2025).
-  \emph{Citation to be completed by the authors.}
-\bibitem{DataDrivenNonlocal2026} Authors of
-  ``Towards Data-Driven Nonlocal Exchange--Correlation Functionals'' (2026),
-  Eqs.~(6)--(13). \emph{Citation to be completed by the authors; the
-  atom-centered factorized attention block of Sec.~\ref{sec:context} is a
-  scalar specialization of that work.}
-\bibitem{DistanceWeighted2025} Authors of
-  ``Distance-Weighted Self-Attention for Density Functionals'' (2025).
-  \emph{Citation to be completed by the authors; used as a reproduction
-  baseline in earlier versions of this code and no longer shipped.}
+\bibitem{Skala2025} G.~Luise \emph{et al.},
+  ``Accurate and scalable exchange--correlation with deep learning'',
+  arXiv:2506.14665 (2025).
+\bibitem{Kulaev2026} K.~Kulaev, B.~Protsenko, A.~Ryabov, A.~Guda, E.~Burnaev
+  and V.~Vanovskiy, ``Towards data-driven nonlocal density functionals: deep
+  learning DFT with attention to approach chemical accuracy'', AI4X 2026,
+  Singapore (2026), \url{https://openreview.net/forum?id=mC818000qd}.
+  \emph{The atom-centered factorized attention block of
+  Sec.~\ref{sec:context} is a scalar specialization of its Eqs.~(6)--(13).}
+\bibitem{Kulaev2025} K.~Kulaev, B.~Protsenko, A.~Ryabov, A.~Guda, E.~Burnaev
+  and V.~Vanovskiy, ``Distance weighted self-attention for nonlocal density
+  functional approximation by artificial neural network'', AI4X 2025,
+  Singapore (2025), \url{https://openreview.net/forum?id=WCKeq3QW3k}.
+\bibitem{EGXC2025} N.~Gao, E.~Eberhard and S.~G\"unnemann,
+  ``Learning equivariant non-local electron density functionals'',
+  in \emph{International Conference on Learning Representations} (2025),
+  arXiv:2410.07972.
+\bibitem{Kovachki2023} N.~Kovachki, Z.~Li, B.~Liu, K.~Azizzadenesheli,
+  K.~Bhattacharya, A.~Stuart and A.~Anandkumar, ``Neural operator: learning
+  maps between function spaces with applications to PDEs'',
+  J. Mach. Learn. Res. \textbf{24}(89), 1--97 (2023).
+\bibitem{Cao2021} S.~Cao, ``Choose a transformer: Fourier or Galerkin'',
+  Adv. Neural Inf. Process. Syst. \textbf{34} (2021), arXiv:2105.14995.
 \bibitem{e3nn} M.~Geiger and T.~Smidt,
   ``e3nn: Euclidean neural networks'', arXiv:2207.09453 (2022).
 \bibitem{SeidlPerdewLevy1999} M.~Seidl, J.~P.~Perdew and M.~Levy,
@@ -2599,9 +2703,6 @@ does not remove.
 
 \bibitem{OTDFT} G.~Buttazzo, L.~De Pascale and P.~Gori-Giorgi,
   Phys. Rev. A \textbf{85}, 062502 (2012).
-  \emph{The Sinkhorn pair-density transport used in earlier versions of this
-  code is an instance of the optimal-transport formulation of DFT described
-  here.}
 
 \end{thebibliography}
 
