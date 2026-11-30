@@ -21,7 +21,7 @@ dependencies = [
 pyscf = ["pyscf>=2.3", "scipy>=1.10"]
 
 [project.urls]
-Repository = "https://github.com/paramvir3/acha-xc-public"
+Repository = "https://github.com/paramvir3/acha-xc"
 
 [tool.setuptools.packages.find]
 where = ["src"]
