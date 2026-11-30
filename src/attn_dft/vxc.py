@@ -100,8 +100,13 @@ def grid_functional_derivatives(
     pair-density terms.
     """
 
-    if torch.any(quadrature_weights <= 0.0):
-        raise ValueError("functional derivatives require strictly positive quadrature weights")
+    # Negative weights are legitimate quadrature weights: PySCF's default
+    # NWChem-pruned grids use Lebedev rules with negative weights at levels 2-3,
+    # and discarding those points biased every integral (H2O integrated to
+    # 10.10 electrons on a level-3 grid).  Only an exactly zero weight is
+    # unusable, because the potential below is the gradient divided by w.
+    if torch.any(quadrature_weights == 0.0):
+        raise ValueError("functional derivatives require nonzero quadrature weights")
     rho_up_var = _clone_with_grad(rho_up)
     rho_down_var = _clone_with_grad(rho_down)
     grad_up_var = _clone_with_grad(grad_rho_up)
@@ -148,7 +153,7 @@ def grid_functional_derivatives(
         torch.zeros_like(variable) if gradient is None else gradient
         for variable, gradient in zip(variables, gradients)
     )
-    weight_1d = torch.clamp(weights, min=torch.finfo(weights.dtype).tiny)
+    weight_1d = weights  # nonzero (checked above) and of either sign
     return GridFunctionalDerivatives(
         total_xc_energy=output.total_xc_energy,
         differentiated_energy=energy,

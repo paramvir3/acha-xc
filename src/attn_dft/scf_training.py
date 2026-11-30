@@ -115,7 +115,7 @@ def self_consistent_record(
     import numpy as np
     from pyscf.dft import numint
 
-    from .pyscf_interface import make_acha_uks
+    from .pyscf_interface import check_grid_electron_count, make_acha_uks
 
     # NOT wrapped in torch.no_grad().  The SCF builds its XC matrix from
     # grid_functional_derivatives, which differentiates the energy with respect
@@ -140,12 +140,13 @@ def self_consistent_record(
     if dm.ndim == 2:                                   # restricted: split evenly
         dm = np.stack([0.5 * dm, 0.5 * dm])
     grids = mean_field.grids
-    keep = np.asarray(grids.weights) > 0.0
+    keep = np.asarray(grids.weights) != 0.0   # negative weights are legitimate
     coords = np.asarray(grids.coords)[keep]
     weights = np.asarray(grids.weights)[keep]
     ao = numint.eval_ao(mol, coords, deriv=2)
     up = numint.eval_rho(mol, ao, dm[0], xctype="MGGA", hermi=1)
     down = numint.eval_rho(mol, ao, dm[1], xctype="MGGA", hermi=1)
+    check_grid_electron_count(mol, dm, weights, up[0] + down[0], strict=False)
 
     total_dm = dm[0] + dm[1]
     core = mol.intor("int1e_kin") + mol.intor("int1e_nuc")

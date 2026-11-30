@@ -1,9 +1,13 @@
-r"""An untrained adiabatic-connection model must *be* LSDA.
+r"""An untrained adiabatic-connection model must *be* its anchor.
 
-This is the most basic sanity check for a functional built on a uniform-gas
-anchor, and it did not exist.  Its absence hid a defect that produced a
+The anchor is the model's own exchange plus PW92 correlation, which is LSDA at
+the uniform gas.  This is the most basic sanity check for a functional built on
+an anchor, and it did not exist.  Its absence hid a defect that produced a
 522 kcal/mol atomization error before a single gradient step, on a model whose
-118 other tests all passed.
+118 other tests all passed.  An earlier anchor reproduced LSDA itself; it
+clamped wherever the calibrated exchange was deeper than LSDA, and this test
+missed that because its density has alpha = 1 everywhere.  The real-molecule
+check is in ``test_phase0_regressions.py``.
 """
 
 import math
@@ -61,35 +65,47 @@ def _molecule_like(seed: int, n_side: int = 9) -> dict:
 
 
 class ReducesToLSDATests(unittest.TestCase):
-    def test_untrained_model_is_lsda_on_an_inhomogeneous_density(self):
-        r"""``e_xc = w_inf + (w_0 - w_inf) Phi_anchor = e_xc^LSDA`` identically.
+    def test_untrained_model_is_its_anchor_on_an_inhomogeneous_density(self):
+        r"""``e_xc = w_0 + (1 - theta_#) e_c^PW92`` identically at initialization.
 
-        The anchor is defined as
-        ``Phi_anchor = (e_xc^LSDA - w_inf_eff)/(w_0 - w_inf_eff)``, so the
-        algebra collapses exactly.  Any deviation means something is perturbing
-        ``Phi`` at initialization.
+        The anchor is ``Phi_anchor = 1 + (1 - theta_#) e_c / (w_0 - w_inf_eff)``,
+        so ``w_inf_eff + (w_0 - w_inf_eff) Phi_anchor`` collapses to the model's
+        own exchange plus PW92 correlation.  Any deviation means something is
+        perturbing ``Phi`` at initialization.  (At the uniform gas ``w_0`` is
+        Slater exchange, so this is LSDA there.)
         """
+
+        from attn_dft.ac_interpolation import one_electron_indicator
+        from attn_dft.energy import spin_lda_exchange_energy_density
+        from attn_dft.radial_hole import semilocal_invariants
 
         for lambda_nodes in (0, 4, 8):
             for seed in (0, 1):
                 case = _molecule_like(seed)
-                reference = float(
-                    torch.sum(
-                        spin_lda_xc_energy_density(case["rho_up"], case["rho_down"])
-                        * case["quadrature_weights"]
-                    )
-                )
                 torch.manual_seed(seed)
                 model = SemilocalACFunctional(
                     hidden_dim=32, num_layers=2, nonlocal_mode="local",
                     use_dispersion=False, lambda_nodes=lambda_nodes,
                 ).double()
                 with torch.no_grad():
-                    energy = float(model(**case).xc_energy)
+                    result = model(**case)
+                    invariants = semilocal_invariants(
+                        case["rho_up"], case["rho_down"], case["grad_rho_up"],
+                        case["grad_rho_down"], case["tau_up"], case["tau_down"],
+                    )
+                    correlation = (
+                        spin_lda_xc_energy_density(case["rho_up"], case["rho_down"])
+                        - spin_lda_exchange_energy_density(case["rho_up"], case["rho_down"])
+                    ) * (1.0 - one_electron_indicator(invariants, 0.1, 0.1))
+                    reference = float(torch.sum(
+                        (result.exchange_energy_density + correlation)
+                        * case["quadrature_weights"]
+                    ))
+                energy = float(result.xc_energy)
                 self.assertLess(
-                    abs(energy - reference), 1.0e-6,
+                    abs(energy - reference), 1.0e-9,
                     f"lambda_nodes={lambda_nodes} seed={seed}: "
-                    f"untrained model is {energy - reference:+.4f} Eh from LSDA",
+                    f"untrained model is {energy - reference:+.3e} Eh from its anchor",
                 )
 
     def test_lambda_transformer_returns_zero_at_initialization(self):
@@ -182,10 +198,16 @@ class HartreeEndpointScopeTests(unittest.TestCase):
         from attn_dft.hartree import hydrogenic_hartree_potential
         from attn_dft.stages import hydrogenic_one_electron_density
 
+        # A FRACTIONAL occupation.  Since the one-electron blend leak was fixed,
+        # the semilocal path is exact for the integer hydrogen atom too, so only
+        # f < 1 separates the two: -f^2 5/16 with v_H against -f^{4/3} 5/16.
+        occupation = 0.5
         case = hydrogenic_one_electron_density(1.0, n_radial=48)
+        for key in ("rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down"):
+            case[key] = occupation * case[key]
         radius = torch.linalg.norm(case["grid_positions"], dim=-1)
         potential = torch.stack(
-            [hydrogenic_hartree_potential(radius, 1.0), torch.zeros_like(radius)]
+            [occupation * hydrogenic_hartree_potential(radius, 1.0), torch.zeros_like(radius)]
         )
         torch.manual_seed(0)
         model = SemilocalACFunctional(
@@ -196,6 +218,7 @@ class HartreeEndpointScopeTests(unittest.TestCase):
         with torch.no_grad():
             supplied = float(model(**case, v_hartree=potential).xc_energy)
             omitted = float(model(**case).xc_energy)
-        self.assertGreater(abs(supplied - omitted), 1.0e-9)
-        # and it moves onto the exact one-electron energy
-        self.assertLess(abs(supplied + 0.3125), 1.0e-5)
+        exact = -(occupation**2) * 0.3125
+        self.assertGreater(abs(supplied - omitted), 1.0e-3)
+        # and it moves onto the exact fractional-charge energy
+        self.assertLess(abs(supplied - exact), 1.0e-5)

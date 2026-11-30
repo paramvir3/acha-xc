@@ -80,15 +80,25 @@ class RadialMLP(nn.Module):
 class AtomCenteredFactorizedAttentionBlock(nn.Module):
     """Atom-centered factorized attention, specialized to scalar XC outputs.
 
-    This block is a **reimplementation** of the atom-centered factorized
-    attention of
+    This block is a **reimplementation** of the E(3)-equivariant factorized
+    attention block (AttF) of
 
-        "Towards Data-Driven Nonlocal Exchange-Correlation Functionals" (2026),
-        Eqs. (6)-(13),
+        K. Kulaev, B. Protsenko, A. Ryabov, A. Guda, E. Burnaev and
+        V. Vanovskiy, "Towards Data-Driven Nonlocal Density Functionals: Deep
+        Learning DFT with Attention to approach Chemical Accuracy",
+        AI4X 2026, Singapore (2026), Eqs. (6)-(13),
+        https://openreview.net/forum?id=mC818000qd
 
-    and the credit for the architecture belongs there; see
-    ``docs/methods.tex``, Sec. "Nonlocal context", and the bibliography entry
-    ``DataDrivenNonlocal2026``.  Two things differ here:
+    and the credit for the architecture belongs there.  Each step below is one
+    equation of that work: the down-projection (6), the edge product with the
+    radial filter and spherical harmonics (7), the quadrature-weighted atom
+    summaries (8), the gate (9), the upsampling (10), the per-point normalized
+    envelope (11), the edge message (12) and the output map with core damping
+    (13).  That work routes grid--grid interactions through atom-centred
+    coarse points in the manner of Skala (G. Luise et al., arXiv:2506.14665),
+    from which it also takes the per-point normalization of Eq. (11).  See
+    ``docs/methods.tex``, Sec. "Nonlocal context", bibliography entry
+    ``Kulaev2026``.  Two things differ here:
 
     * the tensor products are specialized to scalar outputs -- scalar latent
       channels multiplied by real spherical harmonics with ``l <= 2``, contracted
@@ -130,7 +140,7 @@ class AtomCenteredFactorizedAttentionBlock(nn.Module):
     def dimensionless_damping(self, invariants: dict[str, torch.Tensor]) -> torch.Tensor:
         r"""Return a dimensionless core-damping factor in ``(0, 1]``.
 
-        The original 2026 formulation multiplies the nonlocal message by
+        Eq. (13) of Kulaev et al. (2026) multiplies the nonlocal message by
         ``exp(-rho)``.  That exponentiates a quantity with units of
         ``bohr^-3``: it is not scaling covariant, and because molecular ``rho``
         spans seven orders of magnitude it acts as a hard on/off switch at the

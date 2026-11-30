@@ -71,6 +71,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--validation-dataset", default=None, type=Path)
     parser.add_argument("--output", default=Path("acha_dft.pt"), type=Path)
     parser.add_argument("--init-checkpoint", default=None, type=Path)
+    parser.add_argument("--trust-checkpoint", action="store_true",
+                        help="load an --init-checkpoint that holds more than tensors and "
+                             "plain values; this executes code from the file")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", default=17, type=int)
     parser.add_argument("--epochs", default=1000, type=int)
@@ -148,7 +151,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     device = _device(args.device)
-    dataset = torch.load(args.dataset, map_location="cpu")
+    dataset = torch.load(args.dataset, map_location="cpu", weights_only=True)
     validate_reaction_dataset(dataset)
     reactions = list(dataset["reactions"])
     if args.limit_reactions is not None:
@@ -162,7 +165,7 @@ def main() -> None:
         )
     else:
         train_reactions = reactions
-        validation_dataset = torch.load(args.validation_dataset, map_location="cpu")
+        validation_dataset = torch.load(args.validation_dataset, map_location="cpu", weights_only=True)
         validate_reaction_dataset(validation_dataset)
         validation_reactions = list(validation_dataset["reactions"])
         if args.limit_validation_reactions is not None:
@@ -175,7 +178,8 @@ def main() -> None:
         # The checkpoint defines the model.  Rebuilding it from the command
         # line instead let any differing flag either fail the load or, worse,
         # load into a model that differed only in an unnamed hyperparameter.
-        model, args.model_config = load_model(args.init_checkpoint, device=device, dtype=dtype)
+        model, args.model_config = load_model(args.init_checkpoint, device=device, dtype=dtype,
+                                              trusted=args.trust_checkpoint)
         print(f"# model configuration from {args.init_checkpoint}: {args.model_config}")
     else:
         args.model_config = config_from_args(args)

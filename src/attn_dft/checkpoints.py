@@ -19,6 +19,7 @@ from it by the same function that built it, with a strict state-dict load.
 
 from __future__ import annotations
 
+import pickle
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -138,19 +139,44 @@ def checkpoint_payload(
     }
 
 
+def read_checkpoint(path: str | Path, trusted: bool = False) -> dict[str, Any]:
+    """Read a checkpoint file without executing code from it.
+
+    A checkpoint written by :func:`checkpoint_payload` holds only tensors and
+    plain Python values, so it loads with ``weights_only=True``, which refuses
+    any pickled object that would run code on load.  A file that needs more
+    than that was not written by this package; ``trusted=True`` loads it with
+    the full unpickler, which executes whatever the file contains, so use it
+    only for a file whose source you trust.
+    """
+
+    try:
+        return torch.load(path, map_location="cpu", weights_only=not trusted)
+    except pickle.UnpicklingError as error:
+        raise ValueError(
+            f"{path} contains objects other than tensors and plain Python values, "
+            "so loading it could execute code.  Checkpoints written by acha-xc never "
+            "do.  If you trust the file's source, pass trusted=True "
+            "(--trust-checkpoint on the command line)."
+        ) from error
+
+
 def load_model(
     checkpoint: Mapping[str, Any] | str | Path,
     device: torch.device | str = "cpu",
     dtype: torch.dtype | None = None,
+    trusted: bool = False,
 ) -> tuple[nn.Module, dict[str, Any]]:
     """Rebuild the model a checkpoint describes and load its weights strictly.
 
-    ``dtype`` defaults to the one recorded in the checkpoint.  Returns the model
-    and the resolved configuration.
+    ``checkpoint`` is a payload or a path; a path is read by
+    :func:`read_checkpoint`, safely unless ``trusted=True``.  ``dtype`` defaults
+    to the one recorded in the checkpoint.  Returns the model and the resolved
+    configuration.
     """
 
     if not isinstance(checkpoint, Mapping):
-        checkpoint = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        checkpoint = read_checkpoint(checkpoint, trusted=trusted)
     if "state_dict" not in checkpoint:
         raise ValueError("checkpoint has no state_dict")
     config = model_config(checkpoint)

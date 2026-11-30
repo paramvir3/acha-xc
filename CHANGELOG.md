@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.1.0 — first public release
+
+Research code: a trainable functional core. No trained parameters are released
+and no benchmark accuracy is claimed.
+
+### Added
+- Constraint-exact local XC hole (`ACHARadialHoleFunctional`) and the
+  adiabatic-connection functional built on it (`SemilocalACFunctional`, default).
+- Optional nonlocal blocks: the atom-centred AttF block of Kulaev et al.
+  (AI4X 2026) and a measure-weighted density attention.
+- PySCF self-consistent adapter (`make_acha_uks`), three-stage training scripts,
+  MSR-ACC/TAE25 data preparation, and a CPU benchmark against libxc
+  (`experiments/benchmark_libxc.py`).
+- Apache-2.0 licence, `CITATION.cff`, and CI on Python 3.10 and 3.12.
+
+### Fixed before release (November 2026 review)
+- Negative quadrature weights of PySCF's pruned grids are kept; grids are
+  checked against `Tr[DS]`.
+- No NaN potentials for randomized parameters.
+- `Φ` is anchored on correlation, so correlation is not clamped to zero in
+  single-orbital regions.
+- One-electron exchange is exact for every hydrogenic density (a `1 − G` blend
+  leak cost `0.125·Z` mEh).
+- The two-electron SCE co-motion map is the optimal anti-monotone map.
+- The one-electron indicator and the positivity step are smooth.
+- Checkpoints and datasets load with `weights_only=True`; the full unpickler
+  needs `--trust-checkpoint`.
+- Documentation states which conditions are exact theorems and which are model
+  constraints, and credits prior work by name.
+
+### Known limitations
+See the Limitations sections of `README.md` and `docs/methods.tex`.

@@ -43,6 +43,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", required=True, type=Path)
     parser.add_argument("--validation-dataset", default=None, type=Path)
     parser.add_argument("--init-checkpoint", required=True, type=Path)
+    parser.add_argument("--trust-checkpoint", action="store_true",
+                        help="load an --init-checkpoint that holds more than tensors and "
+                             "plain values; this executes code from the file")
     parser.add_argument("--output", default=Path("acha-xc-stage3.pt"), type=Path)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--dtype", default="float64", choices=["float64", "float32"])
@@ -115,7 +118,7 @@ def main() -> None:
     dtype = torch.float64 if args.dtype == "float64" else torch.float32
     torch.set_default_dtype(dtype)
 
-    dataset = torch.load(args.dataset, map_location="cpu", weights_only=False)
+    dataset = torch.load(args.dataset, map_location="cpu", weights_only=True)
     validate_reaction_dataset(dataset)
     reactions = list(dataset["reactions"])[: args.limit_reactions]
     if args.validation_dataset is None:
@@ -125,12 +128,13 @@ def main() -> None:
         validation_molecules = dataset["molecules"]
     else:
         train_reactions = reactions
-        validation = torch.load(args.validation_dataset, map_location="cpu", weights_only=False)
+        validation = torch.load(args.validation_dataset, map_location="cpu", weights_only=True)
         validate_reaction_dataset(validation)
         validation_reactions = list(validation["reactions"])
         validation_molecules = validation["molecules"]
 
-    model, config = load_model(args.init_checkpoint, device=device, dtype=dtype)
+    model, config = load_model(args.init_checkpoint, device=device, dtype=dtype,
+                               trusted=args.trust_checkpoint)
     print(f"# model configuration from {args.init_checkpoint}: {config}")
     molecules = {
         name: molecule_from_record(dataset["molecules"][name], basis=args.basis)

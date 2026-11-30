@@ -1,5 +1,7 @@
 # Physics Equation Audit
 
+> **Status (November 2026).** Historical record of an earlier review. The defects it lists were addressed in later commits; see the README and `git log` for the current state.
+
 Audit date: 2026-07-31 (v4 revision).
 
 ## v4 Corrective Audit
@@ -72,10 +74,10 @@ transport. Its checked statements are deliberately narrower:
 
 ## Source Basis
 
-- `235_Distance_weighted_self_att.pdf`
-- `398_Towards_Data_Driven_Nonloc.pdf`
-- `BOOK=dft_an_advanced_course.pdf`
-- Skala paper and public implementation notes
+- Kulaev, Protsenko, Ryabov, Guda, Burnaev & Vanovskiy, "Distance weighted self-attention for nonlocal density functional approximation by artificial neural network", AI4X 2025, https://openreview.net/forum?id=WCKeq3QW3k
+- Kulaev, Protsenko, Ryabov, Guda, Burnaev & Vanovskiy, "Towards Data-Driven Nonlocal Density Functionals: Deep Learning DFT with Attention to approach Chemical Accuracy", AI4X 2026, https://openreview.net/forum?id=mC818000qd
+- E. Engel and R. M. Dreizler, *Density Functional Theory: An Advanced Course* (Springer, 2011)
+- Skala: G. Luise et al., arXiv:2506.14665 (2025), and its public implementation
 - Perdew-style DFT constraints used as design criteria: exact spin scaling,
   uniform-density exchange recovery, XC-hole charge conservation, and correct
   long-range noncovalent behavior

@@ -227,12 +227,18 @@ def two_electron_comotion(
 
     .. math::
 
-        N_e(f(r)) = \begin{cases} N_e(r)+1, & N_e(r)\le 1,\\
-                                   N_e(r)-1, & N_e(r)> 1.\end{cases}
+        N_e(f(r)) = 2 - N_e(r) .
 
-    This is the exact solution of the multi-marginal transport problem in this
-    case, not a model: with two electrons the optimal configuration is
-    antipodal, so the interelectronic distance is simply :math:`r+f(r)`.
+    With two electrons the optimal configuration is antipodal, so the
+    interelectronic distance is :math:`r+f(r)`, and the cost :math:`1/(r+f)`
+    is a convex function of :math:`r+f`.  By the rearrangement inequality the
+    optimal radial map is therefore *anti-monotone* -- the nearer one electron
+    is to the nucleus, the farther out the other -- which is the map above
+    (Seidl, PRA 60, 4387 (1999); Seidl, Gori-Giorgi and Savin, PRA 75,
+    042511 (2007)).  An earlier version used the shift
+    :math:`N_e(f)=N_e(r)\pm1`, which preserves the measure but is not
+    optimal: it put :math:`W_\infty` of a hydrogenic He density 52 mEh above
+    the true minimum.
     """
 
     ne = cumulative_electron_number(radius, rho)
@@ -241,7 +247,7 @@ def two_electron_comotion(
         raise ValueError(
             f"two_electron_comotion requires a two-electron density; got N = {float(total):.6g}"
         )
-    target = torch.where(ne <= 1.0, ne + 1.0, ne - 1.0)
+    target = 2.0 - ne
     # invert N_e by monotone interpolation: N_e is strictly increasing
     index = torch.searchsorted(ne.contiguous(), target.contiguous().clamp(ne[0], ne[-1]))
     index = index.clamp(1, radius.shape[0] - 1)
@@ -306,12 +312,11 @@ def exact_two_electron_sce(
         V_{ee}^{\rm SCE}
         = \frac12\int d\mathbf r\, n(\mathbf r)\,\frac{1}{|\mathbf r-\mathbf f(\mathbf r)|}
         = \frac12\int_0^\infty 4\pi r^2 n(r)\,\frac{dr}{r+f(r)}
-        = \int_0^1\frac{dN}{a(N)+a(N+1)} ,
+        = \int_0^1\frac{dN}{a(N)+a(2-N)} ,
 
     the antipodal arrangement giving :math:`|\mathbf r-\mathbf f|=r+f`, and
     :math:`a(N)` the radius enclosing :math:`N` electrons.  The last form is
-    the one evaluated: it has no jump where the co-motion function changes
-    branch, so it converges at second order on any radial grid.  The
+    the one evaluated: it converges at second order on any radial grid.  The
     Hartree energy of the same spherical density is subtracted with the standard
     shell formula
 
@@ -325,23 +330,21 @@ def exact_two_electron_sce(
     """
 
     # Integrated in the electron number rather than in r.  With a(N) the
-    # radius enclosing N electrons, f(a(N)) = a(N +- 1), and the two halves of
+    # radius enclosing N electrons, f(a(N)) = a(2 - N), and the two halves of
     # the r integral are the same pairs counted twice, so
     #
-    #     V_ee^SCE = (1/2) int_0^2 dN / (a(N) + f(a(N))) = int_0^1 dN / (a(N) + a(N + 1)).
+    #     V_ee^SCE = (1/2) int_0^2 dN / (a(N) + f(a(N))) = int_0^1 dN / (a(N) + a(2 - N)).
     #
-    # In r the integrand jumps where N_e(r) = 1, because the co-motion function
-    # changes branch there, and the trapezoid rule then carries an O(h) error
-    # that oscillates with where the jump falls between grid points: measured
-    # +-4e-4 Eh between successive grid refinements, uniform or logarithmic.
-    # In N the integrand is smooth and the midpoint rule converges.
+    # Integrating in N converges at second order on any radial grid.  (In r,
+    # the earlier shift map jumped where N_e(r) = 1; the anti-monotone map is
+    # continuous, with f(a(1)) = a(1).)
     ne = cumulative_electron_number(radius, rho)
     if not torch.isclose(ne[-1], torch.full_like(ne[-1], 2.0), atol=1.0e-3):
         raise ValueError(f"exact_two_electron_sce requires two electrons; got N = {float(ne[-1]):.6g}")
     samples = radius.shape[0]
     fraction = (torch.arange(samples, dtype=rho.dtype, device=rho.device) + 0.5) / samples
     inner = _enclosing_radius(ne, radius, fraction)
-    outer = _enclosing_radius(ne, radius, fraction + 1.0)
+    outer = _enclosing_radius(ne, radius, 2.0 - fraction)
     vee = torch.mean(torch.reciprocal((inner + outer).clamp(min=1.0e-30)))
     hartree = spherical_hartree_energy(radius, rho)
     return vee - hartree
@@ -407,12 +410,24 @@ def correlation_strength(
     # denominator is not floored at an absolute value.  An earlier version used
     # max(|w_0|, 1e-7), reached below n ~ 1e-5, which drove eta towards zero
     # across every molecular tail.  In vacuum both vanish and eta is set to 0.
-    present = exchange_energy_density < 0.0
-    scale = torch.where(present, -exchange_energy_density, torch.ones_like(exchange_energy_density))
-    eta = torch.where(present, (exchange_energy_density - infinity) / scale,
-                      torch.zeros_like(exchange_energy_density))
-    eta = torch.clamp(eta, min=0.0)
-    return eta / (1.0 + eta)
+    #
+    # Computed WITHOUT dividing by w_0.  For w_0 < 0 the mapped value is exactly
+    #
+    #     eta / (1 + eta) = 1 - w_0 / w_inf ,      since eta = w_inf/w_0 - 1 .
+    #
+    # The earlier form divided by -w_0, which tends to zero wherever the
+    # Lieb-Oxford lower branch drives the exchange energy density towards 0^-;
+    # its backward pass then overflowed and met a zero cotangent, and
+    # randomized models returned NaN potentials with finite energies on real
+    # molecules.  w_inf = -c n^{4/3} vanishes only in vacuum, which is masked.
+    present = (exchange_energy_density < 0.0) & (infinity < 0.0)
+    safe_infinity = torch.where(present, infinity, -torch.ones_like(infinity))
+    mapped = torch.where(
+        present,
+        1.0 - exchange_energy_density / safe_infinity,
+        torch.zeros_like(exchange_energy_density),
+    )
+    return mapped.clamp(min=0.0, max=1.0)
 
 
 # Zero-point coefficient of the point-charge-plus model, derived below.
