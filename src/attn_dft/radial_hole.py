@@ -119,6 +119,10 @@ FERMI_ON_TOP = 1.0 / (6.0 * PI**2)
 #: the same choice PBE and SCAN make.
 LIEB_OXFORD_FACTOR = 2.215
 
+#: Exponent of the p-norm soft minimum in the positivity step.  Larger is
+#: closer to the hard step and less smooth; s never exceeds the hard step.
+FEASIBLE_STEP_SHARPNESS = 8
+
 #: Two same-spin channels and one opposite-spin channel.  A single
 #: opposite-spin channel is exact: the local spherically-averaged pair
 #: factor is identical for the two spin orders, because the partner
@@ -520,7 +524,7 @@ def one_electron_indicator(
     .. math::
 
         \theta_1=\exp\!\left[-(\alpha/a_1)^2\right]
-                 \exp\!\left[-((1-|\zeta|)/b_1)^2\right].
+                 \exp\!\left[-((1-\zeta^2)/b_1)^2\right].
 
     Both factors are needed.  A two-electron singlet also has ``alpha = 0`` but
     ``zeta = 0``, and it has genuine correlation; a spin-polarized many-electron
@@ -529,8 +533,11 @@ def one_electron_indicator(
 
     alpha = invariants["alpha"]
     zeta = invariants["zeta"]
+    # 1 - zeta^2 rather than 1 - |zeta|: both vanish only at |zeta| = 1, but
+    # |zeta| has a cusp at zeta = 0, where every closed shell sits, and it put
+    # a 4e-4 relative jump into v_xc there.
     return torch.exp(-(alpha / alpha_width).pow(2)) * torch.exp(
-        -((1.0 - zeta.abs()) / polarization_width).pow(2)
+        -((1.0 - zeta.pow(2)) / polarization_width).pow(2)
     )
 
 
@@ -1337,7 +1344,7 @@ class LocalRadialHoleTransport(nn.Module):
         rows: torch.Tensor,
         lower: torch.Tensor,
     ) -> torch.Tensor:
-        r"""Largest ``s in [0,1]`` with ``rows @ (prior + s*deviation) >= lower``.
+        r"""A smooth step ``s in (0,1]`` with ``rows @ (prior + s*deviation) >= lower``.
 
         The feasible set ``{C : A C = t, R C \ge l}`` is convex, the prior lies
         in it, and the deviation lies in the null space of ``A``.  Moving along
@@ -1368,10 +1375,43 @@ class LocalRadialHoleTransport(nn.Module):
         floor = relative * d.abs().amax(dim=-1, keepdim=True).clamp(min=1.0e-30)
         blocking = d < -floor
         headroom = p.clamp(min=0.0)
-        ratio = torch.where(
-            blocking, headroom / torch.clamp(-d, min=1.0e-30), torch.full_like(d, float("inf"))
+        # SMOOTH STEP.  The hard rule s = min(1, min_m p_m/(-d_m)) is only C^0:
+        # it kinks wherever the binding row changes or s reaches 1, which left
+        # E_xc non-differentiable at finite-difference resolution on real
+        # molecules; and for s < 1 it makes C invariant under dC -> c dC, so the
+        # gradient along the output magnitude vanished identically.  With
+        # q_m = -d_m/p_m on the blocking rows (the full step is feasible iff
+        # max q <= 1) the p-norm soft minimum
+        #
+        #     s = (1 + sum_m q_m^k)^(-1/k) ,     k = FEASIBLE_STEP_SHARPNESS,
+        #
+        # is smooth, equals 1 when nothing blocks, and never exceeds the hard
+        # step (s <= 1/max q), so every inequality still holds.  The floor on
+        # p caps q at 1e30, which keeps q^k finite; for a row active at the
+        # prior (p = 0) it gives s ~ 1e-30 instead of exactly 0.
+        k = float(FEASIBLE_STEP_SHARPNESS)
+        # The denominator is made safe on EVERY row, not only the blocking ones:
+        # torch.where differentiates both branches, and a 0/0 in the unused one
+        # turns into NaN in the backward pass.
+        denominator = torch.where(
+            blocking, torch.maximum(headroom, 1.0e-30 * (-d)), torch.ones_like(d)
         )
-        return ratio.amin(dim=-1).clamp(min=0.0, max=1.0)
+        q = torch.where(blocking, (-d) / denominator, torch.zeros_like(d))
+        q_max = q.amax(dim=-1, keepdim=True)
+        live = q_max > 0.0
+        safe_max = torch.where(live, q_max, torch.ones_like(q_max))
+        ratio_sum = (q / safe_max).pow(k).sum(dim=-1, keepdim=True)
+        ratio_sum = torch.where(live, ratio_sum, torch.ones_like(ratio_sum))
+        norm = torch.where(live, safe_max * ratio_sum.pow(1.0 / k), torch.zeros_like(q_max))
+        norm = norm.squeeze(-1)
+        small = norm <= 1.0
+        safe_small = torch.where(small, norm, torch.zeros_like(norm))
+        safe_large = torch.where(small, torch.ones_like(norm), norm)
+        return torch.where(
+            small,
+            (1.0 + safe_small.pow(k)).pow(-1.0 / k),
+            (1.0 + safe_large.pow(-k)).pow(-1.0 / k) / safe_large,
+        )
 
     # ------------------------------------------------------------------
     # energy
@@ -1990,9 +2030,23 @@ class LocalRadialHoleTransport(nn.Module):
         # The two same-spin terms, each a functional of its own spin alone.
         # Built once and used both here and by the per-spin Lieb-Oxford cap
         # below, so the cap acts on exactly the objects the energy is made of.
+        # The blend gate opens fully in a single-orbital channel.  There the
+        # hole term already carries the exact one-electron calibration F_1, but
+        # G_sigma = 1 - e^{-4(1+s^2)} < 1, so the plain blend leaked (1 - G_sigma)
+        # of uncalibrated Slater exchange: +0.125 mEh in hydrogen, 0.125 Z mEh
+        # for any hydrogenic density, and the same leak in every 1s channel.
+        # theta_# = exp[-(alpha_sigma/0.1)^2] is < 4e-44 at alpha = 1, so the
+        # uniform-gas limit is untouched, and it reads one spin only, so spin
+        # scaling is too.
+        blend_gate = {
+            order: 1.0 - (1.0 - spin_gate[order]) * (
+                1.0 - same_spin_one_electron_indicator(invariants, order, alpha_width=0.1)
+            )
+            for order in ("up", "down")
+        }
         same_spin_terms = (
-            (spin_gate["up"] * hole_terms["uu"] + (1.0 - spin_gate["up"]) * slater_up, rho_up),
-            (spin_gate["down"] * hole_terms["dd"] + (1.0 - spin_gate["down"]) * slater_down,
+            (blend_gate["up"] * hole_terms["uu"] + (1.0 - blend_gate["up"]) * slater_up, rho_up),
+            (blend_gate["down"] * hole_terms["dd"] + (1.0 - blend_gate["down"]) * slater_down,
              rho_down),
         )
         energy_density = same_spin_terms[0][0] + same_spin_terms[1][0]

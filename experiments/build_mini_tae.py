@@ -6,9 +6,13 @@ for every constituent atom, giving atomization energies
 
     TAE = sum_A E(A) - E(molecule)   > 0.
 
-Densities and grids come from a PBE parent, exactly as
-build_pyscf_frozen_density_dataset.py does, together with the spin-resolved
-Hartree potential.  Small basis and small grid: this is a *test run*, meant to
+Densities and grids come from a PBE parent (the production builder defaults
+to B3LYP).  The spin-resolved Hartree potential is stored only with
+--with-hartree, since no default model reads it.  Negative quadrature weights
+are kept; before 2026-11 they were dropped, which biased these atomization
+energies by up to +6 kcal/mol.  Note that CCSD(T)/cc-pVDZ atomization energies
+lie 6-34 kcal/mol below the basis-set limit, so this set exercises the
+pipeline but cannot rank functionals.  Small basis and small grid: this is a *test run*, meant to
 exercise the architecture end to end, not to produce a benchmark number.
 
 This is the dataset behind every three-paired-seed ablation reported in the
@@ -29,6 +33,7 @@ from attn_dft.hartree import hartree_potential_from_pyscf
 
 torch.set_default_dtype(torch.float64)
 BASIS, GRID = "cc-pvdz", 3
+WITH_HARTREE = "--with-hartree" in sys.argv[2:]   # costly, and read by no default model
 
 # geometries in Angstrom, near-equilibrium
 MOLS = {
@@ -54,7 +59,7 @@ def ccsdt(atom, spin):
 def record(atom, spin, name):
     mol = gto.M(atom=atom, basis=BASIS, spin=spin, verbose=0)
     mf = dft.UKS(mol); mf.xc = "pbe"; mf.grids.level = GRID; mf.kernel()
-    dm = mf.make_rdm1(); g = mf.grids; keep = g.weights > 0
+    dm = mf.make_rdm1(); g = mf.grids; keep = g.weights != 0   # keep negative weights
     coords, w = g.coords[keep], g.weights[keep]
     ao = numint.eval_ao(mol, coords, deriv=2)
     ru = numint.eval_rho(mol, ao, dm[0], xctype="MGGA", hermi=1)
@@ -73,7 +78,8 @@ def record(atom, spin, name):
         "grid_positions": t(coords), "quadrature_weights": t(w),
         "atom_positions": t(mol.atom_coords()),
         "atomic_numbers": torch.as_tensor(mol.atom_charges(), dtype=torch.long),
-        "v_hartree": hartree_potential_from_pyscf(mol, coords, dm, spin_resolved=True),
+        "v_hartree": (hartree_potential_from_pyscf(mol, coords, dm, spin_resolved=True)
+                      if WITH_HARTREE else None),
         "charge": 0,
         "multiplicity": spin + 1,
         "basis": BASIS,

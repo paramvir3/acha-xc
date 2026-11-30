@@ -114,6 +114,44 @@ def assemble_spin_gks_xc_matrices(
     return up, down
 
 
+def check_grid_electron_count(
+    mol: Any,
+    dm: Any,
+    weights: Any,
+    rho: Any,
+    tolerance: float = 1.0e-3,
+    strict: bool = True,
+) -> tuple[float, float]:
+    """Compare the electrons on the grid with ``Tr[D S]`` and raise if they differ.
+
+    Returns ``(on_grid, expected)``.  A relative mismatch above ``tolerance``
+    means the quadrature is not integrating the density it is given -- for
+    example because grid points were dropped -- and every XC integral on that
+    grid is then biased at a similar relative level.  Ordinary quadrature error
+    on a level-2 or finer grid is orders of magnitude below the default.
+    With ``strict=False`` a mismatch only warns: the SCF path uses that, since
+    a deliberately coarse grid is a legitimate (if inaccurate) choice there.
+    """
+
+    import numpy as np
+
+    dm_spin = np.asarray(_as_spin_density_matrix(dm))
+    overlap = mol.intor_symmetric("int1e_ovlp")
+    expected = float(np.einsum("sij,ji->", dm_spin, overlap))
+    on_grid = float(np.dot(np.asarray(weights), np.asarray(rho)))
+    if abs(on_grid - expected) > tolerance * max(1.0, abs(expected)):
+        message = (
+            f"the grid integrates {on_grid:.6f} electrons but Tr[DS] = {expected:.6f}; "
+            "the quadrature is biased (too coarse, or were grid points dropped?)"
+        )
+        if strict:
+            raise ValueError(message)
+        import warnings
+
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+    return on_grid, expected
+
+
 def pyscf_mgga_grid_inputs(
     mol: Any,
     grids: Any,
@@ -146,20 +184,23 @@ def pyscf_mgga_grid_inputs(
     ni = numint if numint is not None else pyscf_numint
     coords = np.asarray(grids.coords)
     weights = np.asarray(grids.weights)
-    # Zero-weight Becke points carry no quadrature cell and must be removed.
-    # Positive tail weights are retained: discarding them changes N and breaks
-    # the integer-sector pair-marginal constraint.
-    positive_weight = weights > 0.0
-    if not np.any(positive_weight):
-        raise ValueError("PySCF grid has no positive quadrature weights")
-    coords = coords[positive_weight]
-    weights = weights[positive_weight]
+    # Only exactly-zero weights are removed; they carry no quadrature cell.
+    # NEGATIVE weights are kept.  PySCF's default NWChem pruning uses Lebedev
+    # rules with negative weights at grid levels 2-3, and discarding them
+    # biased every integral: He integrated to 2.016 electrons, H2O to 10.10,
+    # and E_xc moved by up to 81 mEh.
+    nonzero = weights != 0.0
+    if not np.any(nonzero):
+        raise ValueError("PySCF grid has no nonzero quadrature weights")
+    coords = coords[nonzero]
+    weights = weights[nonzero]
     dm_spin = _as_spin_density_matrix(dm)
     ao = ni.eval_ao(mol, coords, deriv=1)
     rho_up = ni.eval_rho(mol, ao, dm_spin[0], xctype="MGGA", hermi=1)
     rho_down = ni.eval_rho(mol, ao, dm_spin[1], xctype="MGGA", hermi=1)
     if rho_up.shape[0] < 6 or rho_down.shape[0] < 6:
         raise RuntimeError("PySCF MGGA density did not return rho, grad, laplacian, and tau")
+    check_grid_electron_count(mol, dm_spin, weights, rho_up[0] + rho_down[0], strict=False)
     return {
         "ao": torch.as_tensor(ao.copy(), dtype=dtype, device=device),
         "rho_up": torch.as_tensor(rho_up[0].copy(), dtype=dtype, device=device),

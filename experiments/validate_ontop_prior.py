@@ -53,7 +53,7 @@ def exact_on_top(atom: str, basis: str = "cc-pvdz", grid_level: int = 1):
     grids = gen_grid.Grids(mol)
     grids.level = grid_level
     grids.build()
-    keep = grids.weights > 0
+    keep = grids.weights != 0   # negative quadrature weights are legitimate
     coords, weights = grids.coords[keep], grids.weights[keep]
     orbitals = numint.eval_ao(mol, coords, deriv=0) @ mean_field.mo_coeff
 

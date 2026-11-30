@@ -19,7 +19,7 @@ self-consistent benchmarks.
 
 Verified in `tests/test_radial_hole_v4.py` and `tests/test_semilocal_ac.py`
 with **randomized parameters** — these hold for any `θ`, not just at
-initialization. 194 tests total.
+initialization. 202 tests total.
 
 | condition | residual |
 | --- | --- |
@@ -28,20 +28,20 @@ initialization. 194 tests total.
 | hole charge `4π ∫ u² h du = -δ_σσ'` | `≤ 5e-12` |
 | same-spin Pauli on-top `h(r,0) = -n_σ` | `≤ 1e-11` |
 | coupling-averaged cusp ratio | `≤ 9e-15` |
-| **pair-density positivity `g(r,u) ≥ 0`** | `≥ -1e-14` |
+| pair-factor positivity `ḡ(r,u) ≥ 0` relative to the local density, at the 47 constraint nodes (a model constraint, not exact `P ≥ 0`) | `≥ -1e-14` at the nodes |
 | **opposite-spin on-top `0 ≤ g(0) ≤ 1`** | satisfied |
 | exchange uniform scaling `E_x[n_γ] = γ E_x[n]` | `≤ 1e-14` rel., including a hydrogenic density's tail |
 | local Lieb–Oxford per spin, `e_σ ≥ −C_LO n_σ^{4/3}` | enforced; implies the total bound at every `ζ` |
 | single precision | float32 agrees with float64 to `1e-4` rel. with active heads |
 | spin-label symmetry | `0` |
 | **spin scaling `E_x[n↑,n↓] = ½(E_x[2n↑]+E_x[2n↓])`** | `≤ 1.7e-16` rel. |
-| **fractional charge `E_xc[f·n_1s] = -f²·5Z/16`** | `0.003 mEh` with `v_hartree` (`46 mEh` without) |
-| **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `0.125 mEh` (functional, grid-converged); independent of the parameters to rounding |
+| fractional charge `E_xc[f·n_1s] = -f²·5Z/16` | **not satisfied by the production model** (`f^(4/3)`, up to `46 mEh`); `0.003 mEh` only with `use_hartree_endpoint=True`, a test configuration valid for at most one electron per spin |
+| **one-electron `E_xc[n_1s^Z] = -5Z/16`** | `≤ 1e-14 Eh` for every hydrogenic density, independent of the parameters |
 | **one-electron correlation `E_c[n_1s] = 0`** | `≤ 1e-14` rel. |
-| **AC bounds `w_∞ ≤ e_xc ≤ w_0`** | `≥ 0` pointwise |
+| AC bounds `w_∞^eff ≤ e_xc ≤ w_0` | by construction; `w_∞` is the point-charge-plus model value, not an exact pointwise bound |
 | **vacuum contributes nothing to `E_xc`** | `≤ 1e-12 Eh` |
 | local Lieb–Oxford `0 ≤ F_xc ≤ 2.215` | enforced (two-sided C¹ cap) |
-| pair symmetry `P^{σσ'}(r,r') = P^{σ'σ}(r',r)` | exact by construction |
+| pair symmetry in local form, `ḡ^{↑↓}(r,u) = ḡ^{↓↑}(r,u)` | exact by construction (the nonlocal `P^{σσ'}(r,r') = P^{σ'σ}(r',r)` is out of reach of a local hole) |
 
 Cost, 200k grid points, forward + backward: **18.6 s**.
 
@@ -230,17 +230,21 @@ On the hydrogen 1s density (exact = −5/16 Eh):
 | functional | error |
 | --- | --- |
 | SCAN, TPSS | 0.00 mEh (exact by construction) |
-| **ACHA-XC** (hole and AC) | **0.125 mEh** |
+| **ACHA-XC** (hole and AC) | **0.000 mEh** (exact to rounding) |
 | PBE | 0.58 mEh |
 | M06-L | −3.55 mEh |
 | LDA | 22.3 mEh |
 
-The 0.125 mEh is **functional** error, not quadrature: it is 0.1252 mEh on
-radial grids of 240, 480, 960 and 1920 points alike, while the analytic Slater
-reference converges to 0.0000. And it is **structural**: randomizing every
-parameter leaves it unchanged to rounding. The construction fixes the hole's
-energy *moment* exactly, and the residual is what the finite radial basis leaves
-once that moment is imposed along a null-space direction subject to positivity.
+The construction fixes the hole's energy *moment* exactly, and that is enough:
+the energy is exact to rounding for every hydrogenic density and every
+parameter value. An earlier version reported a **0.125 mEh** residual and called
+it structural. It was a leak. The uniform-gas blend
+`e = G_σ e_hole + (1 − G_σ) e_x^Slater` keeps `1 − G_σ = e^{-4(1+s²)}` of
+*uncalibrated* Slater exchange even where `α_σ = 0`. That cost `0.125·Z` mEh for
+every hydrogenic density, and the same in every single-orbital channel. The
+blend gate now opens fully in single-orbital channels,
+`G̃_σ = 1 − (1 − G_σ)(1 − e^{-(α_σ/0.1)²})`, which differs from `G_σ` by less than
+`4e-44` at the uniform gas.
 
 Both used to be weaker. The semilocal invariants were computed with densities,
 `τ` and `τ_unif` clamped at `1e-7` — absolute scales, reached below `n ≈ 1e-5`
@@ -253,7 +257,7 @@ densities down to a precision-dependent vacuum floor. The hole model also leaked
 its correlation is now multiplied by `1 − θ`, exactly zero for one electron and
 `< 4e-44` from one at the uniform gas.
 
-### Fractional charge: broken semilocally, repaired by `v_H`
+### Fractional charge: broken semilocally; `v_H` repairs it only for one electron
 
 Piecewise linearity of `E(N)` requires `E_xc[f·n_1s] = -f²U[n_1s]`, but
 `e_x^Slater[f·n] = f^(4/3) e_x^Slater[n]`, and `U[f·n] = f²U[n]` is nonlocal.
@@ -277,9 +281,24 @@ charge exact:
 | 0.50 | −0.078124 | −0.078125 | −0.124016 |
 | 1.00 | −0.312497 | −0.312500 | −0.312500 |
 
-**46 mEh → 0.003 mEh**, and `v_H` is a pure functional of the density, so this
-is not a hybrid. Every SCF code already builds it for the Hartree energy; the
-dataset builder emits it, and `--architecture semilocal-ac` consumes it.
+**46 mEh → 0.003 mEh** for these one-electron densities.
+
+**This endpoint is off by default (`use_hartree_endpoint=False`), and it must
+stay off for any system with more than one electron per spin.**
+
+- **Why it fails for many electrons.** `−½ Σ_σ n_σ v_H[n_σ]` assumes the
+  same-spin hole is `−n_σ(r')`, which integrates to `−N_σ` rather than `−1`. Its
+  `α`-only gate fires in the core of every atom, where one orbital dominates,
+  and there it places N₂ 3.7 Eh below LSDA. No semilocal indicator can tell that
+  a system as a whole holds one electron.
+- **Why it is not free.** An SCF code builds the Coulomb matrix in the AO
+  basis, not `v_H` on the XC grid. The grid potential costs `O(N_grid·N_ao²)`
+  integrals. Used self-consistently, it would also need its own term in the Fock
+  matrix.
+
+The dataset builder therefore stores `v_hartree` only with `--hartree-potential`,
+and the production functional does not read it. **For the production model,
+fractional charge follows `f^(4/3)`.**
 
 ### Adiabatic-connection interpolation
 
@@ -290,18 +309,24 @@ rather than `E_xc` directly:
 e_xc = w_inf_eff + [w_0 - w_inf_eff] * Phi,   Phi = 2/(1 + sqrt(1+a)) in (0,1)
 ```
 
-`w_0` is the λ→0 endpoint (exchange), `w_∞` the λ→∞ strictly-correlated-electron
-limit from the point-charge-plus model `-0.9/r_s` per electron. Because `Phi` is
-a sigmoid, the bounds `w_∞ ≤ e_xc ≤ w_0` hold identically — the lower one is the
-density-resolved Lieb–Oxford bound and follows from `∂W_λ/∂λ ≤ 0` alone. The
-network predicts one bounded scalar field, which is also what makes the result
+`w_0` is the λ→0 endpoint (exchange). `w_∞` is the λ→∞ strictly-correlated-electron
+limit from the point-charge-plus model: `−0.89593/r_s` per electron in production,
+the Wigner calibration. Because `Phi` is a sigmoid, `w_∞^eff ≤ e_xc ≤ w_0` holds
+identically.
+
+The lower bound is a model statement, not an exact pointwise condition.
+Monotonicity of `W_λ` gives `W_∞ ≤ E_xc` only for the exact, nonlocal `W_∞`, and
+in every density tail the exact conventional-gauge energy density falls below
+`−1.44 n^{4/3}`.
+
+The network predicts one bounded scalar field, which is also what makes the result
 distillable to closed form.
 
 Two variants ship:
 
 | class | `w_0` | cost | fractional charge |
 | --- | --- | --- | --- |
-| **`SemilocalACFunctional`** | the model's own exchange hole | `O(N)`, **production** | **exact with `v_hartree`**; `f^(4/3)` without |
+| **`SemilocalACFunctional`** | the model's own exchange hole | `O(N)`, **production** | `f^(4/3)` (the `v_H` endpoint is a test configuration; see above) |
 | `ACInterpolationFunctional` | Fock exchange | hybrid, reference only | exact to `1e-11 mEh` |
 
 The semilocal variant measures **3.2 µs/grid point** at N = 32768 and needs no
@@ -330,21 +355,24 @@ The shape already carries the correct `λ^(-1/2)` strong-coupling tail, so
 matching its coefficient to the zero-point term **determines** `a` outright:
 
 ```text
-a = ((w_0 - w_inf) / w'_inf)^2 ,    w'_inf = (3/2)(4π/3)^(1/2) n^(3/2)
+a = ((w_0 - w_inf) / w'_inf)^2 ,    w'_inf = (3/4)(4π/3)^(1/2) n^(3/2) = 1.535 n^(3/2)
 ```
 
 Both endpoints *and* the leading approach to the strong-coupling one are then
 satisfied together. `w'_inf` follows from the point-charge-plus model: Gauss's
 law inside a uniformly charged sphere gives a purely harmonic well, so
-`ω = (4πn/3)^(1/2)` and the 3-D zero-point energy is `(3/2)ω` per electron. The
-`n^(3/2)` exponent is fixed independently by uniform scaling.
+`ω = (4πn/3)^(1/2)` and the 3-D zero-point energy is `(3/2)ω` per electron;
+by Hellmann–Feynman `W'_∞` is half of it, `(3/4)ω`. The `n^(3/2)` exponent is fixed
+independently by uniform scaling.
 
-> The **prefactor** is this project's own harmonic derivation, not a looked-up
-> value; published PC values differ by convention on how the zero-point energy
-> splits between the kinetic and interaction parts of `W_λ`. It enters only as a
+> This is the gradient-free coefficient `C = 1.535` of the Seidl–Perdew–Kurth
+> point-charge-plus model (PRA 62, 012502 (2000)). An earlier version used the
+> full zero-point energy and was a factor of two too large.
+>
+> The omitted gradient term matters for atoms: for a hydrogenic He density
+> `C∫n^{3/2} = 1.59`, against the SCE value of `0.62`. It enters only as a
 > *descriptor*, never as an imposed constraint, so it can cost accuracy but can
-> never violate an exact condition. Check it against Seidl–Perdew–Kurth before
-> production use.
+> never violate an exact condition.
 
 ### A transformer over the coupling constant
 
@@ -430,7 +458,16 @@ logit Φ_anchor = logit Φ_UEG + G[ m_isi ΔISI + m_ot Δ_ontop ],   m = 2σ(p) 
 ```
 
 with every `p` initialized to zero, so an untrained model is exactly the
-uniform-gas-anchored one.
+anchored one.
+
+`Φ_anchor` carries **correlation, not the total**: `e_anchor = w_0 + (1 − θ♯) e_c^PW92`,
+the model's own exchange plus PW92 correlation, which is LSDA at the uniform gas.
+
+An earlier anchor reproduced `e_xc^LSDA` itself. That anchor clamps wherever the
+calibrated exchange is deeper than LSDA, which covers all of He and H₂ and every
+1s core. There the untrained energy was `min(e^LSDA, w_0)`, correlation was zero
+over 43–87% of a molecule's XC energy, and the head's gradients were attenuated
+by about `1e-6`.
 
 > **Placement matters.** Attaching `g(0)` to the exchange sub-model leaves it
 > inert — correctly, since `w_0` is by definition the λ→0 *exchange* endpoint
@@ -457,6 +494,16 @@ spread**.
 > this project were reported as improvements and retracted, both because they
 > rested on single runs. No claim here rests on fewer than three paired seeds.
 > `experiments/ablate_ontop_anchor_ac.py` is the harness.
+
+> **Caveat on the ablations above (November 2026).** Both ablation tables
+> predate the Phase 0 fixes: the anchor of `Φ` (which clamped on molecules)
+> and the quadrature weights (negative weights were dropped, biasing the
+> held-out atomization energies by +3 to +6 kcal/mol). They also rest on
+> UCCSD(T)/cc-pVDZ labels, which lie 6–34 kcal/mol below the basis-set limit,
+> on 20 optimizer steps, and on the best epoch evaluated on the held-out set.
+> On those labels, untrained SCAN at the same densities scores 18.4 kcal/mol,
+> and the untrained functional after Phase 0 scores 20.6. The tables record
+> what was run; they cannot rank functionals.
 
 ## How training works
 
@@ -599,7 +646,8 @@ dataset = {
             "atomic_numbers": torch.tensor([A]).long(),
             "v_hartree": torch.tensor([N]),          # optional; Hartree potential
                                                      # on the grid, in Hartree.
-                                                     # Makes fractional charge exact.
+                                                     # Read only by models built with
+                                                     # use_hartree_endpoint=True.
         },
     },
     "reactions": [
@@ -665,9 +713,8 @@ PYTHONPATH=src python scripts/pretrain_exact_conditions.py \
   --architecture semilocal-ac --nonlocal-mode attf --lambda-nodes 8
 ```
 
-`--architecture semilocal-ac` is the default and the production functional; it
-consumes the `v_hartree` the dataset builder emits, which is what makes
-fractional charge exact. `--nonlocal-mode attf` is the atom-centred nonlocal
+`--architecture semilocal-ac` is the default and the production functional. It
+does not read `v_hartree`; see the fractional-charge section. `--nonlocal-mode attf` is the atom-centred nonlocal
 block, which is exactly translation and rotation invariant and fast.
 `--nonlocal-mode density` is the density attention: equally exact, a functional
 of the density alone, and several times slower on a CPU. `--lambda-nodes 8` enables the
@@ -735,7 +782,12 @@ energy = mf.kernel()
 ```
 
 The adapter evaluates the full molecular grid at each SCF step; splitting it into
-independent blocks would change the nonlocal functional derivative. PySCF retains
+independent blocks would change the nonlocal functional derivative.
+
+It keeps every nonzero quadrature weight, including the negative ones that
+PySCF's default NWChem pruning produces at grid levels 2–3. Dropping them, as
+earlier versions did, made H₂O integrate to 10.10 electrons and shifted E_xc by
+up to 81 mEh. Each grid is checked against `Tr[DS]`. PySCF retains
 the SCF loop, Coulomb build, damping, DIIS and convergence checks.
 
 ## Benchmark discipline

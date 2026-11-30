@@ -146,7 +146,7 @@ def exchange_energy_density_from_pyscf(
     ni = numint if numint is not None else pyscf_numint
     coords = np.asarray(grids.coords)
     weights = np.asarray(grids.weights)
-    keep = weights > 0.0
+    keep = weights != 0.0   # negative weights are legitimate quadrature weights
     coords, weights = coords[keep], weights[keep]
     dm_spin = _as_spin_density_matrix(dm)
     ao = ni.eval_ao(mol, coords, deriv=0)

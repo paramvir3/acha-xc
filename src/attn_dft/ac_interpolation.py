@@ -92,7 +92,7 @@ import torch
 from torch import nn
 
 from .constants import DEFAULT_EPS, PI
-from .energy import XCResult, spin_lda_xc_energy_density
+from .energy import XCResult, spin_lda_exchange_energy_density, spin_lda_xc_energy_density
 from .radial_hole import (
     bounded_scaling_features,
     inhomogeneity_gate,
@@ -136,7 +136,7 @@ def one_electron_indicator(
     .. math::
 
         \theta_1=\exp\!\left[-\left(\frac{\alpha}{a_1}\right)^2\right]
-                 \exp\!\left[-\left(\frac{1-|\zeta|}{b_1}\right)^2\right]
+                 \exp\!\left[-\left(\frac{1-\zeta^2}{b_1}\right)^2\right]
 
     Both factors are needed.  A two-electron singlet also has :math:`\alpha=0`
     but :math:`\zeta=0`, and there the endpoints do *not* coincide -- a
@@ -146,8 +146,11 @@ def one_electron_indicator(
 
     alpha = invariants["alpha"]
     zeta = invariants["zeta"]
+    # 1 - zeta^2 rather than 1 - |zeta|: both vanish only at |zeta| = 1, but
+    # |zeta| has a cusp at zeta = 0, where every closed shell sits, and it put
+    # a 4e-4 relative jump into v_xc there.
     return torch.exp(-(alpha / alpha_width).pow(2)) * torch.exp(
-        -((1.0 - zeta.abs()) / polarization_width).pow(2)
+        -((1.0 - zeta.pow(2)) / polarization_width).pow(2)
     )
 
 
@@ -723,14 +726,33 @@ class SemilocalACFunctional(nn.Module):
         )
 
         span = w0 - w_inf_eff
-        lsda = spin_lda_xc_energy_density(rho_up, rho_down)
+        # THE ANCHOR CARRIES CORRELATION, NOT THE TOTAL:
+        #
+        #     e_anchor = w_0 + (1 - theta_#) e_c^PW92 ,
+        #     Phi_anchor = 1 + (1 - theta_#) e_c^PW92 / span .
+        #
+        # An earlier anchor reproduced e_xc^LSDA itself.  That lies in (0, 1)
+        # only where e^LSDA < w_0, and w_0 carries the one-electron calibration
+        # F_1 = 1.166 x Slater wherever alpha_sigma -> 0 -- all of He and H2 and
+        # every 1s core -- so there it clamped at 1 - 1e-6.  The untrained
+        # energy was min(e^LSDA, w_0); correlation was exactly zero over 43-87%
+        # of the XC energy of real molecules (He: E_c = -4.8 mEh, exact -42);
+        # and the head received gradients attenuated by ~1e-6.  This anchor
+        # lies in (0, 1) wherever |e_c| < span, which fails only beyond
+        # r_s ~ 10^2.  At the uniform gas w_0 is Slater exactly and
+        # theta_# < 4e-44, so the LSDA limit is unchanged; the sharp indicator
+        # theta_# switches correlation off for one electron.
         # span >= 0 by construction.  The test is span > 0, not an absolute
         # threshold: span ~ n^{4/3}, and a fixed 1e-12 is reached below
         # n ~ 1e-9, which made the anchor depend on the density scale.
+        correlation = (
+            spin_lda_xc_energy_density(rho_up, rho_down)
+            - spin_lda_exchange_energy_density(rho_up, rho_down)
+        ) * (1.0 - one_electron_indicator(invariants, 0.1, 0.1))
         safe_span = torch.where(span > 0.0, span, torch.ones_like(span))
         anchor = torch.where(
             span > 0.0,
-            (lsda - w_inf_eff) / safe_span,
+            1.0 + correlation / safe_span,
             torch.full_like(span, 0.5),
         ).clamp(1.0e-6, 1.0 - 1.0e-6)
 

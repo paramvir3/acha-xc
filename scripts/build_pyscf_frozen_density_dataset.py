@@ -10,6 +10,7 @@ from pathlib import Path
 import torch
 
 from attn_dft.hartree import hartree_potential_from_pyscf
+from attn_dft.pyscf_interface import check_grid_electron_count
 
 from attn_dft.skala_data import (
     TAE25_RECORD_DOI,
@@ -48,9 +49,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--parent-xc", default="b3lyp")
     parser.add_argument("--basis", default="def2-qzvp")
     parser.add_argument(
-        "--no-hartree-potential",
+        "--hartree-potential",
         action="store_true",
-        help="skip v_H; fractional-charge linearity then reverts to the f^(4/3) error",
+        help="also store v_H on the grid (int1e_grids, O(N_grid N_ao^2)). Only a "
+             "model built with use_hartree_endpoint=True reads it, and that endpoint "
+             "is exact only for systems with at most one electron per spin",
+    )
+    parser.add_argument(
+        "--no-hartree-potential", action="store_true",
+        help="deprecated and ignored: skipping v_H is now the default",
     )
     parser.add_argument("--grid-level", default=5, type=int)
     parser.add_argument("--limit", default=None, type=int)
@@ -125,18 +132,19 @@ def run_parent_pyscf(
     numint = mf._numint
     coords = mf.grids.coords
     weights = mf.grids.weights
-    positive_weight = weights > 0.0
-    if not np.any(positive_weight):
-        raise RuntimeError("PySCF grid has no positive quadrature weights")
-    # Remove only exactly zero Becke cells. Positive tail weights are retained
-    # because they contribute to electron number and pair-density marginals.
-    coords = coords[positive_weight]
-    weights = weights[positive_weight]
+    # Remove only exactly zero cells.  Negative weights (PySCF's NWChem pruning
+    # at levels 2-3) are kept: dropping them biases N and every XC integral.
+    nonzero = weights != 0.0
+    if not np.any(nonzero):
+        raise RuntimeError("PySCF grid has no nonzero quadrature weights")
+    coords = coords[nonzero]
+    weights = weights[nonzero]
     ao = numint.eval_ao(mol, coords, deriv=1)
     rho_up = numint.eval_rho(mol, ao, dm[0], xctype="MGGA", hermi=1)
     rho_down = numint.eval_rho(mol, ao, dm[1], xctype="MGGA", hermi=1)
     if rho_up.shape[0] < 6 or rho_down.shape[0] < 6:
         raise RuntimeError("PySCF MGGA density did not return rho, grad, laplacian, and tau")
+    check_grid_electron_count(mol, dm, weights, rho_up[0] + rho_down[0])
 
     dm_total = dm[0] + dm[1]
     hcore = mf.get_hcore()
@@ -180,7 +188,7 @@ def run_parent_pyscf(
         # empty, and is too large by a factor of two for a closed-shell singlet.
         "v_hartree": hartree_potential_from_pyscf(
             mol, coords, dm, spin_resolved=True, dtype=dtype
-        ) if not args.no_hartree_potential else None,
+        ) if args.hartree_potential else None,
         "atom_positions": torch.as_tensor(mol.atom_coords().copy(), dtype=dtype),
         "atomic_numbers": torch.as_tensor(mol.atom_charges().copy(), dtype=torch.long),
         "charge": int(charge),
@@ -250,7 +258,7 @@ def main() -> None:
             "basis": args.basis,
             "grid_level": args.grid_level,
             "base_energy": "Ts + V_ne + J + E_nn from the parent density matrix",
-            "v_hartree": "spin-resolved Hartree potential [2, N]; gives exact one- and two-electron exchange and exact fractional charge",
+            "v_hartree": "spin-resolved Hartree potential [2, N]; stored only with --hartree-potential; read only by use_hartree_endpoint=True models, which are exact only for systems with at most one electron per spin",
             "reaction": "molecule_to_separated_neutral_atoms",
             "n_reactions": len(reactions),
             "n_molecules": len(molecules),
