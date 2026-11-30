@@ -128,6 +128,11 @@ PYTHONPATH=src python scripts/build_pyscf_frozen_density_dataset.py \
   --basis def2-qzvp --grid-level 5          # B3LYP parent by default
 ```
 
+MSR-ACC/TAE25 (Ehlert et al., [arXiv:2506.14492](https://arxiv.org/abs/2506.14492);
+[Zenodo record 17629321](https://doi.org/10.5281/zenodo.17629321)) is licensed
+under the Community Data License Agreement – Permissive 2.0. This repository
+downloads it on demand and redistributes none of it; cite it if you use it.
+
 Training has three stages, and every checkpoint records its full configuration:
 
 ```bash
@@ -144,6 +149,11 @@ PYTHONPATH=src python scripts/evaluate_acha.py --dataset test.pt --checkpoint ac
 
 Hold out a test set that is never used for early stopping or for model
 selection. Label every frozen-density result as such.
+
+Checkpoints are read with `torch.load(weights_only=True)`, which refuses any
+file whose pickle would execute code. Every checkpoint these scripts write
+loads that way; `--trust-checkpoint` lifts the restriction for a file from a
+source you trust.
 
 ## Limitations
 

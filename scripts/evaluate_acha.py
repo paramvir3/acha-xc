@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from attn_dft.checkpoints import load_model
+from attn_dft.checkpoints import load_model, read_checkpoint
 from attn_dft.training import evaluate_reactions, validate_reaction_dataset
 
 
@@ -30,6 +30,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--energy-floor", default=1.0e-4, type=float)
     parser.add_argument("--dtype", default=None, choices=["float64", "float32"],
                         help="defaults to the dtype recorded in the checkpoint")
+    parser.add_argument("--trust-checkpoint", action="store_true",
+                        help="load a checkpoint that holds more than tensors and plain "
+                             "values; this executes code from the file")
     return parser.parse_args()
 
 
@@ -44,7 +47,7 @@ def main() -> None:
     device = _device(args.device)
     dataset = torch.load(args.dataset, map_location="cpu")
     validate_reaction_dataset(dataset)
-    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+    checkpoint = read_checkpoint(args.checkpoint, trusted=args.trust_checkpoint)
     dtype_name = args.dtype or checkpoint.get("dtype", "float64")
     dtype = torch.float64 if dtype_name == "float64" else torch.float32
     torch.set_default_dtype(dtype)
