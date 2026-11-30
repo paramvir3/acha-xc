@@ -151,7 +151,7 @@ def main() -> None:
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     device = _device(args.device)
-    dataset = torch.load(args.dataset, map_location="cpu")
+    dataset = torch.load(args.dataset, map_location="cpu", weights_only=True)
     validate_reaction_dataset(dataset)
     reactions = list(dataset["reactions"])
     if args.limit_reactions is not None:
@@ -165,7 +165,7 @@ def main() -> None:
         )
     else:
         train_reactions = reactions
-        validation_dataset = torch.load(args.validation_dataset, map_location="cpu")
+        validation_dataset = torch.load(args.validation_dataset, map_location="cpu", weights_only=True)
         validate_reaction_dataset(validation_dataset)
         validation_reactions = list(validation_dataset["reactions"])
         if args.limit_validation_reactions is not None:

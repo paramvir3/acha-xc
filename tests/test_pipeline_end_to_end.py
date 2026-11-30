@@ -83,13 +83,13 @@ class PipelineTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_the_builder_writes_the_fields_that_used_to_break_training(self):
-        dataset = torch.load(self.dataset, weights_only=False)
+        dataset = torch.load(self.dataset, weights_only=True)
         record = next(iter(dataset["molecules"].values()))
         self.assertIsNotNone(record.get("hf_exchange_energy"))
 
     def test_every_stage_carries_the_production_architecture(self):
         for path in (self.stage1, self.stage2, self.stage3):
-            checkpoint = torch.load(path, weights_only=False)
+            checkpoint = torch.load(path, weights_only=True)
             self.assertEqual(checkpoint["architecture"], "semilocal-ac", path.name)
             self.assertEqual(checkpoint["model"], "SemilocalACFunctional", path.name)
 
@@ -99,7 +99,7 @@ class PipelineTests(unittest.TestCase):
         from attn_dft.checkpoints import build_model, load_model
         from attn_dft.training import evaluate_reactions
 
-        dataset = torch.load(self.dataset, weights_only=False)
+        dataset = torch.load(self.dataset, weights_only=True)
         reactions = list(dataset["reactions"])
         trained, config = load_model(self.stage2)
         fresh = build_model(config).double()

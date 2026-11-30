@@ -45,7 +45,7 @@ def _device(name: str) -> torch.device:
 def main() -> None:
     args = parse_args()
     device = _device(args.device)
-    dataset = torch.load(args.dataset, map_location="cpu")
+    dataset = torch.load(args.dataset, map_location="cpu", weights_only=True)
     validate_reaction_dataset(dataset)
     checkpoint = read_checkpoint(args.checkpoint, trusted=args.trust_checkpoint)
     dtype_name = args.dtype or checkpoint.get("dtype", "float64")

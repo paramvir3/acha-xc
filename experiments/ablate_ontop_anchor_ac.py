@@ -17,7 +17,7 @@ from attn_dft.training import molecule_total_energy
 
 torch.set_default_dtype(torch.float64)
 H2KCAL = 627.5094740631
-ds = torch.load(sys.argv[1], weights_only=False)
+ds = torch.load(sys.argv[1], weights_only=True)
 mols, rxns = ds["molecules"], ds["reactions"]
 HOLD = {"H2O", "N2", "C2H2"}
 train = [r for r in rxns if r["label"] not in HOLD]

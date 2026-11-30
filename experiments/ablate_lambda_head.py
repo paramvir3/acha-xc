@@ -27,7 +27,7 @@ from attn_dft.training import molecule_total_energy
 
 torch.set_default_dtype(torch.float64)
 H2KCAL = 627.5094740631
-ds = torch.load(sys.argv[1], weights_only=False)
+ds = torch.load(sys.argv[1], weights_only=True)
 EPOCHS = int(sys.argv[2]) if len(sys.argv) > 2 else 20
 DEVICE = torch.device(sys.argv[3] if len(sys.argv) > 3 else "cpu")
 mols, rxns = ds["molecules"], ds["reactions"]

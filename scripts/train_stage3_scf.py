@@ -118,7 +118,7 @@ def main() -> None:
     dtype = torch.float64 if args.dtype == "float64" else torch.float32
     torch.set_default_dtype(dtype)
 
-    dataset = torch.load(args.dataset, map_location="cpu", weights_only=False)
+    dataset = torch.load(args.dataset, map_location="cpu", weights_only=True)
     validate_reaction_dataset(dataset)
     reactions = list(dataset["reactions"])[: args.limit_reactions]
     if args.validation_dataset is None:
@@ -128,7 +128,7 @@ def main() -> None:
         validation_molecules = dataset["molecules"]
     else:
         train_reactions = reactions
-        validation = torch.load(args.validation_dataset, map_location="cpu", weights_only=False)
+        validation = torch.load(args.validation_dataset, map_location="cpu", weights_only=True)
         validate_reaction_dataset(validation)
         validation_reactions = list(validation["reactions"])
         validation_molecules = validation["molecules"]
