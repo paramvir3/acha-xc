@@ -6,11 +6,21 @@ build-backend = "setuptools.build_meta"
 name = "acha-xc"
 version = "0.1.0"
 description = "ACHA-XC: Adiabatic-Connection Hole Attention Exchange-Correlation Functional"
-requires-python = ">=3.8"
+readme = "README.md"
+authors = [{ name = "Paramvir Ahlawat" }]
+# license = "..."   # choose before release, and add the matching LICENSE file
+requires-python = ">=3.10"
 dependencies = [
   "torch>=2.0",
   "e3nn>=0.4",
+  "numpy>=1.24",
 ]
+
+[project.optional-dependencies]
+pyscf = ["pyscf>=2.3", "scipy>=1.10"]
+
+[project.urls]
+Repository = "https://github.com/paramvir3/acha-xc-public"
 
 [tool.setuptools.packages.find]
 where = ["src"]

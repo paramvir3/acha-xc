@@ -1,5 +1,7 @@
 # Originality Audit and Novelty Review — ACHA-XC v4
 
+> **Status (November 2026).** Historical record of an earlier review. The defects it lists were addressed in later commits; see the README and `git log` for the current state.
+
 > **Status (2026-07-31): acted on.** The physics defects of Part 2 are fixed and
 > verified — pair-density positivity (§2.1), the deviation scaling (§2.2), the
 > diverging length scale (§2.3), the Lieb–Oxford constant (§2.5), the pair-symmetry

@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "ACHA-XC: Adiabatic-Connection Hole Attention Exchange-Correlation Functional"
+type: software
+authors:
+  - family-names: Ahlawat
+    given-names: Paramvir
+version: 0.1.0
+repository-code: "https://github.com/paramvir3/acha-xc-public"
+# license: add the SPDX identifier once a licence is chosen

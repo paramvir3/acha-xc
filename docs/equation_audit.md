@@ -1,5 +1,7 @@
 # Physics Equation Audit
 
+> **Status (November 2026).** Historical record of an earlier review. The defects it lists were addressed in later commits; see the README and `git log` for the current state.
+
 Audit date: 2026-07-31 (v4 revision).
 
 ## v4 Corrective Audit
