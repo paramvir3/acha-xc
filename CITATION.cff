@@ -7,4 +7,4 @@ authors:
     given-names: Paramvir
 version: 0.1.0
 repository-code: "https://github.com/paramvir3/acha-xc-public"
-# license: add the SPDX identifier once a licence is chosen
+license: Apache-2.0

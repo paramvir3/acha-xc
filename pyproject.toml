@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "0.1.0"
 description = "ACHA-XC: Adiabatic-Connection Hole Attention Exchange-Correlation Functional"
 readme = "README.md"
 authors = [{ name = "Paramvir Ahlawat" }]
-# license = "..."   # choose before release, and add the matching LICENSE file
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
   "torch>=2.0",
