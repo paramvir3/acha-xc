@@ -1,14 +1,31 @@
 # ACHA-XC
 
 A neural exchange-correlation functional for Kohn–Sham DFT, built from a
-constraint-exact model of the XC hole using only meta-GGA ingredients.
-
-The network predicts the coefficients of the coupling-constant-averaged hole
-`h(r, u)` in a fixed unit-charge radial basis. In that basis the hole sum rules
-are linear constraints, imposed exactly by projection for any network output.
+constraint-exact model of the coupling-constant-averaged XC hole using only
+meta-GGA ingredients.
 
 > **Status: research code.** A trainable functional core: no trained
 > parameters are released and no benchmark accuracy is claimed.
+
+## What is new
+
+- **Exact constraints as an output layer.** The XC hole is expanded in a
+  unit-charge radial basis, so the sum rule, Pauli on-top condition and cusp
+  are linear in the predicted coefficients. A closed-form null-space projection
+  imposes them exactly for any network output, and a smooth closed-form step
+  keeps the pair factor non-negative at the constraint nodes.
+- **Exact limits by construction, for any parameters.** These hold whatever the
+  weights:
+  - the uniform-gas limit;
+  - uniform and spin scaling of exchange, from spin-resolved channels;
+  - size consistency;
+  - the one-electron limit, through a null-space calibration direction.
+- **A learned adiabatic-connection field.** The network predicts a single
+  bounded field `Φ` between the model's own exchange and the strong-coupling
+  limit, anchored on correlation so the uniform-gas limit stays exact.
+- **Density attention measured in electrons.** Each grid cell is weighted by
+  the electrons it holds, so the block converges with the grid, is exactly
+  translation and rotation invariant, and depends on the density alone.
 
 Derivations and full architecture: [`docs/methods.tex`](docs/methods.tex)
 ([PDF](docs/methods.pdf)).
@@ -37,20 +54,16 @@ Verified with randomized parameters, not only at initialization.
 
 ## Method in brief
 
-- **Hole:** `C = C_prior + G·Π₀[ΔC_θ]`. `Π₀` projects onto the constraint null
-  space, `C_prior` reproduces LSDA, and the gate `G` vanishes for the uniform gas.
-- **Spin:** same-spin channels see only their own spin, so exchange spin scaling
-  is exact; density scale and nonlocal information enter correlation only.
+- **Hole:** `C = C_prior + G·Π₀[ΔC_θ]`. `C_prior` reproduces LSDA, and the gate
+  `G` vanishes for the uniform gas.
 - **Adiabatic connection** (`SemilocalACFunctional`, default):
   `e_xc = w_∞ + (w_0 − w_∞)·Φ` with a learned `Φ ∈ (0,1)`, between the model's
   exchange `w_0` and the point-charge-plus strong-coupling limit `w_∞`.
 - **Nonlocal blocks** (optional, correlation only; neither yet beats `local`):
-  `attf` reimplements the AttF block of
-  [Kulaev et al., AI4X 2026](https://openreview.net/forum?id=mC818000qd), which
-  routes through atom-centred points as
-  [Skala](https://arxiv.org/abs/2506.14665) does; `density` is a
-  measure-weighted grid attention building on
-  [Kulaev et al., AI4X 2025](https://openreview.net/forum?id=WCKeq3QW3k).
+  `density`, the electron-measured grid attention above, and `attf`, an
+  atom-centred block adapted from the AttF architecture of
+  [Kulaev et al. (AI4X 2026)](https://openreview.net/forum?id=mC818000qd).
+  Related work is discussed in [`docs/methods.tex`](docs/methods.tex).
 
 ## Usage
 
