@@ -46,7 +46,7 @@ MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     "architecture": "semilocal-ac",
     "hidden_dim": 128,
     "num_layers": 3,
-    "nonlocal_mode": "attf",
+    "nonlocal_mode": "local",   # neither nonlocal block has yet beaten it
     "attention_cutoff": 4.0,
     "gate_scale": 4.0,
     "deviation_scale": None,

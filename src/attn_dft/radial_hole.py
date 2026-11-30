@@ -1335,7 +1335,21 @@ class LocalRadialHoleTransport(nn.Module):
         # E_xc 281 mEh away from the float64 value.
         rows = samples[1:]
         bound = -scale_cube / (6.0 * PI**2)
-        return rows, bound.unsqueeze(-1).expand(*bound.shape, rows.shape[0])
+        lower = bound.unsqueeze(-1).expand(*bound.shape, rows.shape[0])
+        if self.exchange_only:
+            # The exchange hole is non-positive, h_x <= 0, so its energy moment
+            # is too: C.mu <= 0, i.e. e_x^sigma <= 0.  One linear row, imposed
+            # in place of the pointwise rows sum_k C_k B_k(x_m) <= 0: far from
+            # the reference point the prior hole is ~0, so the pointwise rows
+            # are active there and the step would switch the network off almost
+            # everywhere.  The moment row binds only when a deviation would
+            # flip the sign of the exchange energy density; without it, once
+            # the learned terms enter at O(s^2), the gradient coefficient
+            # ranged over hundreds.  Correlation holes can be positive, so this
+            # applies in exchange-only mode alone.
+            rows = torch.cat([rows, -self.basis_energy_moment.unsqueeze(0)], dim=0)
+            lower = torch.cat([lower, torch.zeros_like(lower[..., :1])], dim=-1)
+        return rows, lower
 
     @staticmethod
     def _feasible_step(
@@ -1738,7 +1752,14 @@ class LocalRadialHoleTransport(nn.Module):
         # hole *scale*: the same-spin energy goes as 1/ell, so a network-driven
         # ell would move the one-electron energy even with the shape frozen.
         one_electron = one_electron_indicator(invariants)
-        learned_gate = gate * (1.0 - one_electron)
+        # The learned terms are gated by (1 - theta) ONLY, not by G as well.
+        # The energy blend below multiplies the hole by G again, so a G here made
+        # every learned term O(G^2) = O(s^4): the second-order gradient
+        # coefficient of exchange was frozen at 0.050 (exact 10/81) for every
+        # parameter value.  With the outer blend alone the learned terms enter at
+        # O(G) = O(s^2), so that coefficient is learnable, and the uniform-gas
+        # limit still holds exactly because the outer G vanishes there.
+        learned_gate = 1.0 - one_electron
         # Spin-resolved counterparts, used wherever a SAME-SPIN quantity is
         # produced.  Exchange is diagonal in spin, so E_x decomposes into
         # independent per-spin functionals; anything driving a same-spin channel
@@ -1753,7 +1774,7 @@ class LocalRadialHoleTransport(nn.Module):
             for order in ("up", "down")
         }
         spin_learned_gate = {
-            order: spin_gate[order] * (1.0 - spin_one_electron[order])
+            order: 1.0 - spin_one_electron[order]
             for order in ("up", "down")
         }
 
@@ -1762,9 +1783,12 @@ class LocalRadialHoleTransport(nn.Module):
             h_scale[order] = self.scaling_encoder(
                 same_spin_features(invariants, order, self.feature_map)
             )
-            h_corr[order] = self.correlation_encoder(
-                bounded_correlation_features(invariants, swap, self.feature_map)
-            )
+            # In exchange-only mode nothing downstream reads the correlation
+            # embedding, so the encoder (about half the parameters) is skipped.
+            if not self.exchange_only:
+                h_corr[order] = self.correlation_encoder(
+                    bounded_correlation_features(invariants, swap, self.feature_map)
+                )
         if self.nonlocal_block is not None and not self.exchange_only:
             if grid_positions is None or atom_positions is None:
                 raise ValueError("the nonlocal block requires grid_positions and atom_positions")
@@ -1797,7 +1821,7 @@ class LocalRadialHoleTransport(nn.Module):
                 h_corr[order] = h_corr[order] + context
         # The opposite-spin channel is a single, spin-symmetric object, so it is
         # driven by the average of the two spin orderings.
-        h_os = 0.5 * (h_corr["up"] + h_corr["down"])
+        h_os = None if self.exchange_only else 0.5 * (h_corr["up"] + h_corr["down"])
 
         bounded_log = lambda head, h, g=None: (  # noqa: E731
             (learned_gate if g is None else g)
@@ -1825,7 +1849,10 @@ class LocalRadialHoleTransport(nn.Module):
         # the cusp target kappa n lambda^4 blows up as one spin channel empties
         # (measured: |C| ~ 4e4 at n_down = 1e-10), which poisons dE/dn_sigma in
         # exactly the spin-polarized systems the functional must handle.
-        scale_os = torch.exp(bounded_log(self.opposite_scale_head, h_os))
+        scale_os = (
+            torch.ones_like(invariants["rho"]) if self.exchange_only
+            else torch.exp(bounded_log(self.opposite_scale_head, h_os))
+        )
         # invariants["rho"] is floored at the vacuum floor, so this is positive
         kf_total = (3.0 * PI**2 * invariants["rho"]).pow(1.0 / 3.0)
         lam_os = scale_os / kf_total
@@ -1837,7 +1864,7 @@ class LocalRadialHoleTransport(nn.Module):
         # head is zero-initialised, so an untrained model is exactly the old
         # analytic prior.  The gate switches it off at the uniform gas.
         analytic_on_top = torch.reciprocal(1.0 + invariants["rs"])
-        on_top = torch.sigmoid(
+        on_top = analytic_on_top if self.exchange_only else torch.sigmoid(
             torch.log(analytic_on_top) - torch.log1p(-analytic_on_top)
             + learned_gate * self.on_top_scale
             * torch.tanh(self.on_top_head(h_os).squeeze(-1))
@@ -1935,18 +1962,25 @@ class LocalRadialHoleTransport(nn.Module):
         bound = lambda head, h, unit: (  # noqa: E731
             self.deviation_scale * unit * torch.tanh(head(h)) / peak
         )
+        # Correlation deviations carry an extra factor 1 - g* = r_s/(1 + r_s),
+        # the scale of the prior's own correlation depth.  Bounded in pair-factor
+        # units alone they kept an O(1) depth as r_s -> 0, so generic parameters
+        # gave E_c[n_gamma] ~ gamma instead of a finite high-density limit.
+        rs = invariants["rs"]
+        correlation_scale = (rs / (1.0 + rs)).unsqueeze(-1)
         raw = {}
         for channel, order in (("uu", "up"), ("dd", "down")):
             value = bound(self.same_spin_head, h_scale[order], same_unit[channel])
             if not self.exchange_only:
-                value = value + bound(
+                value = value + correlation_scale * bound(
                     self.same_spin_correlation_head, h_corr[order], same_unit[channel]
                 )
             raw[channel] = value
         raw["os"] = (
             torch.zeros_like(prior["os"])
             if self.exchange_only
-            else bound(self.opposite_spin_head, h_os, rho_lambda_cube.unsqueeze(-1))
+            else correlation_scale
+            * bound(self.opposite_spin_head, h_os, rho_lambda_cube.unsqueeze(-1))
         )
 
         # In a one-electron region the physics is completely determined: the

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed (Phase 1 of the November 2026 review)
+- The learned terms are gated by `(1 − θ)` only; the energy blend's `G` already
+  removes them at the uniform gas.  The second-order gradient coefficient of
+  exchange, previously frozen at 0.050 for every parameter value, is now
+  learnable.
+- Exchange-only mode imposes `e_x^σ ≤ 0` (the energy moment of the
+  non-positive exchange hole).  This keeps the learnable gradient coefficient
+  in roughly `[−4, 1.2]`; exact is 0.1235.
+- Correlation deviations carry `r_s/(1 + r_s)`, so their energy stays bounded as
+  the density is compressed (finite high-density limit).
+- The default `nonlocal_mode` is `local`; neither nonlocal block has yet been
+  shown to help.
+- Exchange-only mode skips the unused correlation encoder and heads: about 12%
+  faster per grid point for `SemilocalACFunctional`.
+
 ## 0.1.0 — first public release
 
 Research code: a trainable functional core. No trained parameters are released

@@ -52,7 +52,7 @@ class ACHARadialHoleFunctional(nn.Module):
         self,
         hidden_dim: int = 128,
         num_layers: int = 3,
-        nonlocal_mode: str = "attf",
+        nonlocal_mode: str = "local",
         attention_cutoff: float = 4.0,
         n_coupling_nodes: int = 3,
         gate_scale: float = 4.0,

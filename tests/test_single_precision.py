@@ -53,11 +53,15 @@ def _single(inputs):
 
 class SinglePrecisionTests(unittest.TestCase):
     def test_the_positivity_search_does_not_block_in_single_precision(self):
+        # sigma = 0.01: since the learned terms are no longer damped by G and the
+        # exchange-energy sign row is imposed, larger random perturbations
+        # propose sign-flipping exchange and are (correctly) scaled back, which
+        # would hide the float32 contact-row blocking this test exists to catch.
         torch.manual_seed(0)
         double = _perturbed(LocalRadialHoleTransport(hidden_dim=16, num_layers=1,
-                                                     exchange_only=True).double())
+                                                     exchange_only=True).double(), sigma=0.01)
         single = _perturbed(LocalRadialHoleTransport(hidden_dim=16, num_layers=1,
-                                                     exchange_only=True).double())
+                                                     exchange_only=True).double(), sigma=0.01)
         single.load_state_dict(double.state_dict())
         single = single.float()
         inputs = _density()

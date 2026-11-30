@@ -444,6 +444,14 @@ the Pauli equality already pins it). Positivity is therefore imposed at the
 nodes, not certified between them; on a dense grid the analytic same-spin prior
 dips to $\bar g=-0.022$ near $x\approx0.29$.
 
+In exchange-only mode the same-spin channels carry one more row. The exchange
+hole is non-positive, so its energy moment is too, $\mathbf C\cdot\bm\mu\le0$,
+i.e.\ $e_x^\sigma\le0$. This exact consequence is imposed instead of the
+pointwise condition $\bar g_x\le1$: far from the reference point the prior hole
+is close to zero, so the pointwise rows would be active there and would switch
+the network off almost everywhere. The moment row binds only when a deviation
+would flip the sign of the exchange energy density.
+
 One further inequality is available for the opposite-spin channel. Every
 $g_\lambda(0)$ along the adiabatic connection lies in $[0,1]$: it equals one at
 $\lambda=0$, and switching on the interaction can only deplete the on-top pair
@@ -550,9 +558,16 @@ The coefficients are assembled as
   + s^\star\,\mathcal G\,\Pi_0\!\left[\Delta\mathbf C_\theta\right],
   \label{eq:assembly}
 \end{equation}
-where the gate $\mathcal G$ is $G_\sigma(1-\theta_1^\sigma)$, built from one spin's
-invariants, for the same-spin channels and $G(1-\theta_1)$ for the opposite-spin
-channel,
+where the gate $\mathcal G$ is $1-\theta_1^\sigma$, built from one spin's
+invariants, for the same-spin channels and $1-\theta_1$ for the opposite-spin
+channel. The inhomogeneity gate $G$ is deliberately \emph{not} repeated here:
+the energy blend of Eq.~\eqref{eq:uniform_blend} already multiplies the hole by
+$G$, which removes every learned term at the uniform gas, and a second factor
+would make the learned terms $O(G^2)=O(s^4)$, freezing the second-order gradient
+coefficient of exchange at the prior's value. Correlation deviations carry a
+further factor $1-g^\ast=r_s/(1+r_s)$, the scale of the prior's correlation
+depth, so that they vanish in the high-density limit. The inhomogeneity gate
+is
 with the inhomogeneity gate
 \begin{equation}
   G(s,\alpha) = 1-\exp\!\left[-c_g\left(s^2+(\alpha-1)^2\right)\right],
@@ -2541,14 +2556,13 @@ function satisfies both. Fitting it alone deepens correlation in every
 $\alpha\approx0$, $\zeta\approx0$ region. It should be fitted jointly with He, H$^-$
 and H$_2$ correlation targets.
 
-\emph{What the network can learn.} In the hole model every learned term is gated
-by $G_\sigma$ and blended by $G_\sigma$ again, so the second-order gradient
-coefficient of exchange is fixed at $0.050$ (exact $10/81=0.1235$) for every
-parameter value. The correlation deviations are bounded in pair-factor units
-rather than in units of $1-g^\ast\approx r_s$, so generic parameters do not keep
-$E_c[n_\gamma]$ finite as $\gamma\to\infty$. Neither restriction applies to the
-adiabatic-connection functional's anchor, but both remain in its exchange
-endpoint.
+\emph{What the network can learn.} The learned terms enter the energy at
+$O(G)=O(s^2)$, so the second-order gradient coefficient of exchange is
+learnable. The prior gives $0.050$ (exact $10/81=0.1235$), and the
+exchange-sign row and positivity confine it to about $[-4,1.2]$. Correlation
+deviations scale with $r_s/(1+r_s)$, so their energy stays bounded as the
+density is compressed. One-electron exactness still holds for every parameter
+value, through the factor $1-\theta_1$.
 
 \emph{Model constraints.} The cusp ratio comes from a linear model of
 $g_\lambda(0)$, and $\bar g_{\rm os}(0)\le1$ is a model bound: the Heitler--London
