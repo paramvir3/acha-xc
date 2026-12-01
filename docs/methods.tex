@@ -195,6 +195,21 @@ outside the feasible set beyond $r=1$ bohr. Together with the sum rule it caps
 the same-spin enhancement at $F_x^\sigma\le\pi(3/4\pi)^{2/3}/0.9305=1.2993$, which
 excludes the exact $-n/2r$ tail of the exchange energy density.
 
+The same-spin channels therefore use a semilocal estimate of the averaged
+density instead of $n_\sigma(\rr)$. For the exponential tangent to $n_\sigma$ at
+$\rr$, with decay $\abs{\nabla n_\sigma}/n_\sigma=2s_\sigma k_{F\sigma}$, the
+spherical average over radius $u$ is
+\begin{equation}
+  \frac{\langle n_\sigma\rangle(\rr,u)}{n_\sigma(\rr)}\approx\frac{\sinh z}{z},
+  \qquad z=2s_\sigma k_{F\sigma}u ,
+  \label{eq:tangent_average}
+\end{equation}
+and positivity becomes $\bar g^{\sigma\sigma}\ge1-\sinh z/z$. The ratio is one
+at $s=0$, so the uniform-gas limit is untouched, and $z$ is scale invariant.
+For hydrogen the exact hole now satisfies the bound at every radius: the ratio
+of the exact $\langle n\rangle$ to Eq.~\eqref{eq:tangent_average} never exceeds
+one. The opposite-spin channel keeps Eq.~\eqref{eq:positivity}.
+
 \section{Representation}
 \label{sec:rep}
 
@@ -449,22 +464,24 @@ $n_\sigma\lambda_\sigma^3=\ell_\sigma^3/(6\pi^2)$,
   \sum_k C^{\rm os}_kB_k(x)\ \ge\ -n\lambda_{\rm os}^3,
   \label{eq:pos_opposite}
 \end{align}
-for all $x\ge0$. In practice these are imposed on $M=48$ nodes
+for all $x\ge0$, where for the same spin the right-hand side is multiplied by
+$\sinh z/z$ of Eq.~\eqref{eq:tangent_average}, $z=2s_\sigma x$ at $\ell=1$. In
+practice these are imposed on $M=48$ nodes
 $x_m=24\,t_m^2$, with $t_m$ uniform on $[0,1]$, so that the nodes cluster at
 contact, where the hole changes on the scale of the Fermi wavelength (the
 same-spin contact node is dropped, because the Pauli equality already pins it).
 With $\bar g(0)=\bar g'(0)=0$ imposed exactly, positivity near contact is the
-single exact row
+single exact row (from $\sinh z/z=1+z^2/6+\dots$)
 \begin{equation}
-  \sum_k C_k^{\sigma\sigma}B''_k(0)\ \ge\ 0 ,
+  \sum_k C_k^{\sigma\sigma}B''_k(0)\ \ge\ -\frac{4s_\sigma^2}{3}\,\frac{1}{6\pi^2} ,
   \label{eq:same_spin_curvature}
 \end{equation}
 with $B''_k(0)$ analytic for every family. Positivity is checked on a dense
 grid of $6001$ points in $x\in[0,24]$: the untrained same-spin hole is the
-exact Fermi hole and non-negative everywhere, and random parameters leave
-$\bar g\ge-8\times10^{-4}$ between nodes. Evenly spaced nodes without
-Eq.~\eqref{eq:same_spin_curvature} gave $-0.022$ for the prior and $-0.38$ for
-random parameters.
+exact Fermi hole and non-negative everywhere, and for random parameters the
+margin above the bound is $\ge-10^{-13}$ between nodes. Evenly spaced nodes
+without Eq.~\eqref{eq:same_spin_curvature} gave $\bar g=-0.022$ for the prior
+and $-0.38$ for random parameters, against the local bound.
 
 In exchange-only mode the same-spin channels carry one more row. The exchange
 hole is non-positive, so its energy moment is too, $\mathbf C\cdot\bm\mu\le0$,
@@ -1779,8 +1796,9 @@ The exact $W_\lambda$ decreases monotonically. The untrained functional obeys
 this on every density tried, but it is not structural: random parameters of
 size $2$ broke it in $2$ of $36$ curves (He and molecule-like densities, $50$
 nodes in $(0,1]$). Stage~1 therefore adds the penalty
-$\sum_k\mathrm{relu}(W_{\lambda_{k+1}}-W_{\lambda_k})^2$ on the two-electron
-cases, at $\lambda\in\{0.05,0.2,0.4,0.6,0.8,1\}$. It acts on the curve that
+$\sum_k\mathrm{relu}(W_{\lambda_{k+1}}-W_{\lambda_k})^2$ on the hydrogenic
+two-electron cases (their grids are small), at
+$\lambda\in\{0.05,0.2,0.4,0.6,0.8,1\}$. It acts on the curve that
 actually produces the energy. Its second derivatives make a Stage-1 epoch about
 six times slower, a few minutes in all.
 
@@ -1841,6 +1859,24 @@ exact                   & $-42$  & $-40$  & $0$ \\
 All in m$E_h$; the fractional-spin errors are for $\xi=0.25$ and $0.5$. Fitted
 alone, fractional spin more than quadruples the error in He; fitted jointly, the
 optimizer trades the two.
+
+Hydrogenic singlets are exact for any learned single-orbital exchange $F(s)$
+(Sec.~\ref{sec:single_orbital}), so they cannot teach it. When PySCF is
+available Stage~1 therefore adds He, H$^-$ and H$_2$ ($R=1.4011$) at their
+Hartree--Fock densities (aug-cc-pVQZ, PySCF grid level~2). For a two-electron
+singlet $E_x=-E_{\rm H}/2$ at any density, so the target $-E_{\rm H}/2+E_c$ is
+exact up to the HF-versus-exact density difference, with conventional
+correlation energies (exact minus HF limit) of $-42.04$, $-39.82$ and
+$-40.85$~m$E_h$. These densities are not hydrogenic: the untrained exchange is
+off by $-4.9$, $-6.9$ and $-2.4$~m$E_h$. Stage~1 fits both the total and the
+model's exchange against the exact $-E_{\rm H}/2$. In a $300$-epoch fit the
+correlation reaches $-43.2$, $-41.8$ and $-45.2$~m$E_h$, but the exchange errors
+do not move, and they cannot: with the hydrogenic mean of $F(s)$ pinned, the
+whole range of Eq.~\eqref{eq:single_orbital} shifts these exchange energies by
+at most $0.65$, $0.68$ and $0.32$~m$E_h$. Their $s$-distributions are too close
+to the hydrogenic one for a bounded $F(s)$ to tell them apart. The remaining
+single-orbital exchange error is therefore structural for a semilocal
+$F(s)$ at $\alpha=0$, not a matter of training.
 
 Conditions that the architecture satisfies by construction --- the uniform-gas
 limit, spin-label symmetry, size consistency --- are \emph{verified}, not fitted.
@@ -2470,11 +2506,11 @@ Nothing here is a benchmark result.
 \emph{One electron.} What is exact is the \emph{energy}, through the single
 universal constant $F_1$ of Eq.~\eqref{eq:F1}, for every hydrogenic density. The
 \emph{hole} is not: a hole local in $u$ cannot reproduce
-$\bar h(\rr,u)=-n(\rr+\uu)$, and the positivity bound~\eqref{eq:positivity},
-being relative to the local density, excludes the exact exchange hole wherever
-the density rises away from the reference point. The exchange energy density
-therefore does not acquire the $-n/2r$ tail, and the potential does not acquire
-the $-1/r$ tail.
+$\bar h(\rr,u)=-n(\rr+\uu)$. The averaged-density bound,
+Eq.~\eqref{eq:tangent_average}, no longer excludes the exact exchange hole, but
+nothing makes the model reach it: the learned deviation is bounded, and the
+per-spin Lieb--Oxford cap compresses large enhancements, so the exchange energy
+density still has no $-n/2r$ tail and the potential no $-1/r$ tail.
 
 \emph{Fractional charge and delocalization error.} The production functional is
 semilocal and follows $E_{\rm xc}[fn_{1s}]=-\tfrac{5Z}{16}f^{4/3}$, in error by up
@@ -2491,8 +2527,8 @@ implementation.
 local variables $(n,s,\alpha=0,\zeta=0)$ of a two-electron hydrogenic singlet at
 $r+\tfrac12\ln2$. The condition demands correlation equal to $26\%$ of the
 model's exchange, while two-electron singlets need about $6\%$, so no semilocal
-function satisfies both. Stage~1 therefore fits it jointly with He and H$^-$;
-H$_2$, which needs a two-centre grid, is left to Stage~2.
+function satisfies both. Stage~1 therefore fits it jointly with He and H$^-$
+(hydrogenic and Hartree--Fock densities) and H$_2$.
 
 \emph{What the network can learn.} The learned terms enter the energy at
 $O(G)=O(s^2)$, so the second-order gradient coefficient of exchange is

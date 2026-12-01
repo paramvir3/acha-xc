@@ -139,9 +139,45 @@ class TwoElectronJointFitTests(unittest.TestCase):
                                            * case.inputs["quadrature_weights"]))
                 self.assertAlmostEqual(exchange, -5.0 * case.metadata["zeta"] / 8.0, delta=1.0e-3)
         correlation = two_electron_correlation(model, cases)
-        self.assertEqual(set(correlation), {"He", "H-"})
+        self.assertLessEqual({"He", "H-"}, set(correlation))
         # untrained: the LSDA anchor, which over-correlates (exact -42 and -40)
         self.assertLess(correlation["He"], -0.08)
+
+
+class HartreeFockSingletTests(unittest.TestCase):
+    """He, H- and H2 at Hartree-Fock densities, with exact -E_H/2 exchange."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import pyscf  # noqa: F401
+        except ImportError:  # pragma: no cover
+            raise unittest.SkipTest("PySCF not installed")
+        from attn_dft.stages import hf_singlet_cases
+
+        cls.cases = hf_singlet_cases(basis="aug-cc-pvtz", grid_level=2)
+
+    def test_cases_integrate_two_electrons_with_hf_limit_exchange(self):
+        names = [case.metadata["system"] for case in self.cases]
+        self.assertEqual(names, ["He (HF)", "H- (HF)", "H2 (HF)"])
+        hf_limit_exchange = {"He (HF)": -1.02577, "H- (HF)": -0.39610, "H2 (HF)": -0.65834}
+        for case in self.cases:
+            electrons = float((case.inputs["rho_up"] + case.inputs["rho_down"])
+                              @ case.inputs["quadrature_weights"])
+            self.assertAlmostEqual(electrons, 2.0, delta=1e-3)
+            self.assertAlmostEqual(case.metadata["exchange"],
+                                   hf_limit_exchange[case.metadata["system"]], delta=1e-3)
+            self.assertEqual(case.role, "fit")
+
+    def test_exchange_target_trains_the_single_orbital_exchange(self):
+        from attn_dft import SemilocalACFunctional
+        from attn_dft.stages import exact_condition_loss
+
+        torch.manual_seed(0)
+        model = SemilocalACFunctional(hidden_dim=8, num_layers=1).double()
+        loss = exact_condition_loss(model, self.cases, monotonicity_weight=0.0)
+        (gradient,) = torch.autograd.grad(loss, model.exchange.single_orbital.coefficients)
+        self.assertGreater(float(gradient.abs().max()), 0.0)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,29 @@
 - Exchange-only mode skips the unused correlation encoder and heads: about 12%
   faster per grid point for `SemilocalACFunctional`.
 
+### Real two-electron densities and the averaged-density bound (Phase 1)
+- Stage 1 adds He, H⁻ and H₂ (R = 1.4011) at their Hartree–Fock densities
+  (aug-cc-pVQZ, PySCF grid level 2; skipped without PySCF).  For a
+  two-electron singlet `E_x = −E_H/2` at any density, so the targets
+  `−E_H/2 + E_c` (conventional `E_c`: −42.04, −39.82, −40.85 mEh) are exact up
+  to the HF-versus-exact density difference.  Stage 1 also fits the model's
+  exchange to `−E_H/2` (`exchange_weight=1.0`).  `E_c` is reported for them.
+  - After 300 epochs: correlation −43.2, −41.8, −45.2 mEh (untrained −112,
+    −74, −95).
+  - The exchange errors (−4.9, −6.9, −2.4 mEh) do not move, and cannot: with
+    the hydrogenic mean pinned, `F(s)` shifts these energies by at most 0.65,
+    0.68 and 0.32 mEh.  The single-orbital exchange error is structural for a
+    semilocal `F(s)` at `α = 0`.
+  - The monotonicity penalty acts on the small hydrogenic grids only; on the
+    HF grids its second derivatives made an epoch 25× slower.  Stage 1 now
+    costs about 0.8 s per epoch.
+- Same-spin positivity is pair-density positivity against a semilocal
+  averaged density, `ḡ ≥ 1 − sinh(z)/z`, `z = 2 s_σ k_F u` (the exponential
+  tangent to `n_σ`), and `g″(0) ≥ −(4/3) s²`.  It reduces to `ḡ ≥ 0` at
+  `s = 0`.  The exact hydrogen exchange hole, which the local bound excluded
+  beyond 1 bohr (by 5.7× at 3 bohr, 565× at 6), now satisfies it at every
+  radius.  `min_pair_factor` reports the margin above this bound.
+
 ### Single-orbital exchange and AC monotonicity (Phase 1, items 1 and 4)
 - Exchange is learnable where a spin channel holds one orbital
   (`α_σ = 0`): `F(s) = F₁ + R Σ_j tanh(c_j)/4 (t^j − m_j)`, `t = s/(1+s)`,

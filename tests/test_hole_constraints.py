@@ -5,10 +5,13 @@ Phase 1, item 2 of the November 2026 review:
 * The same-spin pair density starts at ``u^2``: zero slope is an equality,
   and with ``g(0) = g'(0) = 0`` positivity near contact is ``g''(0) >= 0``.
 * The opposite-spin hole is pure correlation, so ``e_c^{os} <= 0``.
-* Positivity is certified on a dense grid in ``x``, not only at the nodes it is
+* The same-spin bound is pair-density positivity against a semilocal
+  averaged density, ``gbar >= 1 - sinh(z)/z``, ``z = 2 s x``; it reduces to
+  ``gbar >= 0`` at ``s = 0`` and admits the exact hydrogen exchange hole.
+* The bound is certified on a dense grid in ``x``, not only at the nodes it is
   imposed on.  The untrained prior is non-negative everywhere; random
-  parameters leave a residual below ``2e-3`` between nodes (it was ``-0.38``
-  with evenly spaced nodes and no curvature row).
+  parameters keep the margin above ``-2e-3`` between nodes (the pair factor
+  was ``-0.38`` with evenly spaced nodes and no curvature row).
 """
 
 import math
@@ -18,6 +21,7 @@ import torch
 
 from attn_dft.model import ACHARadialHoleFunctional
 from attn_dft.radial_hole import (
+    averaged_density_ratio,
     fermi_hole_shape_factor,
     make_radial_hole_basis,
     same_spin_one_electron_indicator,
@@ -74,6 +78,12 @@ class ContactConditionTests(unittest.TestCase):
                 same = result.coefficients[:, :2]
                 slope = same @ model.transport.basis_on_top_slope
                 curvature = same @ model.transport.basis_on_top_curvature
+                # g''(0) >= -(4/3) s^2 from the averaged-density bound, i.e.
+                # sum_k C_k B''_k(0) >= -(4/3) s^2 / (6 pi^2) (ell = 1)
+                invariants = semilocal_invariants(*(grid[k] for k in (
+                    "rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down")))
+                s = torch.stack([invariants["s_up"], invariants["s_down"]], dim=-1)
+                curvature = curvature + (4.0 / 3.0) * s * s / (6.0 * PI**2)
                 self.assertLess(float(slope.abs().max()), 1.0e-12)
                 self.assertGreaterEqual(float(curvature.min()), -1.0e-12)
 
@@ -125,7 +135,7 @@ class DenseGridPositivityTests(unittest.TestCase):
             pair = _dense_same_spin_pair_factor(model, result, self.x)
             self.assertGreaterEqual(float(pair.min()), -1.0e-12)
 
-    def test_random_parameters_stay_non_negative_between_nodes(self):
+    def test_random_parameters_respect_the_bound_between_nodes(self):
         grid = _grid()
         for exchange_only in (True, False):
             for seed in (1, 2, 3):
@@ -133,7 +143,13 @@ class DenseGridPositivityTests(unittest.TestCase):
                 with torch.no_grad():
                     result = model.transport(**grid)
                 pair = _dense_same_spin_pair_factor(model, result, self.x)
-                self.assertGreaterEqual(float(pair.min()), -2.0e-3, (exchange_only, seed))
+                invariants = semilocal_invariants(*(grid[k] for k in (
+                    "rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down")))
+                ratio = torch.stack([averaged_density_ratio(invariants["s_up"], self.x),
+                                     averaged_density_ratio(invariants["s_down"], self.x)], dim=1)
+                # the bound is gbar >= 1 - <n>/n; certify the margin
+                margin = pair - (1.0 - ratio)
+                self.assertGreaterEqual(float(margin.min()), -2.0e-3, (exchange_only, seed))
                 self.assertGreaterEqual(float(result.min_pair_factor.min()), -1.0e-9)
 
 
@@ -149,6 +165,30 @@ class FermiShapeTests(unittest.TestCase):
         closed = 3.0 * (torch.sin(x) - x * torch.cos(x)) / x**3
         reference = torch.where(x < 1.0, series, closed)
         torch.testing.assert_close(fermi_hole_shape_factor(x), reference, rtol=0.0, atol=1.0e-13)
+
+
+
+class AveragedDensityBoundTests(unittest.TestCase):
+    def test_the_exact_hydrogen_hole_is_admitted(self):
+        """``<n>_exact/n <= sinh(z)/z`` for the 1s density, at every radius."""
+
+        u = torch.linspace(1.0e-3, 40.0, 4000, dtype=torch.float64)
+        for r in (0.5, 1.0, 1.5, 3.0, 6.0):
+            n = math.exp(-2.0 * r) / PI
+            low, high = (r - u).abs(), r + u
+            primitive = lambda t: -(t / 2.0 + 0.25) * torch.exp(-2.0 * t)  # noqa: E731
+            exact = (primitive(high) - primitive(low)) / (2.0 * r * u) / PI / n
+            k_f = (6.0 * PI**2 * n) ** (1.0 / 3.0)
+            bound = averaged_density_ratio(torch.tensor(1.0 / k_f, dtype=torch.float64), k_f * u)
+            self.assertLessEqual(float((exact / bound).max()), 1.0 + 1e-9, r)
+            if r >= 1.5:   # the local bound <n> = n excluded it here
+                self.assertGreater(float(exact.max()), 1.1)
+
+    def test_the_ratio_is_one_at_zero_gradient_and_finite_in_tails(self):
+        x = torch.linspace(0.0, 24.0, 101, dtype=torch.float64)
+        torch.testing.assert_close(averaged_density_ratio(torch.zeros(()), x), torch.ones_like(x))
+        tail = averaged_density_ratio(torch.tensor([1.0e4], dtype=torch.float64), x)
+        self.assertTrue(bool(torch.isfinite(tail).all()))
 
 
 if __name__ == "__main__":

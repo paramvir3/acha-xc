@@ -118,9 +118,9 @@ would execute code; `--trust-checkpoint` overrides this for trusted files.
   and cannot rank functionals.
 - Semilocal delocalization error. The Hartree-potential endpoint
   (`use_hartree_endpoint=True`) is exact only for at most one electron per spin.
-- The positivity bound excludes the exact exchange hole in density tails (no
-  `−n/2r` tail).
-- A few clamps are only C⁰; the potential can be large at very low density.
+- No `−n/2r` exchange tail: the positivity bound now admits the exact hole,
+  but the bounded deviation and the Lieb–Oxford cap do not reach it.
+- The potential can be large at very low density.
 - Cost: 20–33 µs per grid point (6 threads) against 0.25 µs for libxc PBE.
 - No dispersion; add D3(BJ) or VV10.
 

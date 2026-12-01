@@ -22,6 +22,7 @@ therefore only be **verified**.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import functools
 import math
 from typing import Any
 
@@ -188,6 +189,86 @@ def two_electron_singlet_density(
     )
 
 
+#: Two-electron singlets at their Hartree-Fock densities: (name, geometry in
+#: bohr, charge, E_c).  E_c is the conventional correlation energy, exact
+#: nonrelativistic minus Hartree-Fock limit: He -2.903724 - (-2.861680),
+#: H- -0.527751 - (-0.487930), H2 at R = 1.4011 -1.174475 - (-1.133630).
+HF_SINGLETS: tuple[tuple[str, str, int, float], ...] = (
+    ("He", "He 0 0 0", 0, -0.042044),
+    ("H-", "H 0 0 0", -1, -0.039821),
+    ("H2", "H 0 0 0; H 0 0 1.4011", 0, -0.040845),
+)
+
+
+@functools.lru_cache(maxsize=4)
+def _hf_singlet_arrays(basis: str, grid_level: int) -> tuple:
+    """RHF densities on PySCF grids, as numpy arrays (cached: a few seconds)."""
+
+    import numpy as np
+    from pyscf import dft, gto, scf
+
+    from .pyscf_interface import pyscf_mgga_grid_inputs
+
+    results = []
+    for name, atom, charge, correlation in HF_SINGLETS:
+        mol = gto.M(atom=atom, basis=basis, charge=charge, spin=0, unit="Bohr", verbose=0)
+        mf = scf.RHF(mol)
+        mf.conv_tol = 1.0e-10
+        mf.kernel()
+        dm = mf.make_rdm1()
+        hartree = 0.5 * float(np.einsum("ij,ji->", dm, mf.get_j(dm)))
+        grids = dft.gen_grid.Grids(mol)
+        grids.level = grid_level
+        grids.build()
+        inputs = pyscf_mgga_grid_inputs(mol, grids, np.stack([0.5 * dm, 0.5 * dm]))
+        fields = ("rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down",
+                  "quadrature_weights", "grid_positions")
+        arrays = {key: inputs[key].numpy() for key in fields}
+        arrays["atom_positions"] = mol.atom_coords()
+        # one doubly occupied spatial orbital: E_x = -E_H/2 exactly
+        results.append((name, arrays, -0.5 * hartree, correlation))
+    return tuple(results)
+
+
+def hf_singlet_cases(
+    basis: str = "aug-cc-pvqz",
+    grid_level: int = 2,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> tuple["AnalyticConditionCase", ...]:
+    r"""He, H- and H2 at their Hartree-Fock densities; empty without PySCF.
+
+    For any two-electron singlet in one spatial orbital the exact exchange is
+    ``E_x = -E_H/2``, so the target ``E_xc = -E_H/2 + E_c`` is exact up to the
+    small difference between the HF and exact densities.  Unlike the
+    hydrogenic singlets these densities are not hydrogenic, so they constrain
+    the learned single-orbital exchange ``F(s)`` as well as the correlation,
+    and H2 adds the bonded case.
+    """
+
+    try:
+        arrays = _hf_singlet_arrays(basis, grid_level)
+    except ImportError:
+        return ()
+    device = torch.device(device)
+    cases = []
+    for name, data, exchange, correlation in arrays:
+        inputs = {key: torch.as_tensor(value, dtype=dtype, device=device)
+                  for key, value in data.items()}
+        cases.append(
+            AnalyticConditionCase(
+                kind="two_electron_hf",
+                inputs=inputs,
+                target_xc_energy=torch.tensor(exchange + correlation, dtype=dtype, device=device),
+                role="fit",
+                metadata={"system": f"{name} (HF)", "exchange": exchange,
+                          "correlation": correlation, "basis": basis,
+                          "exact": "E_x = -E_H/2 at the HF density; conventional E_c"},
+            )
+        )
+    return tuple(cases)
+
+
 def uniform_gas_cell(
     rho_up: float,
     rho_down: float,
@@ -222,6 +303,7 @@ def make_analytic_condition_cases(
     atomic_numbers: tuple[float, ...] = (1.0, 2.0, 4.0),
     fractional_spins: tuple[float, ...] = (0.25, 0.5),
     two_electron: tuple[tuple[str, float, float], ...] = TWO_ELECTRON_SINGLETS,
+    hf_singlets: bool = True,
     uniform_cells: tuple[tuple[float, float], ...] = ((0.0625, 0.0625), (0.05, 0.01)),
     n_radial: int = 48,
     dtype: torch.dtype = torch.float64,
@@ -257,6 +339,10 @@ def make_analytic_condition_cases(
         ``E_c = -65 mEh`` there and the singlets about ``-40 mEh``.  Fitted
         alone, fractional spin deepens correlation in every 1s^2 core; fitted
         jointly, the optimizer has to trade the two.
+
+    ``two_electron_hf``
+        He, H- and H2 at their Hartree-Fock densities (``hf_singlets``; needs
+        PySCF, skipped without it).  See :func:`hf_singlet_cases`.
 
     ``uniform_gas``
         Genuinely uniform 3-D cells with ``s = 0``, ``alpha = 1``.  Role:
@@ -317,6 +403,8 @@ def make_analytic_condition_cases(
                           "exact": "E_x = -5 zeta/8, E_c of the real system"},
             )
         )
+    if hf_singlets:
+        cases.extend(hf_singlet_cases(dtype=dtype, device=device))
     for up, down in uniform_cells:
         inputs = uniform_gas_cell(up, down, dtype=dtype, device=device)
         target = torch.sum(
@@ -353,6 +441,7 @@ def exact_condition_loss(
     feasibility_weight: float = 0.1,
     include_verify_cases: bool = False,
     monotonicity_weight: float = 1.0,
+    exchange_weight: float = 1.0,
 ) -> torch.Tensor:
     r"""Fit the conditions the architecture does not satisfy by construction.
 
@@ -373,6 +462,11 @@ def exact_condition_loss(
     coupling-constant curve ``W_lambda`` on the two-electron cases (see
     :mod:`attn_dft.adiabatic`).  It is zero for the untrained functional;
     random parameters of size 2 broke it in 2 of 36 curves.
+
+    ``exchange_weight`` fits the model's own exchange to the exact
+    ``-E_H/2`` of the Hartree-Fock singlets, for models that expose
+    ``exchange_energy_density``.  Without it the total is fitted mostly through
+    correlation and the single-orbital exchange barely moves.
     """
 
     losses: list[torch.Tensor] = []
@@ -384,8 +478,15 @@ def exact_condition_loss(
         if spin_swap_weight > 0.0:
             swapped = model(**_spin_swapped(case.inputs)).total_xc_energy
             losses.append(spin_swap_weight * (output.total_xc_energy - swapped).pow(2))
+        exchange = getattr(output, "exchange_energy_density", None)
+        if exchange_weight > 0.0 and exchange is not None and "exchange" in case.metadata \
+                and case.kind == "two_electron_hf":
+            model_exchange = torch.sum(exchange * case.inputs["quadrature_weights"])
+            losses.append(exchange_weight * (model_exchange - case.metadata["exchange"]).pow(2))
         if feasibility_weight > 0.0 and output.feasible_step is not None:
             losses.append(feasibility_weight * (1.0 - output.feasible_step).pow(2).mean())
+        # on the small hydrogenic grids only: through second derivatives on the
+        # 5-10k-point HF grids it made an epoch 25x slower
         if monotonicity_weight > 0.0 and case.kind == "two_electron":
             from .adiabatic import ac_monotonicity_penalty
 
@@ -432,7 +533,7 @@ def two_electron_correlation(
 
     report: dict[str, float] = {}
     for case in cases:
-        if case.kind != "two_electron":
+        if case.kind not in ("two_electron", "two_electron_hf"):
             continue
         output = model(**case.inputs)
         exchange = getattr(output, "exchange_energy_density", None)

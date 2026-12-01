@@ -158,6 +158,27 @@ SINGLE_ORBITAL_RANGE = BATHTUB_ENHANCEMENT - ONE_ELECTRON_ENHANCEMENT
 SINGLE_ORBITAL_POWERS = 4
 
 
+def averaged_density_ratio(s_sigma: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    r"""``<n_sigma>(r, u) / n_sigma(r) ~ sinh(z)/z``, ``z = 2 s_sigma x``, ``x = k_F u``.
+
+    The density averaged over the sphere of radius ``u`` about ``r``, for the
+    exponential tangent to ``n_sigma`` at ``r`` (decay ``|grad n|/n =
+    2 s k_F``); shape ``s.shape + x.shape``.  Pair-density positivity is
+    ``h >= -<n>``, i.e. ``gbar >= 1 - <n>/n``, which the local bound
+    ``gbar >= 0`` replaces by ``<n> = n``: that excludes the exact hydrogen
+    exchange hole wherever ``lap n > 0`` (68% of the electron).  The ratio is 1
+    at ``s = 0``, so the uniform-gas limit is untouched, and ``s`` and ``x``
+    are scale invariant.  ``z`` is capped at 50, where the bound is already
+    ``-5e19`` (no constraint).
+    """
+
+    z = (2.0 * s_sigma).unsqueeze(-1) * x
+    z = z.clamp(max=50.0)
+    small = z < 1.0e-3
+    safe = torch.where(small, torch.ones_like(z), z)
+    return torch.where(small, 1.0 + z * z / 6.0, torch.sinh(safe) / safe)
+
+
 def hydrogenic_feature_means(powers: int = SINGLE_ORBITAL_POWERS) -> torch.Tensor:
     r"""``m_j = <t^j>``, Slater-weighted over any hydrogenic 1s density.
 
@@ -1120,6 +1141,9 @@ class RadialHoleResult:
     same_spin_on_top: torch.Tensor
     opposite_spin_pair_factor: torch.Tensor
     cusp_residual: torch.Tensor
+    #: Minimum over the nodes of the positivity margin: the pair factor for the
+    #: opposite-spin channel, and gbar - (1 - <n>/n) for the same-spin ones
+    #: (the pair factor itself where s_sigma = 0).  Non-negative by construction.
     min_pair_factor: torch.Tensor
     feasible_step: torch.Tensor
 
@@ -1471,8 +1495,13 @@ class LocalRadialHoleTransport(nn.Module):
         channel: str,
         scale_cube: torch.Tensor,
         rho_lambda_cube: torch.Tensor,
+        relaxation: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         r"""Return ``(rows, lower)`` with ``rows @ C >= lower`` for ``g >= 0``.
+
+        Same spin, ``relaxation`` (from :meth:`_same_spin_relaxation`) replaces
+        ``gbar >= 0`` by ``gbar >= 1 - <n>/n`` at the nodes and
+        ``g''(0) >= 0`` by ``g''(0) >= -(4/3) s^2``.
 
         A pair density is non-negative by definition, so
         ``\bar g^{\sigma\sigma'}(r,u) \ge 0`` for all ``u``.  Written out:
@@ -1521,14 +1550,16 @@ class LocalRadialHoleTransport(nn.Module):
         # blocking with no headroom and returned s = 0 almost everywhere.
         # Measured on N2 in float32: mean step 0.11 against 0.98 in float64, and
         # E_xc 281 mEh away from the float64 value.
-        rows = samples[1:]
-        bound = -scale_cube / (6.0 * PI**2)
-        lower = bound.unsqueeze(-1).expand(*bound.shape, rows.shape[0])
         # Contact curvature.  With g(0) = 0 and g'(0) = 0 imposed as
-        # equalities, g >= 0 near contact is g''(0) >= 0, one exact linear row
-        # that no finite set of nodes can stand in for.
-        rows = torch.cat([rows, self.basis_on_top_curvature.unsqueeze(0)], dim=0)
-        lower = torch.cat([lower, torch.zeros_like(lower[..., :1])], dim=-1)
+        # equalities, positivity near contact is a condition on g''(0), one
+        # exact linear row that no finite set of nodes can stand in for.
+        rows = torch.cat([samples[1:], self.basis_on_top_curvature.unsqueeze(0)], dim=0)
+        unit = (scale_cube / (6.0 * PI**2)).unsqueeze(-1)
+        if relaxation is None:
+            offset = torch.ones(rows.shape[0], dtype=rows.dtype, device=rows.device)
+            offset[-1] = 0.0
+            relaxation = offset.expand(*scale_cube.shape, rows.shape[0])
+        lower = -unit * relaxation
         if self.exchange_only:
             # The exchange hole is non-positive, h_x <= 0, so its energy moment
             # is too: C.mu <= 0, i.e. e_x^sigma <= 0.  One linear row, imposed
@@ -1543,6 +1574,17 @@ class LocalRadialHoleTransport(nn.Module):
             rows = torch.cat([rows, -self.basis_energy_moment.unsqueeze(0)], dim=0)
             lower = torch.cat([lower, torch.zeros_like(lower[..., :1])], dim=-1)
         return rows, lower
+
+    def _same_spin_relaxation(self, s_sigma: torch.Tensor) -> torch.Tensor:
+        r"""``<n>/n`` at the nodes past contact, then ``(4/3) s^2`` for ``g''(0)``.
+
+        With ``rows @ C >= -unit * relaxation`` these are ``gbar(x_m) >= 1 -
+        <n>/n`` and, from ``<n>/n = 1 + z^2/6 + ...``, ``g''(0) >= -(4/3)s^2``.
+        At ``s = 0`` they are the local bounds ``gbar >= 0``, ``g''(0) >= 0``.
+        """
+
+        ratio = averaged_density_ratio(s_sigma, self.constraint_samples[1:])
+        return torch.cat([ratio, (4.0 / 3.0 * s_sigma * s_sigma).unsqueeze(-1)], dim=-1)
 
     @staticmethod
     def _feasible_step(
@@ -1763,6 +1805,7 @@ class LocalRadialHoleTransport(nn.Module):
         direction: torch.Tensor,
         same_unit: dict[str, torch.Tensor],
         enhancement: dict[str, torch.Tensor] | None = None,
+        relaxation: dict[str, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
         r"""Constraint-exact coefficients built from analytic hole shapes.
 
@@ -1880,8 +1923,11 @@ class LocalRadialHoleTransport(nn.Module):
             rows = torch.cat(
                 [self.basis_at_samples[1:], self.basis_on_top_curvature.unsqueeze(0)], dim=0
             )
-            offset = torch.ones(rows.shape[0], dtype=rows.dtype, device=rows.device)
-            offset[-1] = 0.0
+            if relaxation is None:
+                offset = torch.ones(rows.shape[0], dtype=rows.dtype, device=rows.device)
+                offset[-1] = 0.0
+            else:
+                offset = relaxation[channel]
             sampled = torch.einsum("mk,...k->...m", rows, prior[channel])
             pair = offset + sampled / unit
             slope = torch.einsum("mk,...k->...m", rows, direction) / unit
@@ -2098,6 +2144,10 @@ class LocalRadialHoleTransport(nn.Module):
             "uu": (scale["up"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
             "dd": (scale["down"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
         }
+        relaxation = {
+            "uu": self._same_spin_relaxation(invariants["s_up"]),
+            "dd": self._same_spin_relaxation(invariants["s_down"]),
+        }
         prior = self._physical_prior(
             rho_up.shape, rho_up.dtype, rho_up.device, constraints, active,
             same_seed, opposite_seed,
@@ -2105,6 +2155,7 @@ class LocalRadialHoleTransport(nn.Module):
             direction, same_unit,
             {"uu": self.single_orbital(invariants["s_up"]),
              "dd": self.single_orbital(invariants["s_down"])},
+            relaxation,
         )
         baseline_density = self._energy_density(*energy_args, prior)
 
@@ -2184,6 +2235,7 @@ class LocalRadialHoleTransport(nn.Module):
                     channel,
                     scale["up"].pow(3) if channel == "uu" else scale["down"].pow(3),
                     rho_lambda_cube,
+                    relaxation.get(channel),
                 )
                 step = self._feasible_step(prior[channel], deviation, rows, lower)
                 steps.append(step)
@@ -2370,9 +2422,11 @@ class LocalRadialHoleTransport(nn.Module):
         pair_factor = 1.0 + contract(channels["os"], self.basis_on_top) / rho_lambda_cube
         slope = contract(channels["os"], self.basis_on_top_slope) / (rho * lam_os.pow(4))
         samples = self.basis_at_samples
+        # same spin: the margin above the bound, gbar - (1 - <n>/n); it is the
+        # pair factor itself where s_sigma = 0
         min_same = torch.stack(
             [
-                1.0
+                averaged_density_ratio(invariants[f"s_{o}"], self.constraint_samples)
                 + torch.einsum("...k,mk->...m", channels[c], samples)
                 * (6.0 * PI**2)
                 / scale[o].pow(3).unsqueeze(-1)
