@@ -352,6 +352,7 @@ def exact_condition_loss(
     spin_swap_weight: float = 1.0,
     feasibility_weight: float = 0.1,
     include_verify_cases: bool = False,
+    monotonicity_weight: float = 1.0,
 ) -> torch.Tensor:
     r"""Fit the conditions the architecture does not satisfy by construction.
 
@@ -367,6 +368,11 @@ def exact_condition_loss(
     while ``3e-4`` and ``3e-3`` both converged to ~5 mHa.  The penalty steers
     the optimizer away from that regime; it is a *soft* term and never relaxes
     the hard constraint.
+
+    ``monotonicity_weight`` penalizes any increase of the functional's own
+    coupling-constant curve ``W_lambda`` on the two-electron cases (see
+    :mod:`attn_dft.adiabatic`).  It is zero for the untrained functional;
+    random parameters of size 2 broke it in 2 of 36 curves.
     """
 
     losses: list[torch.Tensor] = []
@@ -380,6 +386,10 @@ def exact_condition_loss(
             losses.append(spin_swap_weight * (output.total_xc_energy - swapped).pow(2))
         if feasibility_weight > 0.0 and output.feasible_step is not None:
             losses.append(feasibility_weight * (1.0 - output.feasible_step).pow(2).mean())
+        if monotonicity_weight > 0.0 and case.kind == "two_electron":
+            from .adiabatic import ac_monotonicity_penalty
+
+            losses.append(monotonicity_weight * ac_monotonicity_penalty(model, case.inputs))
     if not losses:
         raise ValueError("no fittable analytic conditions were supplied")
     return torch.stack(losses).mean()

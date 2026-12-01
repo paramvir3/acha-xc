@@ -8,6 +8,7 @@ constraint imposed by closed-form projection, and the ``u`` integral is
 analytic.
 """
 
+from .adiabatic import ac_monotonicity_penalty, coupling_constant_curve, scaled_density_inputs
 from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
 from .scf_training import (
     SelfConsistentRecord,
@@ -129,6 +130,9 @@ from .training import (
 from .vxc import GridFunctionalDerivatives, grid_functional_derivatives
 
 __all__ = [
+    "ac_monotonicity_penalty",
+    "coupling_constant_curve",
+    "scaled_density_inputs",
     "SelfConsistentRecord",
     "self_consistent_reaction_loss",
     "self_consistent_record",

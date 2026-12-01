@@ -887,6 +887,30 @@ linearly under it, Eq.~\eqref{eq:uniform_scaling}. Imposing the single number
 $F_1$ therefore makes \emph{every} hydrogenic one-electron density exact at
 once, with no free parameter and nothing fitted.
 
+\subsection{A learned enhancement under one constraint}
+\label{sec:single_orbital}
+
+A constant $F_1$ is more than the hydrogenic condition requires, and it froze
+exchange wherever a spin channel holds one orbital: all of He and H$_2$, and
+$31$--$41\%$ of the XC weight of H$_2$O and N$_2$. At $\alpha_\sigma=0$ the only
+scale-invariant variable of one spin channel is $s_\sigma$. Along a hydrogenic
+density $s=Z/k_F$ depends on $Zr$ alone, so the Slater-weighted distribution of
+$s$ is the same for every $Z$, and exactness of all hydrogenic densities is
+\emph{one} linear condition on $F(s)$:
+$\int e_x^{\rm S}F(s)=F_1\int e_x^{\rm S}$. The functional uses
+\begin{equation}
+  F(s)=F_1+R\sum_{j=1}^{4}\frac{\tanh c_j}{4}\left(t^j-m_j\right),
+  \qquad t=\frac{s}{1+s},
+  \label{eq:single_orbital}
+\end{equation}
+with $m_j$ the hydrogenic means of $t^j$ (Gauss--Laguerre quadrature,
+$m=0.4439,0.2075,0.1026,0.0536$), so the condition holds for any $c_j$.
+$R=0.1334$ keeps $F$ in $[1.0325,1.2993]$; the upper end is the bathtub bound
+for a hole with $-n\le h\le0$ and unit charge. Zero-initialized $c_j$ give
+$F=F_1$. Since both spin channels of a two-electron hydrogenic singlet are
+hydrogenic, those stay exact too ($E_x=-5\zeta/8$), while a real He density or
+the 1s core of a molecule now carries learnable exchange.
+
 \subsection{Switching the network off}
 
 The calibration is applied where the density is genuinely one-electron. The
@@ -1738,10 +1762,27 @@ energy, and in paired seeds it tied an attention-free control
 ($+0.31\pm0.22$~kcal/mol) at $3.2$ times the training cost. It was removed.
 
 The functional's own coupling-constant curve is in any case fixed by its
-density scaling, $W_\lambda[n]=\partial_\lambda\!\left[\lambda^2E_{\rm
-xc}[n_{1/\lambda}]\right]$, so monotonicity of $W_\lambda$ is a condition on
-$\Phi$ along $x=\lambda r_s$, namely $\partial_x(x^2\partial_x\Phi)\le0$. It can
-be imposed on $\Phi$ directly; that is not done yet.
+density scaling,
+\begin{equation}
+  W_\lambda[n]=\frac{\partial}{\partial\lambda}\!\left[\lambda^2E_{\rm
+  xc}[n_{1/\lambda}]\right],
+  \qquad n_\gamma(\rr)=\gamma^3n(\gamma\rr),
+  \label{eq:own_curve}
+\end{equation}
+and on a grid $n_{1/\lambda}$ is the same set of points moved to $\lambda\rr$,
+with values $n/\lambda^3$, $\nabla n/\lambda^4$, $\tau/\lambda^5$ and weights
+$\lambda^3w$. The derivative is taken by automatic differentiation
+(\texttt{attn\_dft.adiabatic}). For pure exchange, $E_x[n_\gamma]=\gamma E_x[n]$
+makes the curve flat at $E_x$, which the tests confirm to $10^{-9}$.
+
+The exact $W_\lambda$ decreases monotonically. The untrained functional obeys
+this on every density tried, but it is not structural: random parameters of
+size $2$ broke it in $2$ of $36$ curves (He and molecule-like densities, $50$
+nodes in $(0,1]$). Stage~1 therefore adds the penalty
+$\sum_k\mathrm{relu}(W_{\lambda_{k+1}}-W_{\lambda_k})^2$ on the two-electron
+cases, at $\lambda\in\{0.05,0.2,0.4,0.6,0.8,1\}$. It acts on the curve that
+actually produces the energy. Its second derivatives make a Stage-1 epoch about
+six times slower, a few minutes in all.
 
 \section{Training}
 \label{sec:training}
@@ -2476,8 +2517,9 @@ outside it. The floor $\alpha\ge0$ stays a clamp: $\alpha\ge0$ is exact, so it
 only removes rounding. The potential can be large, $10^3$--$10^4$, at densities
 near $10^{-8}$.
 
-\emph{Coupling-constant monotonicity.} $\partial_x(x^2\partial_x\Phi)\le0$ is
-not imposed.
+\emph{Coupling-constant monotonicity.} The decrease of $W_\lambda$ is a
+training penalty on two-electron densities, not a property of the
+parametrization.
 
 \emph{Evidence.} Nothing has been trained on a production dataset. The
 atomization energies of Secs.~\ref{sec:ontop} and~\ref{sec:lambda_transformer} come

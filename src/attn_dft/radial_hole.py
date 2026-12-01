@@ -146,6 +146,37 @@ _CHANNELS = ("uu", "dd", "os")
 #: the hydrogen atom -- the same one-parameter move TPSS and SCAN make.
 ONE_ELECTRON_ENHANCEMENT = (80.0 / 81.0) * 6.0 ** (-1.0 / 3.0) * PI ** (2.0 / 3.0)
 
+#: Bathtub bound on the per-spin enhancement of a hole with -n <= h <= 0 and
+#: unit charge: F <= (9 pi/2)^{2/3} 2 pi/(3 * 3) = 1.2993 against polarized
+#: Slater.  The learned single-orbital enhancement is kept in
+#: F_1 +- (F_max - F_1), i.e. [1.0325, 1.2993].
+BATHTUB_ENHANCEMENT = (4.5 * PI) ** (2.0 / 3.0) / (3.0 * PI) / FERMI_ENERGY_MOMENT
+SINGLE_ORBITAL_RANGE = BATHTUB_ENHANCEMENT - ONE_ELECTRON_ENHANCEMENT
+
+#: Powers t^j, t = s/(1 + s), j = 1..J, of the learned single-orbital
+#: enhancement F(s) = F_1 + R sum_j w_j (t^j - m_j).
+SINGLE_ORBITAL_POWERS = 4
+
+
+def hydrogenic_feature_means(powers: int = SINGLE_ORBITAL_POWERS) -> torch.Tensor:
+    r"""``m_j = <t^j>``, Slater-weighted over any hydrogenic 1s density.
+
+    For ``n = (Z^3/pi) e^{-2Zr}`` (one spin), ``s = Z/k_F`` depends on ``Zr``
+    only, so the distribution of ``s`` under the weight ``n^{4/3}`` -- the
+    polarized Slater energy density -- is the same for every ``Z``.  With
+    ``y = 8Zr/3`` the weight is ``y^2 e^{-y}`` and ``s = (6 pi)^{-1/3} e^{y/4}``;
+    Gauss-Laguerre quadrature of 160 nodes is exact to rounding here.
+    """
+
+    import numpy as np
+
+    nodes, weights = np.polynomial.laguerre.laggauss(160)
+    s = (6.0 * np.pi) ** (-1.0 / 3.0) * np.exp(nodes / 4.0)
+    t = s / (1.0 + s)
+    w = weights * nodes**2
+    means = [float(np.sum(w * t**j) / np.sum(w)) for j in range(1, powers + 1)]
+    return torch.tensor(means, dtype=torch.float64)
+
 
 def gauss_legendre_coupling_constants(
     n_nodes: int,
@@ -1017,6 +1048,50 @@ def smooth_lieb_oxford_bound(
     return bounded * lda
 
 
+class SingleOrbitalExchange(nn.Module):
+    r"""The exchange enhancement where a spin channel holds one orbital.
+
+    At ``alpha_sigma = 0`` the only scale-invariant variable of one spin channel
+    is ``s_sigma``, and only one exact condition constrains the enhancement
+    there: every hydrogenic density must be exact.  Their ``s``-distribution is
+    ``Z``-independent, so that is ONE linear condition on ``F(s)``, imposed by
+    subtracting the hydrogenic means ``m_j``:
+
+    .. math::
+
+        F(s) = F_1 + R\sum_{j=1}^{J} w_j\,(t^j - m_j),\qquad
+        t = \frac{s}{1+s},\quad w_j = \frac{\tanh c_j}{J}.
+
+    ``|F - F_1| <= R = 0.1334`` for any parameters, which keeps ``F`` below the
+    bathtub bound 1.2993; zero-initialized ``c`` gives ``F = F_1``.  ``F``
+    depends on ``s_sigma`` alone, so exchange uniform and spin scaling hold.
+    """
+
+    def __init__(self, powers: int = SINGLE_ORBITAL_POWERS) -> None:
+        super().__init__()
+        self.coefficients = nn.Parameter(torch.zeros(powers))
+        self.register_buffer(
+            "means", hydrogenic_feature_means(powers).to(self.coefficients.dtype)
+        )
+
+    def _apply(self, fn, recurse: bool = True):
+        module = super()._apply(fn, recurse)
+        # exact float64 constants, recast rather than widened (see the analytic
+        # buffers of LocalRadialHoleTransport)
+        module.means = hydrogenic_feature_means(len(module.coefficients)).to(
+            dtype=module.coefficients.dtype, device=module.coefficients.device
+        )
+        return module
+
+    def forward(self, s_sigma: torch.Tensor) -> torch.Tensor:
+        t = s_sigma / (1.0 + s_sigma)
+        powers = torch.stack([t.pow(j) for j in range(1, len(self.coefficients) + 1)], dim=-1)
+        weights = torch.tanh(self.coefficients) / len(self.coefficients)
+        return ONE_ELECTRON_ENHANCEMENT + SINGLE_ORBITAL_RANGE * (
+            (powers - self.means) @ weights
+        )
+
+
 @dataclass(frozen=True)
 class RadialHoleResult:
     """Outputs and constraint diagnostics of the local radial-hole functional.
@@ -1206,6 +1281,12 @@ class LocalRadialHoleTransport(nn.Module):
         # can see it -- so this head reads h_os, the branch that carries the
         # nonlocal message.
         self.on_top_head = nn.Linear(hidden_dim, 1)
+        # The exchange enhancement where a spin channel holds one orbital
+        # (alpha_sigma = 0).  Only one exact condition constrains it there:
+        # every hydrogenic density must be exact.  Since its s-distribution is
+        # Z-independent that is ONE linear condition on F(s), imposed by
+        # subtracting the hydrogenic means.  Zero-initialized: F = F_1.
+        self.single_orbital = SingleOrbitalExchange()
         for head in (
             self.same_spin_head,
             self.same_spin_correlation_head,
@@ -1681,6 +1762,7 @@ class LocalRadialHoleTransport(nn.Module):
         one_electron: dict[str, torch.Tensor],
         direction: torch.Tensor,
         same_unit: dict[str, torch.Tensor],
+        enhancement: dict[str, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
         r"""Constraint-exact coefficients built from analytic hole shapes.
 
@@ -1766,7 +1848,10 @@ class LocalRadialHoleTransport(nn.Module):
             # gradient expansion is not an exact condition of this functional.
             # The function that encoded the reverted target was removed as dead
             # code; the broadened shell family it needed remains.
-            target_moment = -ONE_ELECTRON_ENHANCEMENT * FERMI_ENERGY_MOMENT
+            # The constant F_1 is now the hydrogenic MEAN of a learned F(s);
+            # see single_orbital_enhancement.
+            factor = ONE_ELECTRON_ENHANCEMENT if enhancement is None else enhancement[channel]
+            target_moment = -factor * FERMI_ENERGY_MOMENT
             amplitude = torch.where(
                 direction_moment.abs() > 1.0e-12,
                 one_electron[channel] * (target_moment - prior_moment) / safe,
@@ -2018,6 +2103,8 @@ class LocalRadialHoleTransport(nn.Module):
             same_seed, opposite_seed,
             {"uu": spin_one_electron["up"], "dd": spin_one_electron["down"]},
             direction, same_unit,
+            {"uu": self.single_orbital(invariants["s_up"]),
+             "dd": self.single_orbital(invariants["s_down"])},
         )
         baseline_density = self._energy_density(*energy_args, prior)
 

@@ -17,13 +17,29 @@
 - Exchange-only mode skips the unused correlation encoder and heads: about 12%
   faster per grid point for `SemilocalACFunctional`.
 
+### Single-orbital exchange and AC monotonicity (Phase 1, items 1 and 4)
+- Exchange is learnable where a spin channel holds one orbital
+  (`α_σ = 0`): `F(s) = F₁ + R Σ_j tanh(c_j)/4 (t^j − m_j)`, `t = s/(1+s)`,
+  with `m_j` the hydrogenic means.  Every hydrogenic density, and every
+  two-electron hydrogenic singlet, stays exact for any parameters (to
+  `1e−9` Eh in the tests); `F` stays in `[1.0325, 1.2993]`, the upper end being
+  the bathtub bound.  Previously `F = F₁` was frozen over all of He and H₂ and
+  31–41% of the XC weight of H₂O and N₂.  New submodule
+  `LocalRadialHoleTransport.single_orbital`, zero-initialized.
+- `attn_dft.adiabatic`: the functional's own `W_λ = ∂_λ[λ² E_xc[n_{1/λ}]]`
+  from density scaling (exact: flat at `E_x` for pure exchange), and a
+  monotonicity penalty.  The untrained functional is monotone; random
+  parameters of size 2 broke it in 2 of 36 curves.  Stage 1 applies the penalty
+  on He and H⁻ (`monotonicity_weight=1.0`), at about 6× the epoch cost.
+- `exchange_deviation_scale` is now a model-config key and a `train_acha.py`
+  flag.
+
 ### Adiabatic connection and Stage 1 (Phase 1, items 4, 5 and 7)
 - Removed the λ-curve head (`lambda_nodes`, `lambda_head`,
   `attn_dft.lambda_curve`).  Only one scalar of its outputs reached the energy,
   and in paired seeds it tied an attention-free control at 3.2× the training
   cost.  A checkpoint with `lambda_nodes > 0` is now refused with a clear
-  message.  Monotonicity of `W_λ` would be `∂_x(x²∂_xΦ) ≤ 0` on Φ itself; it is
-  not imposed yet.
+  message.
 - Removed the three-point (ISI) anchor and descriptor.  Its weak-coupling slope
   is −0.075 Eh per electron at every `r_s` (16–55% too little correlation for
   0.5 ≤ r_s ≤ 10), hard blending worsened atomization energies 34.2 → 44.8

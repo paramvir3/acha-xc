@@ -107,6 +107,11 @@ def parse_args() -> argparse.Namespace:
              "architecture (logit of Phi for semilocal-ac, default 4.0; "
              "fractional pair-factor change for hole, default 0.35)",
     )
+    parser.add_argument(
+        "--exchange-deviation-scale", default=0.15, type=float,
+        help="semilocal-ac: bound on the exchange sub-model's shape deviation, "
+             "as a fractional pair-factor change",
+    )
     parser.add_argument("--no-lieb-oxford", action="store_true")
     parser.add_argument("--exchange-only", action="store_true")
     parser.add_argument("--patience", default=0, type=int,

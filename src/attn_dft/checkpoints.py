@@ -56,6 +56,8 @@ MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     "use_dispersion": False,
     # semilocal-ac only
     "feature_map": "mobius",
+    # bound on the exchange sub-model's shape deviation, in pair-factor units
+    "exchange_deviation_scale": 0.15,
     # hole only
     "n_coupling_nodes": 3,
     "max_log_scale": 0.5,
@@ -115,6 +117,7 @@ def build_model(config: Mapping[str, Any]) -> nn.Module:
         return SemilocalACFunctional(
             **common,
             feature_map=config["feature_map"],
+            exchange_deviation_scale=config["exchange_deviation_scale"],
         )
     return ACHARadialHoleFunctional(
         **common,
