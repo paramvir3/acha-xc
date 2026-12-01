@@ -228,7 +228,8 @@ class PrecisionTests(unittest.TestCase):
         from_double = dict(build(torch.float64).named_buffers())
         self.assertEqual(set(from_single), set(from_double))
         for name, value in from_single.items():
-            self.assertEqual(value.dtype, torch.float64, name)
+            if value.is_floating_point():   # index buffers are integer
+                self.assertEqual(value.dtype, torch.float64, name)
             self.assertTrue(torch.equal(value, from_double[name]), name)
 
     def test_single_precision_does_not_produce_nan_in_the_density_tail(self):

@@ -2350,9 +2350,9 @@ energy plus potential cost, per grid point:
 \hline
 libxc PBE (1 thread)                      & $0.25$ & $1$ \\
 libxc SCAN (1 thread)                     & $0.46$ & $1.9$ \\
-this work, \texttt{local} (1 thread)      & $21.2$ & $84$ \\
-this work, \texttt{local} (6 threads)     & $9.0$  & $36$ \\
-this work, \texttt{attf} (6 threads)      & $11.1$ & $44$ \\
+this work, \texttt{local} (1 thread)      & $18.4$ & $70$ \\
+this work, \texttt{local} (6 threads)     & $9.7$  & $37$ \\
+this work, \texttt{attf} (6 threads)      & $15.6$ & $59$ \\
 \hline
 \end{tabular}
 \end{center}
@@ -2363,10 +2363,19 @@ thread. Fitted pointwise to SCAN's energy density on five molecules (N$_2$,
 H$_2$O, CH$_4$, HF, C$_2$H$_2$; $400$ steps; one seed each), the two-layer
 networks of width $32$ and $64$ matched the wider network (mean $\abs{\Delta
 E_{\rm xc}}$ of $15.0$ and $22.1$ against $26.5$~m$E_h$). One hidden layer
-underfit ($110$--$122$~m$E_h$). Below that width the cost no longer falls: one
-layer of $16$ still takes $15.7$~$\mu$s, the constraint machinery. An
-H$_2$O/def2-SVP SCF with the untrained functional converges in the same seven
-cycles as PBE, but takes $3.1$~s against $0.3$~s
+underfit ($110$--$122$~m$E_h$). Narrowing further did not pay: one layer of
+$16$ still took $15.7$~$\mu$s, most of it the constraint machinery. That
+machinery was then restructured without changing what it computes (energies
+agree to $10^{-13}\,E_h$): the same-spin prior is the Fermi element plus a
+multiple of one fixed null direction, so its values on the positivity rows are
+two constant vectors and the prior's amplitude clip reduces to a gather over
+fixed rows; the soft step and the averaged-density ratio form their first
+derivatives in the forward pass, with second derivatives taken from autograd on
+the direct expressions. Run alternately on the same machine, energy plus
+potential fell from $37.2$ to $18.4$--$19.2~\mu$s per point on one thread. The
+table's times were measured on a loaded machine and are not comparable with
+earlier runs. An H$_2$O/def2-SVP SCF with the untrained functional converges in
+the same seven cycles as PBE, but takes $6.0$~s against $0.4$~s on one thread
 (\texttt{experiments/benchmark\_libxc.py}). The density attention of
 Sec.~\ref{sec:density_attention} costs $O(N_gN_c)$; one forward pass for N$_2$ on
 a CPU takes $7.6$~s. The functional derivative, obtained here by

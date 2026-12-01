@@ -87,7 +87,8 @@ Guarantees, for every parameter value
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import functools
 import math
 
 import torch
@@ -153,6 +154,10 @@ ONE_ELECTRON_ENHANCEMENT = (80.0 / 81.0) * 6.0 ** (-1.0 / 3.0) * PI ** (2.0 / 3.
 BATHTUB_ENHANCEMENT = (4.5 * PI) ** (2.0 / 3.0) / (3.0 * PI) / FERMI_ENERGY_MOMENT
 SINGLE_ORBITAL_RANGE = BATHTUB_ENHANCEMENT - ONE_ELECTRON_ENHANCEMENT
 
+#: The same-spin pair-factor unit ``n_sigma lambda_sigma^3 = ell^3/(6 pi^2)`` at
+#: ``ell = 1``: ``gbar = 1 + (sum_k C_k B_k)/unit``.
+SAME_SPIN_PAIR_UNIT = 1.0 / (6.0 * PI**2)
+
 #: Powers t^j, t = s/(1 + s), j = 1..J, of the learned single-orbital
 #: enhancement F(s) = F_1 + R sum_j w_j (t^j - m_j).
 SINGLE_ORBITAL_POWERS = 4
@@ -172,11 +177,69 @@ def averaged_density_ratio(s_sigma: torch.Tensor, x: torch.Tensor) -> torch.Tens
     ``-5e19`` (no constraint).
     """
 
-    z = (2.0 * s_sigma).unsqueeze(-1) * x
-    z = z.clamp(max=50.0)
-    small = z < 1.0e-3
+    if torch.is_grad_enabled() and s_sigma.requires_grad:
+        return _AveragedDensityRatio.apply(s_sigma, x)
+    # no derivative wanted: skip forming it
+    return _averaged_density_ratio_reference(s_sigma, x)
+
+
+_RATIO_Z_CAP = 50.0
+_RATIO_SERIES_BELOW = 1.0e-3
+
+
+def _averaged_density_ratio_reference(s_sigma: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    """The direct expression of :func:`averaged_density_ratio`, for autograd."""
+
+    z = ((2.0 * s_sigma).unsqueeze(-1) * x).clamp(max=_RATIO_Z_CAP)
+    small = z < _RATIO_SERIES_BELOW
     safe = torch.where(small, torch.ones_like(z), z)
     return torch.where(small, 1.0 + z * z / 6.0, torch.sinh(safe) / safe)
+
+
+class _AveragedDensityRatio(torch.autograd.Function):
+    r"""``sinh(z)/z`` with its derivative formed alongside it.
+
+    ``f = sinh z/z`` has ``f' = (cosh z - f)/z`` (``z/3`` on the series branch,
+    zero where the cap binds), and ``dz/ds = 2x``.  Autograd through the direct
+    expression re-evaluated every mask and both hyperbolic functions in the
+    backward pass, which then cost twice the forward; here the first backward
+    pass is one multiply-and-sum.  ``x`` is a constant grid and gets no
+    gradient; second derivatives go through :func:`_second_order_by_reference`.
+    """
+
+    @staticmethod
+    def forward(ctx, s_sigma: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        two_x = 2.0 * x
+        z = s_sigma.unsqueeze(-1) * two_x
+        open_ = z < _RATIO_Z_CAP
+        z = z.clamp_(max=_RATIO_Z_CAP)
+        small = z < _RATIO_SERIES_BELOW
+        safe = torch.where(small, torch.ones_like(z), z)
+        ratio = torch.where(small, 1.0 + z * z / 6.0, torch.sinh(safe).div_(safe))
+        slope = torch.where(small, z / 3.0, (torch.cosh(safe) - ratio).div_(safe))
+        slope = torch.where(open_, slope, torch.zeros_like(slope)).mul_(two_x)
+        ctx.save_for_backward(s_sigma, x, slope)
+        return ratio
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor):
+        s_sigma, x, slope = ctx.saved_tensors
+        return _AveragedDensityRatioVJP.apply(grad, s_sigma, x, slope), None
+
+
+class _AveragedDensityRatioVJP(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, grad, s_sigma, x, slope):
+        ctx.save_for_backward(grad, s_sigma, x)
+        return (grad * slope).sum(dim=-1)
+
+    @staticmethod
+    def backward(ctx, cotangent):
+        grad, s_sigma, x = ctx.saved_tensors
+        d_grad, d_s, _ = _second_order_by_reference(
+            _averaged_density_ratio_reference, (s_sigma, x), grad, (cotangent, None)
+        )
+        return d_grad, d_s, None, None
 
 
 def hydrogenic_feature_means(powers: int = SINGLE_ORBITAL_POWERS) -> torch.Tensor:
@@ -1141,11 +1204,25 @@ class RadialHoleResult:
     same_spin_on_top: torch.Tensor
     opposite_spin_pair_factor: torch.Tensor
     cusp_residual: torch.Tensor
-    #: Minimum over the nodes of the positivity margin: the pair factor for the
-    #: opposite-spin channel, and gbar - (1 - <n>/n) for the same-spin ones
-    #: (the pair factor itself where s_sigma = 0).  Non-negative by construction.
-    min_pair_factor: torch.Tensor
     feasible_step: torch.Tensor
+    #: Evaluates :attr:`min_pair_factor`; see there.
+    min_pair_factor_fn: object = field(default=None, repr=False, compare=False)
+
+    @functools.cached_property
+    def min_pair_factor(self) -> torch.Tensor:
+        r"""Minimum over the nodes of the positivity margin: the pair factor for
+        the opposite-spin channel, and ``gbar - (1 - <n>/n)`` for the same-spin
+        ones (the pair factor itself where ``s_sigma = 0``).  Non-negative by
+        construction.
+
+        Recomputed from the final coefficients, independently of the step that
+        enforces it, so it is a genuine check.  It is evaluated on first access
+        and without gradients: it is a diagnostic, and building it on every call
+        (two ``sinh`` and two contractions over all nodes) was paid in every SCF
+        step, where no one reads it.
+        """
+
+        return self.min_pair_factor_fn()
 
     @property
     def correction_length_scale(self) -> torch.Tensor:
@@ -1180,6 +1257,85 @@ class RadialHoleResult:
         return self.hole_scale
 
 
+
+
+def _second_order_by_reference(reference, inputs, grad, cotangents):
+    r"""Second-order terms of a vector-Jacobian product, from autograd on the
+    reference expression.
+
+    ``reference(*inputs)`` is the function; the VJP ``v -> J^T v`` at ``grad``
+    was evaluated in closed form.  Its own derivatives -- with respect to the
+    inputs (a Hessian-vector product) and to ``grad`` (a Jacobian-vector
+    product) -- are needed only by second-order objectives such as the
+    coupling-constant curve penalty, so they are recomputed exactly, and
+    slowly, through the reference.
+    """
+
+    with torch.enable_grad():
+        leaves = [value.detach().requires_grad_() for value in inputs]
+        vector = grad.detach().requires_grad_()
+        value = reference(*leaves)
+        first = torch.autograd.grad(value, leaves, vector, create_graph=True)
+        pairs = [(f, c) for f, c in zip(first, cotangents) if c is not None]
+        return torch.autograd.grad(
+            [f for f, _ in pairs], [vector, *leaves], [c for _, c in pairs], allow_unused=True
+        )
+
+
+class _SoftFeasibleStep(torch.autograd.Function):
+    r"""The soft feasible step with its first derivatives in closed form.
+
+    On the blocking rows ``q_m = -d_m/p_m``, so with ``s q_m <= 1``
+
+    .. math::
+
+        \frac{\partial s}{\partial q_m} = -s^{k+1} q_m^{k-1}
+            = -s^2 (s q_m)^{k-1},\qquad
+        \frac{\partial s}{\partial d_m} = \frac{s^2 (s q_m)^{k-1}}{p_m},\qquad
+        \frac{\partial s}{\partial p_m} = q_m \frac{\partial s}{\partial d_m}.
+
+    Rows that do not block, and rows whose ``q`` is capped at ``1e30`` (no
+    headroom), carry no gradient, exactly as in the autograd reference.  The
+    partials are formed in the forward pass from the same ``q``, so the first
+    backward pass is one multiplication per input; second derivatives go
+    through :func:`_second_order_by_reference`.
+    """
+
+    @staticmethod
+    def forward(ctx, p: torch.Tensor, d: torch.Tensor) -> torch.Tensor:
+        q, denominator, blocking = LocalRadialHoleTransport._step_ratios(p, d)
+        step = LocalRadialHoleTransport._soft_step(q)
+        live = blocking & (p > 1.0e-30 * (-d))
+        s = step.unsqueeze(-1)
+        partial_d = torch.where(
+            live,
+            (s * s) * _integer_power(s * q, FEASIBLE_STEP_SHARPNESS - 1) / denominator,
+            torch.zeros_like(q),
+        )
+        ctx.save_for_backward(p, d, partial_d * q, partial_d)
+        return step
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor):
+        p, d, partial_p, partial_d = ctx.saved_tensors
+        return _SoftFeasibleStepVJP.apply(grad, p, d, partial_p, partial_d)
+
+
+class _SoftFeasibleStepVJP(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, grad, p, d, partial_p, partial_d):
+        ctx.save_for_backward(grad, p, d)
+        scale = grad.unsqueeze(-1)
+        return scale * partial_p, scale * partial_d
+
+    @staticmethod
+    def backward(ctx, cotangent_p, cotangent_d):
+        grad, p, d = ctx.saved_tensors
+        d_grad, d_p, d_d = _second_order_by_reference(
+            LocalRadialHoleTransport._step_from_margins_autograd,
+            (p, d), grad, (cotangent_p, cotangent_d),
+        )
+        return d_grad, d_p, d_d, None, None
 
 
 class LocalRadialHoleTransport(nn.Module):
@@ -1382,6 +1538,52 @@ class LocalRadialHoleTransport(nn.Module):
         self.register_buffer("basis_peak", cast(peaks))
         self.register_buffer("constraint_samples", cast(samples))
         self.register_buffer("basis_at_samples", cast(sampled))
+        # Same-spin positivity rows -- the nodes past contact, then the contact
+        # curvature -- and their values on the two FIXED vectors that make up
+        # the same-spin prior, C_prior = Fermi + A * direction.  With those two
+        # constant [R] vectors the prior's margins are an affine function of
+        # the per-point amplitude A, and the two [N, R] x [R, K] contractions
+        # that used to recompute them every call (once for the prior's own
+        # clip, once for the step) are gone.
+        #
+        # The null direction is a difference of the two BROADEST shell
+        # Gaussians; see the note in forward for why that pair.
+        shells = [i for i, kind in enumerate(basis.kinds) if kind == "shell_gaussian"]
+        direction = torch.zeros(basis.size, dtype=torch.float64)
+        direction[shells[0]] = 1.0
+        direction[shells[1]] = -1.0
+        same_positivity_rows = torch.cat(
+            [sampled[1:], basis.on_top_curvature.unsqueeze(0)], dim=0
+        )  # [R, K]
+        # Not persistent: derived from the basis on every build, so they stay out
+        # of the state dict and checkpoints written before they existed load
+        # strictly.
+        self.register_buffer("null_direction", cast(direction), persistent=False)
+        self.register_buffer(
+            "same_spin_prior_rows", cast(same_positivity_rows @ fermi), persistent=False
+        )
+        self.register_buffer(
+            "null_direction_rows", cast(same_positivity_rows @ direction), persistent=False
+        )
+        self.register_buffer(
+            "same_spin_positivity_rows", cast(same_positivity_rows), persistent=False
+        )
+        # The prior's amplitude clip, p_m + A d_m >= 0 in pair-factor units with
+        # d_m = (direction row m)/unit: rows with d_m < 0 bound A from above by
+        # p_m/|d_m|, rows with d_m > 0 from below by -p_m/d_m.
+        slope = same_positivity_rows @ direction / SAME_SPIN_PAIR_UNIT
+        upper_rows = torch.nonzero(slope < -1.0e-12).squeeze(-1)
+        lower_rows = torch.nonzero(slope > 1.0e-12).squeeze(-1)
+        if upper_rows.numel() == 0 or lower_rows.numel() == 0:
+            raise ValueError("the null direction must change sign over the positivity nodes")
+        self.register_buffer("clip_upper_rows", upper_rows.to(device), persistent=False)
+        self.register_buffer("clip_lower_rows", lower_rows.to(device), persistent=False)
+        self.register_buffer(
+            "clip_upper_scale", cast(slope[upper_rows].abs().reciprocal()), persistent=False
+        )
+        self.register_buffer(
+            "clip_lower_scale", cast(-slope[lower_rows].reciprocal()), persistent=False
+        )
 
         # Least-squares map from a sampled radial shape onto basis coefficients.
         # Used to seed the opposite-spin channel with an analytic pair factor
@@ -1611,6 +1813,37 @@ class LocalRadialHoleTransport(nn.Module):
 
         p = torch.einsum("mk,...k->...m", rows, prior) - lower
         d = torch.einsum("mk,...k->...m", rows, deviation)
+        return LocalRadialHoleTransport._step_from_margins(p, d)
+
+    @staticmethod
+    def _step_from_margins(p: torch.Tensor, d: torch.Tensor) -> torch.Tensor:
+        r"""The step of :meth:`_feasible_step` from the margins ``p = R C - l``
+        and the slopes ``d = R \Delta C`` directly.
+
+        The value is :meth:`_step_from_margins_autograd`; the gradient is its
+        closed form (see :class:`_SoftFeasibleStep`), which replaces the
+        backward pass of some twenty elementwise operations on ``[N, R]``."""
+
+        if torch.is_grad_enabled() and (p.requires_grad or d.requires_grad):
+            return _SoftFeasibleStep.apply(p, d)
+        # no derivative wanted: skip forming the partials
+        return LocalRadialHoleTransport._step_from_margins_autograd(p, d)
+
+    @staticmethod
+    def _step_from_margins_autograd(p: torch.Tensor, d: torch.Tensor) -> torch.Tensor:
+        r"""Reference implementation of :meth:`_step_from_margins`, differentiated
+        by autograd."""
+
+        q, _, _ = LocalRadialHoleTransport._step_ratios(p, d)
+        return LocalRadialHoleTransport._soft_step(q)
+
+    @staticmethod
+    def _step_ratios(
+        p: torch.Tensor, d: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        r"""``(q, denominator, blocking)``: ``q_m = -d_m/max(p_m, 1e-30(-d_m))``
+        on the blocking rows and 0 elsewhere."""
+
         # A relative tolerance is essential.  Some constraints are *active* at
         # the prior -- the same-spin pair factor is exactly zero at contact --
         # so p = 0 there.  Treating a numerically-zero d as blocking would then
@@ -1624,6 +1857,19 @@ class LocalRadialHoleTransport(nn.Module):
         floor = relative * d.abs().amax(dim=-1, keepdim=True).clamp(min=1.0e-30)
         blocking = d < -floor
         headroom = p.clamp(min=0.0)
+        # The denominator is made safe on EVERY row, not only the blocking ones:
+        # torch.where differentiates both branches, and a 0/0 in the unused one
+        # turns into NaN in the backward pass.
+        denominator = torch.where(
+            blocking, torch.maximum(headroom, 1.0e-30 * (-d)), torch.ones_like(d)
+        )
+        q = torch.where(blocking, (-d) / denominator, torch.zeros_like(d))
+        return q, denominator, blocking
+
+    @staticmethod
+    def _soft_step(q: torch.Tensor) -> torch.Tensor:
+        r"""``s = (1 + sum_m q_m^k)^(-1/k)``, evaluated without overflow."""
+
         # SMOOTH STEP.  The hard rule s = min(1, min_m p_m/(-d_m)) is only C^0:
         # it kinks wherever the binding row changes or s reaches 1, which left
         # E_xc non-differentiable at finite-difference resolution on real
@@ -1639,13 +1885,6 @@ class LocalRadialHoleTransport(nn.Module):
         # p caps q at 1e30, which keeps q^k finite; for a row active at the
         # prior (p = 0) it gives s ~ 1e-30 instead of exactly 0.
         k = float(FEASIBLE_STEP_SHARPNESS)
-        # The denominator is made safe on EVERY row, not only the blocking ones:
-        # torch.where differentiates both branches, and a 0/0 in the unused one
-        # turns into NaN in the backward pass.
-        denominator = torch.where(
-            blocking, torch.maximum(headroom, 1.0e-30 * (-d)), torch.ones_like(d)
-        )
-        q = torch.where(blocking, (-d) / denominator, torch.zeros_like(d))
         q_max = q.amax(dim=-1, keepdim=True)
         live = q_max > 0.0
         safe_max = torch.where(live, q_max, torch.ones_like(q_max))
@@ -1803,11 +2042,12 @@ class LocalRadialHoleTransport(nn.Module):
         opposite_seed: torch.Tensor,
         one_electron: dict[str, torch.Tensor],
         direction: torch.Tensor,
-        same_unit: dict[str, torch.Tensor],
+        same_unit: dict[str, float],
         enhancement: dict[str, torch.Tensor] | None = None,
         relaxation: dict[str, torch.Tensor] | None = None,
-    ) -> dict[str, torch.Tensor]:
-        r"""Constraint-exact coefficients built from analytic hole shapes.
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        r"""Constraint-exact coefficients built from analytic hole shapes, and
+        the same-spin priors' positivity margins ``R C_prior - l``.
 
         The same-spin channels are seeded with the exact uniform-gas Fermi hole
         (coefficient ``-1`` on the ``fermi`` element), which reproduces
@@ -1862,6 +2102,7 @@ class LocalRadialHoleTransport(nn.Module):
         #
         # and the whole correction is gated by theta_1 so that it acts only in
         # one-electron regions and leaves the uniform gas untouched.
+        margins: dict[str, torch.Tensor] = {}
         moment = self.basis_energy_moment
         direction_moment = torch.einsum("...k,k->...", direction, moment)
         safe = torch.where(
@@ -1919,26 +2160,30 @@ class LocalRadialHoleTransport(nn.Module):
             # never a violated constraint.
             unit = same_unit[channel]
             # the nodes past contact, and the contact curvature (g(0) = g'(0) = 0
-            # hold exactly, so g >= 0 there is g''(0) >= 0)
-            rows = torch.cat(
-                [self.basis_at_samples[1:], self.basis_on_top_curvature.unsqueeze(0)], dim=0
-            )
+            # hold exactly, so g >= 0 there is g''(0) >= 0).  The prior here is
+            # the Fermi element, and the direction is fixed, so both sets of row
+            # values are the constant vectors built in _build_analytic_buffers.
             if relaxation is None:
-                offset = torch.ones(rows.shape[0], dtype=rows.dtype, device=rows.device)
+                offset = torch.ones_like(self.same_spin_prior_rows)
                 offset[-1] = 0.0
             else:
                 offset = relaxation[channel]
-            sampled = torch.einsum("mk,...k->...m", rows, prior[channel])
-            pair = offset + sampled / unit
-            slope = torch.einsum("mk,...k->...m", rows, direction) / unit
-            large = 1.0e30
-            upper = torch.where(slope < -1.0e-12, pair / slope.clamp(max=-1.0e-12).abs(),
-                                torch.full_like(pair, large)).amin(dim=-1)
-            lower = torch.where(slope > 1.0e-12, -pair / slope.clamp(min=1.0e-12),
-                                torch.full_like(pair, -large)).amax(dim=-1)
+            pair = offset + self.same_spin_prior_rows / unit
+            # The slope d_m is a constant vector, so which rows bound A from
+            # above (d_m < 0) and which from below (d_m > 0) is fixed: the two
+            # bounds are gathered over constant index sets, scaled by constant
+            # 1/|d_m|, instead of masking every row at every point.
+            upper = (pair.index_select(-1, self.clip_upper_rows) * self.clip_upper_scale).amin(-1)
+            lower = (pair.index_select(-1, self.clip_lower_rows) * self.clip_lower_scale).amax(-1)
             amplitude = torch.maximum(torch.minimum(amplitude, upper), lower)
             prior[channel] = prior[channel] + amplitude.unsqueeze(-1) * direction
-        return prior
+            # The prior's positivity margins, R C_prior - l, for the step: the
+            # same affine function of the amplitude, so no contraction is needed.
+            margins[channel] = (
+                unit * offset + self.same_spin_prior_rows
+                + amplitude.unsqueeze(-1) * self.null_direction_rows
+            )
+        return prior, margins
 
     # ------------------------------------------------------------------
     def forward(
@@ -2077,18 +2322,25 @@ class LocalRadialHoleTransport(nn.Module):
         # than uncorrelated" ceiling both hold for any parameters -- and the
         # head is zero-initialised, so an untrained model is exactly the old
         # analytic prior.  The gate switches it off at the uniform gas.
-        analytic_on_top = torch.reciprocal(1.0 + invariants["rs"])
-        on_top = analytic_on_top if self.exchange_only else torch.sigmoid(
-            torch.log(analytic_on_top) - torch.log1p(-analytic_on_top)
-            + learned_gate * self.on_top_scale
-            * torch.tanh(self.on_top_head(h_os).squeeze(-1))
-        )
-        kappa = coupling_averaged_cusp_ratio(
-            invariants, self.lambda_nodes, self.lambda_weights, on_top=on_top
-        )
-        constraints = {
-            "os": self._opposite_spin_constraints(rho, lam_os, kappa),
-        }
+        # Exchange-only mode has no opposite-spin hole, so its on-top value,
+        # cusp ratio, equality rows and analytic seed are not built at all:
+        # they were computed and discarded on every call before.
+        if self.exchange_only:
+            kappa = None
+            constraints = {}
+        else:
+            analytic_on_top = torch.reciprocal(1.0 + invariants["rs"])
+            on_top = torch.sigmoid(
+                torch.log(analytic_on_top) - torch.log1p(-analytic_on_top)
+                + learned_gate * self.on_top_scale
+                * torch.tanh(self.on_top_head(h_os).squeeze(-1))
+            )
+            kappa = coupling_averaged_cusp_ratio(
+                invariants, self.lambda_nodes, self.lambda_weights, on_top=on_top
+            )
+            constraints = {
+                "os": self._opposite_spin_constraints(rho, lam_os, kappa),
+            }
 
         # In the exchange-only limit (lambda -> 0 of the adiabatic connection)
         # there is no opposite-spin hole and no cusp, and the anchor must be
@@ -2105,7 +2357,7 @@ class LocalRadialHoleTransport(nn.Module):
 
         energy_args = (rho_up, rho_down, rho, lam_up, lam_down, lam_os)
         rho_lambda_cube = rho * lam_os.pow(3)
-        opposite_seed = self._analytic_opposite_spin_seed(
+        opposite_seed = None if self.exchange_only else self._analytic_opposite_spin_seed(
             invariants, lam_os, rho_lambda_cube, on_top=on_top
         )
         same_seed = {
@@ -2117,8 +2369,6 @@ class LocalRadialHoleTransport(nn.Module):
         # with zero slope at the origin, so the difference has zero charge, zero
         # on-top value and zero cusp -- it lies in the null space of every
         # equality constraint by construction, with no projection needed.
-        shells = [i for i, kind in enumerate(self.kinds) if kind == "shell_gaussian"]
-        direction = torch.zeros(self.n_basis, dtype=rho_up.dtype, device=rho_up.device)
         # The two BROADEST shells, not the broadest and the narrowest.
         #
         # Both elements vanish quadratically at contact, so the difference
@@ -2135,20 +2385,17 @@ class LocalRadialHoleTransport(nn.Module):
         # Pauli-suppressed region; the broad pair puts both lobes out where
         # g -> 1 and there is room to move.  Choosing them gives 8.6x the usable
         # range at identical constraint cost.
-        direction[shells[0]] = 1.0
-        direction[shells[1]] = -1.0
-        direction = direction.expand(*rho_up.shape, self.n_basis)
-        # the pair-factor unit, needed both by the prior's feasibility clip and
-        # by the deviation rescaling below
-        same_unit = {
-            "uu": (scale["up"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
-            "dd": (scale["down"].pow(3) / (6.0 * PI**2)).unsqueeze(-1),
-        }
+        # (built once, as the buffer null_direction)
+        direction = self.null_direction.expand(*rho_up.shape, self.n_basis)
+        # the pair-factor unit ell^3/(6 pi^2), needed both by the prior's
+        # feasibility clip and by the deviation rescaling below; a constant,
+        # since ell = 1
+        same_unit = {"uu": SAME_SPIN_PAIR_UNIT, "dd": SAME_SPIN_PAIR_UNIT}
         relaxation = {
             "uu": self._same_spin_relaxation(invariants["s_up"]),
             "dd": self._same_spin_relaxation(invariants["s_down"]),
         }
-        prior = self._physical_prior(
+        prior, margins = self._physical_prior(
             rho_up.shape, rho_up.dtype, rho_up.device, constraints, active,
             same_seed, opposite_seed,
             {"uu": spin_one_electron["up"], "dd": spin_one_electron["down"]},
@@ -2226,18 +2473,32 @@ class LocalRadialHoleTransport(nn.Module):
                 channels[channel] = prior[channel]
                 continue
             if channel == "os":
-                projected = project_onto_constraint_null_space(raw[channel], constraints[channel][0])
+                projected = project_onto_constraint_null_space(
+                    raw[channel], constraints[channel][0]
+                )
             else:
                 projected = raw[channel] @ self.same_spin_null_projector
             deviation = deviation_gate[channel] * projected
-            if self.enforce_positivity:
-                rows, lower = self._inequalities(
-                    channel,
-                    scale["up"].pow(3) if channel == "uu" else scale["down"].pow(3),
-                    rho_lambda_cube,
-                    relaxation.get(channel),
-                )
+            if self.enforce_positivity and channel == "os":
+                rows, lower = self._inequalities(channel, scale["up"].pow(3), rho_lambda_cube)
                 step = self._feasible_step(prior[channel], deviation, rows, lower)
+            elif self.enforce_positivity:
+                # The same rows and bounds as _inequalities, with the prior's
+                # margins already in hand from _physical_prior.
+                p = margins[channel]
+                rows = self.same_spin_positivity_rows
+                if self.exchange_only:
+                    # the exchange energy-moment row, C.mu <= 0 with bound 0
+                    # (exchange_only may be switched after construction, so
+                    # this row is appended here rather than kept in a buffer)
+                    rows = torch.cat([rows, -self.basis_energy_moment.unsqueeze(0)], dim=0)
+                    moment_margin = -torch.einsum(
+                        "...k,k->...", prior[channel], self.basis_energy_moment
+                    )
+                    p = torch.cat([p, moment_margin.unsqueeze(-1)], dim=-1)
+                d = deviation @ rows.transpose(0, 1)
+                step = self._step_from_margins(p, d)
+            if self.enforce_positivity:
                 steps.append(step)
                 deviation = step.unsqueeze(-1) * deviation
             channels[channel] = prior[channel] + deviation
@@ -2421,24 +2682,32 @@ class LocalRadialHoleTransport(nn.Module):
         )
         pair_factor = 1.0 + contract(channels["os"], self.basis_on_top) / rho_lambda_cube
         slope = contract(channels["os"], self.basis_on_top_slope) / (rho * lam_os.pow(4))
-        samples = self.basis_at_samples
-        # same spin: the margin above the bound, gbar - (1 - <n>/n); it is the
-        # pair factor itself where s_sigma = 0
-        min_same = torch.stack(
-            [
-                averaged_density_ratio(invariants[f"s_{o}"], self.constraint_samples)
-                + torch.einsum("...k,mk->...m", channels[c], samples)
-                * (6.0 * PI**2)
-                / scale[o].pow(3).unsqueeze(-1)
-                for c, o in (("uu", "up"), ("dd", "down"))
-            ],
-            dim=-1,
-        ).amin(dim=(-1, -2))
-        min_os = (
-            1.0
-            + torch.einsum("...k,mk->...m", channels["os"], samples)
-            / rho_lambda_cube.unsqueeze(-1)
-        ).amin(dim=-1)
+        # no opposite-spin hole in exchange-only mode, hence no cusp condition
+        cusp_residual = (
+            torch.zeros_like(rho) if kappa is None else slope - kappa * pair_factor
+        )
+
+        def min_pair_factor() -> torch.Tensor:
+            samples = self.basis_at_samples
+            with torch.no_grad():
+                # same spin: the margin above the bound, gbar - (1 - <n>/n); it
+                # is the pair factor itself where s_sigma = 0
+                min_same = torch.stack(
+                    [
+                        averaged_density_ratio(invariants[f"s_{o}"], self.constraint_samples)
+                        + torch.einsum("...k,mk->...m", channels[c], samples)
+                        * (6.0 * PI**2)
+                        / scale[o].pow(3).unsqueeze(-1)
+                        for c, o in (("uu", "up"), ("dd", "down"))
+                    ],
+                    dim=-1,
+                ).amin(dim=(-1, -2))
+                min_os = (
+                    1.0
+                    + torch.einsum("...k,mk->...m", channels["os"], samples)
+                    / rho_lambda_cube.unsqueeze(-1)
+                ).amin(dim=-1)
+                return torch.minimum(min_same, min_os)
         return RadialHoleResult(
             xc_energy=xc_energy,
             xc_energy_density=energy_density,
@@ -2450,11 +2719,11 @@ class LocalRadialHoleTransport(nn.Module):
             hole_charge=coefficients.sum(dim=-1),
             same_spin_on_top=same_on_top,
             opposite_spin_pair_factor=pair_factor,
-            cusp_residual=slope - kappa * pair_factor,
-            min_pair_factor=torch.minimum(min_same, min_os),
+            cusp_residual=cusp_residual,
             feasible_step=(
                 torch.stack(steps, dim=-1).amin(dim=-1)
                 if steps
                 else torch.ones_like(rho)
             ),
+            min_pair_factor_fn=min_pair_factor,
         )

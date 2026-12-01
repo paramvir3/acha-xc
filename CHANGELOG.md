@@ -17,6 +17,34 @@
 - Exchange-only mode skips the unused correlation encoder and heads: about 12%
   faster per grid point for `SemilocalACFunctional`.
 
+### Cheaper constraint layer
+- Same functional, same numbers: energies agree with the previous version to
+  1e-13 Eh and potentials to 3e-11 (relative) on N₂ and OH, for the untrained
+  model and for randomized parameters.
+- The same-spin prior is the Fermi element plus `A ×` a fixed null direction,
+  so its values on the 48 positivity rows are two constant vectors.  The two
+  `[N, 48] × [48, K]` contractions per spin channel that recomputed them, and
+  the masked clip over all 48 rows, become one affine expression and a gather
+  over constant index sets.
+- The soft feasible step and the averaged-density ratio `sinh(z)/z` form their
+  first derivatives in the forward pass (closed forms, checked against
+  autograd to 1e-13 and 1e-9).  The first backward pass is one multiply;
+  second derivatives (the coupling-constant curve penalty) come from autograd
+  on the reference expressions, so they are exact.  Without gradients the
+  plain expressions run.
+- Exchange-only mode no longer builds the opposite-spin on-top value, cusp
+  ratio, equality rows and seed that it discarded; its `cusp_residual` is 0.
+- `RadialHoleResult.min_pair_factor` is computed on first access, still
+  directly from the final coefficients.
+- New derived buffers are non-persistent: the state dict is unchanged and a
+  checkpoint written before this change loads strictly.
+- Energy plus potential, N₂/def2-SVP (`experiments/benchmark_libxc.py`, both
+  versions run alternately on the same, loaded machine): one thread
+  37.2 → 18.4–19.2 µs per point, six threads 16.6–21.9 → 9.7–9.8; forward
+  only 16.7–18.9 → 9.7–10.4.  H₂O SCF 9.4–10.9 → 6.0–6.5 s on one thread,
+  same energy and the same seven cycles.  The remaining cost is spread over
+  the network, the step and the ratio; no single item dominates.
+
 ### Narrower default network
 - The default network is two hidden layers of 32 (was 3 × 128; `train_acha.py`
   defaulted to 3 × 256).  Fitted pointwise to SCAN's energy density on N₂,

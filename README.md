@@ -121,8 +121,8 @@ would execute code; `--trust-checkpoint` overrides this for trusted files.
 - No `−n/2r` exchange tail: the positivity bound now admits the exact hole,
   but the bounded deviation and the Lieb–Oxford cap do not reach it.
 - The potential can be large at very low density.
-- Cost: 9 µs per grid point for energy and potential (6 threads; 21 µs on one)
-  against 0.47 µs for libxc SCAN.
+- Cost: about 10 µs per grid point for energy and potential (6 threads; 18 µs
+  on one) against 0.5 µs for libxc SCAN.
 - No dispersion; add D3(BJ) or VV10.
 
 Details: Limitations in [`docs/methods.tex`](docs/methods.tex) and
