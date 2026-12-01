@@ -47,17 +47,27 @@ def _production_model(seed: int = 0, nonlocal_mode: str = "density") -> Semiloca
 
 
 def _builder_record() -> dict:
-    """A record with every field scripts/build_pyscf_frozen_density_dataset.py writes."""
+    """A record with every field scripts/build_pyscf_frozen_density_dataset.py writes.
+
+    The density is a two-electron singlet (a hydrogenic 1s orbital doubly
+    occupied), not a one-electron one.  A one-electron density switches every
+    learned term off by construction, so the parameter gradients this test
+    checks are exactly zero there; an earlier version used hydrogen and passed
+    only on rounding noise of order 1e-25.
+    """
 
     record = dict(hydrogenic_one_electron_density(1.0, n_radial=48))
+    record["rho_down"] = record["rho_up"].clone()
+    record["grad_rho_down"] = record["grad_rho_up"].clone()
+    record["tau_down"] = record["tau_up"].clone()
     record["base_energy"] = torch.tensor(0.0, dtype=torch.float64)
-    record["hartree_energy"] = torch.tensor(0.3125, dtype=torch.float64)
-    record["hf_exchange_energy"] = torch.tensor(-0.3125, dtype=torch.float64)
+    record["hartree_energy"] = torch.tensor(1.25, dtype=torch.float64)     # (2 x 1s)^2 x 5/16
+    record["hf_exchange_energy"] = torch.tensor(-0.625, dtype=torch.float64)
     record["v_hartree"] = None
     record["atom_positions"] = torch.zeros(1, 3, dtype=torch.float64)
     record["atomic_numbers"] = torch.tensor([1], dtype=torch.long)
     record["charge"] = 0
-    record["multiplicity"] = 2
+    record["multiplicity"] = 1
     record["basis"] = "sto-3g"
     return record
 

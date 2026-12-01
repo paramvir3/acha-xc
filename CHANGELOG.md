@@ -17,6 +17,29 @@
 - Exchange-only mode skips the unused correlation encoder and heads: about 12%
   faster per grid point for `SemilocalACFunctional`.
 
+### Performance (Phase 1, item 8)
+Every change below is an exact rewrite: energies agree with the previous code
+to `4e-15` Eh and potentials to `7e-12` relative, and SCF energies to `1e-10` Eh.
+- Exact operations in the model: closed-form 2×2 Gram solves instead of batched
+  LAPACK, integer powers by repeated squaring in the feasible step, one cube
+  root per density in the invariants, and invariants computed once and shared
+  with the exchange sub-model.  Single thread: 42.3 → 37.4 µs per point for
+  energy plus potential (−12%), and −16% in the exchange sub-model.
+- PySCF adapter: AO values are evaluated once per SCF and reused while they fit
+  in half of `mol.max_memory`.  The XC matrix needs two matrix products per spin
+  instead of thirteen.  A pointwise model (`model.pointwise`, true without a
+  nonlocal block) is evaluated in blocks of `block_size` points (default
+  16384), so memory scales with the block, not the grid.  Benzene/def2-SVP SCF:
+  peak memory 9.5 → 2.3 GB, wall time 15–30% lower.
+- `grid_functional_derivatives(..., block_size=...)` exposes the same blocked
+  evaluation; it is ignored for nonlocal models.
+
+The remaining cost is about 40% network and 60% constraint machinery (the
+analytic Fermi-hole seed at 48 nodes per spin and the feasible step), roughly
+40× libxc SCAN per point.  Reaching the review's 10× target needs a
+modelling decision: a narrower network, a float32 network, or a tabulated
+seed.
+
 ## 0.1.0 — first public release
 
 Research code: a trainable functional core. No trained parameters are released

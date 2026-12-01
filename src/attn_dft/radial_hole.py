@@ -191,13 +191,34 @@ def gauss_legendre_coupling_constants(
     return nodes, weights
 
 
+def _integer_power(x: torch.Tensor, exponent: int) -> torch.Tensor:
+    """``x**exponent`` for a positive integer by repeated squaring.
+
+    ``Tensor.pow`` with a non-special exponent takes the generic ``exp(k log x)``
+    path, about six times the cost of a multiplication, and its backward pass
+    evaluates a second power.  The soft minimum of the feasible step raised a
+    ``[N, 48]`` tensor to the eighth power: in the exchange sub-model that was
+    the single most expensive operation.
+    """
+
+    result = None
+    base = x
+    while exponent:
+        if exponent & 1:
+            result = base if result is None else result * base
+        exponent >>= 1
+        if exponent:
+            base = base * base
+    return result
+
+
 def fermi_hole_shape_factor(x: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.Tensor:
     """Return ``f(x) = 3 j_1(x)/x`` with a stable small-``x`` series."""
 
-    x2 = x.pow(2)
+    x2 = x * x
     small = x.abs() < 1.0e-3
-    series = 1.0 - x2 / 10.0 + x2.pow(2) / 280.0
-    regular = 3.0 * (torch.sin(x) - x * torch.cos(x)) / torch.clamp(x.pow(3), min=eps)
+    series = 1.0 - x2 / 10.0 + x2 * x2 / 280.0
+    regular = 3.0 * (torch.sin(x) - x * torch.cos(x)) / torch.clamp(x2 * x, min=eps)
     return torch.where(small, series, regular)
 
 
@@ -328,7 +349,23 @@ def make_radial_hole_basis(
 # ----------------------------------------------------------------------
 def _gram_solve(constraint: torch.Tensor, residual: torch.Tensor, ridge: float) -> torch.Tensor:
     gram = constraint @ constraint.transpose(-1, -2)
-    eye = torch.eye(gram.shape[-1], dtype=gram.dtype, device=gram.device)
+    rank = gram.shape[-1]
+    # One or two constraints per point is the only case the model uses.  A
+    # batched LAPACK solve of N 2x2 systems costs about fifty times the closed
+    # form below, in the forward pass and again in the backward; it was the
+    # largest single item in the exchange sub-model.  The ridge enters exactly
+    # as in the general branch, and the Gram matrix is symmetric positive
+    # semi-definite, so with the ridge the determinant is strictly positive.
+    if rank == 1:
+        return residual / (gram[..., 0, 0] + ridge).unsqueeze(-1)
+    if rank == 2:
+        a = gram[..., 0, 0] + ridge
+        b = gram[..., 0, 1]
+        d = gram[..., 1, 1] + ridge
+        r0, r1 = residual[..., 0], residual[..., 1]
+        determinant = a * d - b * b
+        return torch.stack([d * r0 - b * r1, a * r1 - b * r0], dim=-1) / determinant.unsqueeze(-1)
+    eye = torch.eye(rank, dtype=gram.dtype, device=gram.device)
     return torch.linalg.solve(gram + ridge * eye, residual.unsqueeze(-1)).squeeze(-1)
 
 
@@ -458,25 +495,35 @@ def semilocal_invariants(
     zeta = torch.where(occupied, (rho_up - rho_down) / rho, torch.zeros_like(rho))
     zeta = zeta.clamp(min=-1.0, max=1.0)
 
-    kf = (3.0 * PI**2 * rho).pow(1.0 / 3.0)
-    kf_up = (6.0 * PI**2 * up).pow(1.0 / 3.0)
-    kf_down = (6.0 * PI**2 * down).pow(1.0 / 3.0)
+    # One cube root per density; every other fractional power is a product of
+    # it.  A fractional pow costs about six multiplications on the CPU, in the
+    # forward pass and again in the backward, and this function ran eighteen of
+    # them per point.  All three densities are floored above zero here, so the
+    # cube roots and their derivatives are finite.
+    cbrt = rho.pow(1.0 / 3.0)
+    cbrt_up = up.pow(1.0 / 3.0)
+    cbrt_down = down.pow(1.0 / 3.0)
+    kf = (3.0 * PI**2) ** (1.0 / 3.0) * cbrt
+    kf_up = (6.0 * PI**2) ** (1.0 / 3.0) * cbrt_up
+    kf_down = (6.0 * PI**2) ** (1.0 / 3.0) * cbrt_down
 
     grad_norm = torch.linalg.norm(grad_rho_up + grad_rho_down, dim=-1)
     s = torch.where(occupied, grad_norm / (2.0 * kf * rho), torch.zeros_like(rho))
+    # (1 +- zeta) reaches zero for a fully polarized point, where only the
+    # direct power has the finite derivative; keep it.
     d_s = 0.5 * ((1.0 + zeta).pow(5.0 / 3.0) + (1.0 - zeta).pow(5.0 / 3.0))
-    tau_uniform = 0.3 * (3.0 * PI**2) ** (2.0 / 3.0) * rho.pow(5.0 / 3.0) * d_s
+    tau_uniform = 0.3 * (3.0 * PI**2) ** (2.0 / 3.0) * rho * cbrt * cbrt * d_s
     alpha = torch.where(
         occupied,
-        (tau_up + tau_down) / tau_uniform - (5.0 / 3.0) * s.pow(2) / d_s,
+        (tau_up + tau_down) / tau_uniform - (5.0 / 3.0) * s * s / d_s,
         torch.ones_like(rho),
     ).clamp(min=0.0)
 
     spin = {}
     uniform_scale = 0.3 * (6.0 * PI**2) ** (2.0 / 3.0)
-    for name, raw_grad, tau, density, kf_sigma, present in (
-        ("up", grad_rho_up, tau_up, up, kf_up, occupied_up),
-        ("down", grad_rho_down, tau_down, down, kf_down, occupied_down),
+    for name, raw_grad, tau, density, cbrt_sigma, kf_sigma, present in (
+        ("up", grad_rho_up, tau_up, up, cbrt_up, kf_up, occupied_up),
+        ("down", grad_rho_down, tau_down, down, cbrt_down, kf_down, occupied_down),
     ):
         # Exchange is diagonal in spin, so a same-spin channel may only see its
         # own spin's variables; using the total-density invariants there breaks
@@ -490,7 +537,8 @@ def semilocal_invariants(
         )
         alpha_sigma = torch.where(
             present,
-            tau / (uniform_scale * density.pow(5.0 / 3.0)) - (5.0 / 3.0) * s_sigma.pow(2),
+            tau / (uniform_scale * density * cbrt_sigma * cbrt_sigma)
+            - (5.0 / 3.0) * s_sigma * s_sigma,
             torch.ones_like(density),
         ).clamp(min=0.0)
         spin[f"s_{name}"] = s_sigma
@@ -501,7 +549,7 @@ def semilocal_invariants(
         "rho_up": up,
         "rho_down": down,
         "zeta": zeta,
-        "rs": (3.0 / (4.0 * PI * rho)).pow(1.0 / 3.0),
+        "rs": (3.0 / (4.0 * PI)) ** (1.0 / 3.0) / cbrt,
         "s": s,
         "alpha": alpha,
         "kf_up": kf_up,
@@ -1414,7 +1462,9 @@ class LocalRadialHoleTransport(nn.Module):
         q_max = q.amax(dim=-1, keepdim=True)
         live = q_max > 0.0
         safe_max = torch.where(live, q_max, torch.ones_like(q_max))
-        ratio_sum = (q / safe_max).pow(k).sum(dim=-1, keepdim=True)
+        ratio_sum = _integer_power(q / safe_max, FEASIBLE_STEP_SHARPNESS).sum(
+            dim=-1, keepdim=True
+        )
         ratio_sum = torch.where(live, ratio_sum, torch.ones_like(ratio_sum))
         norm = torch.where(live, safe_max * ratio_sum.pow(1.0 / k), torch.zeros_like(q_max))
         norm = norm.squeeze(-1)
@@ -1423,8 +1473,10 @@ class LocalRadialHoleTransport(nn.Module):
         safe_large = torch.where(small, torch.ones_like(norm), norm)
         return torch.where(
             small,
-            (1.0 + safe_small.pow(k)).pow(-1.0 / k),
-            (1.0 + safe_large.pow(-k)).pow(-1.0 / k) / safe_large,
+            (1.0 + _integer_power(safe_small, FEASIBLE_STEP_SHARPNESS)).pow(-1.0 / k),
+            (1.0 + _integer_power(torch.reciprocal(safe_large), FEASIBLE_STEP_SHARPNESS)).pow(
+                -1.0 / k
+            ) / safe_large,
         )
 
     # ------------------------------------------------------------------
@@ -1734,6 +1786,7 @@ class LocalRadialHoleTransport(nn.Module):
         quadrature_weights: torch.Tensor,
         grid_positions: torch.Tensor | None = None,
         atom_positions: torch.Tensor | None = None,
+        invariants: dict[str, torch.Tensor] | None = None,
     ) -> RadialHoleResult:
         from .energy import spin_lda_exchange_energy_density, spin_lda_xc_energy_density
 
@@ -1743,9 +1796,12 @@ class LocalRadialHoleTransport(nn.Module):
             raise ValueError("quadrature_weights must match the density grid")
         if torch.any(rho_up < 0.0) or torch.any(rho_down < 0.0):
             raise ValueError("spin densities must be non-negative")
-        invariants = semilocal_invariants(
-            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down
-        )
+        # A caller that already holds the invariants of these same densities may
+        # pass them; they are a pure function of the six inputs.
+        if invariants is None:
+            invariants = semilocal_invariants(
+                rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down
+            )
         gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
         # Everything the network controls must be switched off in a one-electron
         # region, where the physics is completely determined.  That includes the

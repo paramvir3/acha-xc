@@ -629,6 +629,17 @@ class SemilocalACFunctional(nn.Module):
         self.on_top_scale = 2.0
         self.dispersion = LearnedDampedDispersion() if use_dispersion else None
 
+    @property
+    def pointwise(self) -> bool:
+        """Whether the energy is a sum of per-point terms, ``E = sum_i w_i e(x_i)``.
+
+        True without a nonlocal block.  The SCF path then evaluates the grid in
+        independent blocks, which bounds memory and gives the same energy and
+        potential; a nonlocal model must see the whole grid at once.
+        """
+
+        return self.nonlocal_block is None
+
     def forward(
         self,
         rho_up: torch.Tensor,
@@ -646,6 +657,11 @@ class SemilocalACFunctional(nn.Module):
         use_nonlocal = self.nonlocal_block is not None and (
             self.nonlocal_mode == "density" or atom_positions is not None
         )
+        # The invariants are computed once and shared with the exchange
+        # sub-model, which would otherwise rebuild the same tensors.
+        invariants = semilocal_invariants(
+            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down
+        )
         exchange = self.exchange(
             rho_up=rho_up,
             rho_down=rho_down,
@@ -654,12 +670,9 @@ class SemilocalACFunctional(nn.Module):
             tau_up=tau_up,
             tau_down=tau_down,
             quadrature_weights=quadrature_weights,
+            invariants=invariants,
         )
         w0 = exchange.xc_energy_density
-
-        invariants = semilocal_invariants(
-            rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down
-        )
         rho = rho_up + rho_down
 
         # Idea 1: replace the semilocal exchange endpoint by the EXACT one

@@ -95,6 +95,17 @@ class ACHARadialHoleFunctional(nn.Module):
         )
         self.dispersion = LearnedDampedDispersion() if use_dispersion else None
 
+    @property
+    def pointwise(self) -> bool:
+        """Whether the energy is a sum of per-point terms, ``E = sum_i w_i e(x_i)``.
+
+        True without a nonlocal block.  The SCF path then evaluates the grid in
+        independent blocks, which bounds memory and gives the same energy and
+        potential; a nonlocal model must see the whole grid at once.
+        """
+
+        return self.transport.nonlocal_block is None
+
     def hole(self, **kwargs):
         """Return the full :class:`~attn_dft.radial_hole.RadialHoleResult`."""
 

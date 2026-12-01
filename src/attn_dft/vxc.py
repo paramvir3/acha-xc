@@ -91,14 +91,46 @@ def grid_functional_derivatives(
     hf_exchange_energy: torch.Tensor | float | None = None,
     create_graph: bool = False,
     energy_component: str = "total_xc_energy",
+    block_size: int | None = None,
 ) -> GridFunctionalDerivatives:
     """Differentiate a full-grid ACHA-XC energy with respect to MGGA variables.
 
-    This is the mathematical core needed for self-consistent use. The nonlocal
+    This is the mathematical core needed for self-consistent use. A nonlocal
     model must see the whole quadrature grid at once; differentiating independent
     grid blocks would give the wrong functional derivative for attention and
     pair-density terms.
+
+    A *pointwise* model (``model.pointwise``, true without a nonlocal block) has
+    ``E = sum_i w_i e(x_i)``, so its energy and potential are exactly the sums
+    and concatenations of independent blocks.  With ``block_size`` set, such a
+    model is evaluated ``block_size`` points at a time: peak memory then scales
+    with the block instead of the grid.  The atom-pair dispersion term, which
+    does not depend on the density, is added once.  ``block_size`` is ignored
+    for a model that is not pointwise.
     """
+
+    if (
+        block_size is not None
+        and getattr(model, "pointwise", False)
+        and rho_up.shape[0] > block_size
+        and hf_exchange_energy is None
+    ):
+        return _blocked_functional_derivatives(
+            model,
+            block_size=block_size,
+            rho_up=rho_up,
+            rho_down=rho_down,
+            grad_rho_up=grad_rho_up,
+            grad_rho_down=grad_rho_down,
+            tau_up=tau_up,
+            tau_down=tau_down,
+            grid_positions=grid_positions,
+            quadrature_weights=quadrature_weights,
+            atom_positions=atom_positions,
+            atomic_numbers=atomic_numbers,
+            create_graph=create_graph,
+            energy_component=energy_component,
+        )
 
     # Negative weights are legitimate quadrature weights: PySCF's default
     # NWChem-pruned grids use Lebedev rules with negative weights at levels 2-3,
@@ -163,4 +195,79 @@ def grid_functional_derivatives(
         v_grad_rho_down=gradients[3] / weight_1d.unsqueeze(-1),
         v_tau_up=gradients[4] / weight_1d,
         v_tau_down=gradients[5] / weight_1d,
+    )
+
+
+def _blocked_functional_derivatives(
+    model: torch.nn.Module,
+    *,
+    block_size: int,
+    rho_up: torch.Tensor,
+    rho_down: torch.Tensor,
+    grad_rho_up: torch.Tensor,
+    grad_rho_down: torch.Tensor,
+    tau_up: torch.Tensor,
+    tau_down: torch.Tensor,
+    grid_positions: torch.Tensor,
+    quadrature_weights: torch.Tensor,
+    atom_positions: torch.Tensor | None,
+    atomic_numbers: torch.Tensor | None,
+    create_graph: bool,
+    energy_component: str,
+) -> GridFunctionalDerivatives:
+    """Pointwise model, evaluated block by block; see grid_functional_derivatives."""
+
+    if block_size < 1:
+        raise ValueError("block_size must be positive")
+    total = None
+    differentiated = None
+    fields: list[list[torch.Tensor]] = [[] for _ in range(6)]
+    for start in range(0, rho_up.shape[0], block_size):
+        block = slice(start, start + block_size)
+        # No atoms: the dispersion term is not a grid sum and is added once
+        # below.  A pointwise model reads nothing else from them.
+        part = grid_functional_derivatives(
+            model,
+            rho_up=rho_up[block],
+            rho_down=rho_down[block],
+            grad_rho_up=grad_rho_up[block],
+            grad_rho_down=grad_rho_down[block],
+            tau_up=tau_up[block],
+            tau_down=tau_down[block],
+            grid_positions=grid_positions[block],
+            quadrature_weights=quadrature_weights[block],
+            create_graph=create_graph,
+            energy_component=energy_component,
+        )
+        energy = part.total_xc_energy if create_graph else part.total_xc_energy.detach()
+        component = (
+            part.differentiated_energy if create_graph else part.differentiated_energy.detach()
+        )
+        total = energy if total is None else total + energy
+        differentiated = component if differentiated is None else differentiated + component
+        for store, value in zip(
+            fields,
+            (part.v_rho_up, part.v_rho_down, part.v_grad_rho_up,
+             part.v_grad_rho_down, part.v_tau_up, part.v_tau_down),
+        ):
+            store.append(value if create_graph else value.detach())
+    dispersion = getattr(model, "dispersion", None)
+    if dispersion is not None and atom_positions is not None and atomic_numbers is not None:
+        like = total
+        extra = dispersion(
+            _as_long_tensor(atomic_numbers, like), _as_float_tensor(atom_positions, like)
+        )
+        total = total + extra
+        if energy_component == "total_xc_energy":
+            differentiated = differentiated + extra
+    v = [torch.cat(store, dim=0) for store in fields]
+    return GridFunctionalDerivatives(
+        total_xc_energy=total,
+        differentiated_energy=differentiated,
+        v_rho_up=v[0],
+        v_rho_down=v[1],
+        v_grad_rho_up=v[2],
+        v_grad_rho_down=v[3],
+        v_tau_up=v[4],
+        v_tau_down=v[5],
     )
