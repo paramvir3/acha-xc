@@ -31,8 +31,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", default=Path("acha-xc-pretrained.pt"), type=Path)
     parser.add_argument("--epochs", default=400, type=int)
     parser.add_argument("--lr", default=1.0e-3, type=float)
-    parser.add_argument("--hidden-dim", default=128, type=int)
-    parser.add_argument("--num-layers", default=3, type=int)
+    parser.add_argument("--hidden-dim", default=32, type=int)
+    parser.add_argument("--num-layers", default=2, type=int)
     parser.add_argument(
         "--architecture", default=ARCHITECTURES[0], choices=list(ARCHITECTURES),
         help="must match the architecture Stage 2 will train; the checkpoint "

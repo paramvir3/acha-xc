@@ -94,8 +94,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--validation-fraction", default=0.1, type=float)
     parser.add_argument("--limit-reactions", default=None, type=int)
     parser.add_argument("--limit-validation-reactions", default=None, type=int)
-    parser.add_argument("--hidden-dim", default=256, type=int)
-    parser.add_argument("--num-layers", default=3, type=int)
+    parser.add_argument("--hidden-dim", default=32, type=int)
+    parser.add_argument("--num-layers", default=2, type=int)
     # v2/v3 subtract two large numbers (E_pair against E_H) and v4 solves small
     # linear systems pointwise: float32 is not adequate for either.
     parser.add_argument("--dtype", default="float64", choices=["float64", "float32"])

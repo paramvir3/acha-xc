@@ -1210,8 +1210,8 @@ class LocalRadialHoleTransport(nn.Module):
 
     def __init__(
         self,
-        hidden_dim: int = 128,
-        num_layers: int = 3,
+        hidden_dim: int = 32,
+        num_layers: int = 2,
         basis: RadialHoleBasis | None = None,
         gate_scale: float = 4.0,
         max_log_scale: float = 0.5,

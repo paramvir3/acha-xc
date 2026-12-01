@@ -17,6 +17,18 @@
 - Exchange-only mode skips the unused correlation encoder and heads: about 12%
   faster per grid point for `SemilocalACFunctional`.
 
+### Narrower default network
+- The default network is two hidden layers of 32 (was 3 × 128; `train_acha.py`
+  defaulted to 3 × 256).  Fitted pointwise to SCAN's energy density on N₂,
+  H₂O, CH₄, HF and C₂H₂ for 400 steps, 2 × 32 and 2 × 64 matched 3 × 128 (mean
+  |ΔE_xc| 15.0 and 22.1 against 26.5 mEh, one seed each); one hidden layer
+  underfit (110–122 mEh).
+- Energy plus potential, N₂/def2-SVP: 41.9 → 21.2 µs per point on one thread,
+  19.7 → 9.0 µs on six; H₂O/def2-SVP SCF 11.2 → 3.1 s (PBE 0.3 s).
+- Below this width the cost no longer falls: the constraint machinery is a
+  floor of about 15 µs per point on one thread, so 10× SCAN needs a cheaper
+  constraint layer, not a narrower network.
+
 ### Real two-electron densities and the averaged-density bound (Phase 1)
 - Stage 1 adds He, H⁻ and H₂ (R = 1.4011) at their Hartree–Fock densities
   (aug-cc-pVQZ, PySCF grid level 2; skipped without PySCF).  For a

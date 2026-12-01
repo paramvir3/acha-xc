@@ -73,7 +73,7 @@ from pyscf import gto
 from attn_dft import SemilocalACFunctional, make_acha_uks
 
 torch.set_default_dtype(torch.float64)
-model = SemilocalACFunctional(hidden_dim=128, num_layers=3, nonlocal_mode="local")
+model = SemilocalACFunctional(nonlocal_mode="local")   # 2 hidden layers of 32
 
 mol = gto.M(atom="H 0 0 0; H 0 0 1.4", unit="Bohr", basis="def2-svp")
 energy = make_acha_uks(mol, model, grid_level=3).kernel()   # self-consistent
@@ -121,7 +121,8 @@ would execute code; `--trust-checkpoint` overrides this for trusted files.
 - No `−n/2r` exchange tail: the positivity bound now admits the exact hole,
   but the bounded deviation and the Lieb–Oxford cap do not reach it.
 - The potential can be large at very low density.
-- Cost: 20–33 µs per grid point (6 threads) against 0.25 µs for libxc PBE.
+- Cost: 9 µs per grid point for energy and potential (6 threads; 21 µs on one)
+  against 0.47 µs for libxc SCAN.
 - No dispersion; add D3(BJ) or VV10.
 
 Details: Limitations in [`docs/methods.tex`](docs/methods.tex) and

@@ -229,8 +229,8 @@ class ACInterpolationFunctional(nn.Module):
 
     def __init__(
         self,
-        hidden_dim: int = 128,
-        num_layers: int = 3,
+        hidden_dim: int = 32,
+        num_layers: int = 2,
         nonlocal_mode: str = "local",
         attention_cutoff: float = 4.0,
         gate_scale: float = 4.0,
@@ -488,8 +488,8 @@ class SemilocalACFunctional(nn.Module):
 
     def __init__(
         self,
-        hidden_dim: int = 128,
-        num_layers: int = 3,
+        hidden_dim: int = 32,
+        num_layers: int = 2,
         nonlocal_mode: str = "local",
         attention_cutoff: float = 4.0,
         gate_scale: float = 4.0,

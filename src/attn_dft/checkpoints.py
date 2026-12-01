@@ -44,8 +44,11 @@ DEFAULT_DEVIATION_SCALE = {"hole": 0.35, "semilocal-ac": 4.0}
 #: Every key that determines the model, with its default.
 MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     "architecture": "semilocal-ac",
-    "hidden_dim": 128,
-    "num_layers": 3,
+    # Two hidden layers of 32: fitted pointwise to SCAN on five molecules they
+    # matched 3 x 128 (15.0 against 26.5 mEh mean |dE_xc| after 400 steps) at
+    # half the cost per point; one hidden layer underfit (110-122 mEh).
+    "hidden_dim": 32,
+    "num_layers": 2,
     "nonlocal_mode": "local",   # neither nonlocal block has yet beaten it
     "attention_cutoff": 4.0,
     "gate_scale": 4.0,

@@ -57,6 +57,21 @@ class Phase1Tests(unittest.TestCase):
         self.assertEqual(MODEL_CONFIG_DEFAULTS["nonlocal_mode"], "local")
         self.assertNotIn("lambda_nodes", MODEL_CONFIG_DEFAULTS)
 
+    def test_every_entry_point_has_the_same_default_network(self):
+        """2 x 32: the config, the classes and the scripts agree."""
+
+        import inspect
+
+        from attn_dft import SemilocalACFunctional
+        from attn_dft.radial_hole import LocalRadialHoleTransport
+
+        self.assertEqual((MODEL_CONFIG_DEFAULTS["hidden_dim"], MODEL_CONFIG_DEFAULTS["num_layers"]),
+                         (32, 2))
+        for cls in (SemilocalACFunctional, ACHARadialHoleFunctional, LocalRadialHoleTransport):
+            signature = inspect.signature(cls.__init__).parameters
+            self.assertEqual((signature["hidden_dim"].default, signature["num_layers"].default),
+                             (32, 2), cls.__name__)
+
     def test_gradient_coefficient_is_learnable_and_physical(self):
         untrained = ACHARadialHoleFunctional(
             hidden_dim=32, num_layers=2, exchange_only=True, use_dispersion=False
