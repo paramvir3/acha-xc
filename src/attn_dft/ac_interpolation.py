@@ -99,13 +99,35 @@ from .radial_hole import (
     semilocal_invariants,
 )
 from .hartree import self_interaction_energy_density, single_orbital_indicator
-from .lambda_curve import LambdaCurveTransformer
-from .sce import (
-    correlation_strength,
-    interpolation_shape_from_endpoints,
-    sce_energy_density,
-    sce_zero_point_energy_density,
-)
+from .sce import correlation_strength, sce_energy_density
+
+
+def _smooth_min_zero(x: torch.Tensor, width: torch.Tensor) -> torch.Tensor:
+    r"""``min(x, 0)``, rounded to be C^1 on ``|x| < width``.
+
+    ``x`` for ``x <= -width``, ``0`` for ``x >= width``, and
+    ``-(x - width)^2/(4 width)`` between; never above ``min(x, 0)``.
+    """
+
+    safe = torch.where(width > 0.0, width, torch.ones_like(width))
+    middle = -(x - safe).pow(2) / (4.0 * safe)
+    smooth = torch.where(x <= -safe, x, torch.where(x >= safe, torch.zeros_like(x), middle))
+    return torch.where(width > 0.0, smooth, torch.clamp(x, max=0.0))
+
+
+def _smooth_floor(x: torch.Tensor, floor: float) -> torch.Tensor:
+    r"""``max(x, floor)``, C^1: ``floor`` below 0, ``x`` above ``2 floor``,
+    ``floor + x^2/(4 floor)`` between."""
+
+    middle = floor + x * x / (4.0 * floor)
+    return torch.where(x <= 0.0, torch.full_like(x, floor),
+                       torch.where(x >= 2.0 * floor, x, middle))
+
+
+def _smooth_unit_clamp(x: torch.Tensor, eps: float) -> torch.Tensor:
+    """Clamp to ``[eps, 1 - eps]``, C^1 and exact on ``[2 eps, 1 - 2 eps]``."""
+
+    return 1.0 - _smooth_floor(1.0 - _smooth_floor(x, eps), eps)
 
 
 def phi_from_shape(a: torch.Tensor) -> torch.Tensor:
@@ -480,15 +502,12 @@ class SemilocalACFunctional(nn.Module):
         sic_polarization_width: float = 0.10,
         use_hartree_endpoint: bool = False,
         use_dispersion: bool = False,
-        lambda_nodes: int = 0,
-        lambda_head: str = "transformer",
         feature_map: str = "mobius",
         eps: float = DEFAULT_EPS,
     ) -> None:
         super().__init__()
         from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
         from .dispersion import LearnedDampedDispersion
-        from .lambda_curve import LAMBDA_HEADS
         from .nonlocal_density import DensityAttentionBlock
         from .radial_hole import LocalRadialHoleTransport, make_radial_hole_basis
 
@@ -563,31 +582,14 @@ class SemilocalACFunctional(nn.Module):
             enforce_sce_bound=False,
         )
         # The interpolation field.
-        # 8 inputs: 5 bounded scaling features, r_s/(1+r_s), eta, and the
-        # three-point (ISI) interpolation shape of Eq. a = ((w0-w_inf)/w'_inf)^2.
+        # 7 inputs: 5 bounded scaling features, r_s/(1+r_s) and eta.
         self.encoder = ResidualMLP(
-            in_dim=8, hidden_dim=hidden_dim, out_dim=hidden_dim,
+            in_dim=7, hidden_dim=hidden_dim, out_dim=hidden_dim,
             num_layers=num_layers, activation="silu",
         )
         self.head = nn.Linear(hidden_dim, 1)
         nn.init.zeros_(self.head.weight)
         nn.init.zeros_(self.head.bias)
-        # Idea 5.  With lambda_nodes > 0 the scalar head is replaced by a
-        # transformer over the coupling constant: it predicts the whole curve
-        # W_lambda on a Gauss-Legendre grid, with both exact endpoints supplied
-        # as frozen *input* tokens.  Monotonicity and both bounds then hold by
-        # construction rather than by clipping.  See attn_dft.lambda_curve.
-        # lambda_head="mlp" is the control: identical output parametrization
-        # with the token attention replaced by an MLP on (h, eta).  See
-        # attn_dft.lambda_curve.LambdaCurveMLP for why that is the right control.
-        if lambda_head not in LAMBDA_HEADS:
-            raise ValueError(f"lambda_head must be one of {sorted(LAMBDA_HEADS)}")
-        self.lambda_head = lambda_head
-        self.lambda_curve = (
-            LAMBDA_HEADS[lambda_head](embedding_dim=hidden_dim, n_nodes=lambda_nodes)
-            if lambda_nodes > 0
-            else None
-        )
         # "density" is local softmax attention over the electrons near each
         # point, weighted by the electron count of each grid cell, so E_xc
         # remains a pure functional of n -- see attn_dft.nonlocal_density.
@@ -606,9 +608,6 @@ class SemilocalACFunctional(nn.Module):
             )
         else:
             self.nonlocal_block = None
-        # sigmoid(0)*2 - 1 = 0, so the anchor starts as the pure uniform-gas
-        # value and the untrained functional reduces to LSDA exactly
-        self.isi_mixing = nn.Parameter(torch.zeros(()))
         # The coupling-averaged on-top pair factor as a second candidate anchor.
         #
         # Phi and <g(0)> = int_0^1 g_lambda(0) dlambda are the same kind of
@@ -714,29 +713,14 @@ class SemilocalACFunctional(nn.Module):
         theta = one_electron_indicator(
             invariants, self.alpha_width, self.polarization_width
         )
-        w_inf_eff = torch.minimum(w0 + (1.0 - theta) * (w_inf - w0), w0)
+        # w_inf_eff = w0 + (1 - theta) min(w_inf - w0, 0), with the minimum
+        # rounded over a window of 1e-3 |w0| so that it is C^1.  It equals the
+        # hard minimum outside the window (the uniform gas lies far outside),
+        # and never exceeds it, so w_inf_eff <= w0 still holds.
+        w_inf_eff = w0 + (1.0 - theta) * _smooth_min_zero(w_inf - w0, 1.0e-3 * w0.abs())
 
         eta = correlation_strength(w0, rho, calibration=self.sce_calibration)
         gate = inhomogeneity_gate(invariants, scale=self.gate_scale)
-
-        # Idea 2: the three-point (ISI-family) shape.  The interpolation
-        # w_lambda = w_inf + (w_0 - w_inf)(1 + a lambda)^{-1/2} already decays
-        # with the physically correct lambda^{-1/2} tail; matching the
-        # coefficient of that tail to the strong-coupling zero-point term
-        # w'_inf *determines* a with no free parameter,
-        #
-        #     a = ((w_0 - w_inf) / w'_inf)^2 ,
-        #
-        # so all three exact pieces of the curve -- both endpoints and the
-        # leading approach to the strong-coupling one -- are satisfied at once.
-        # It enters as a DESCRIPTOR, never as an imposed value: Phi remains
-        # anchored on the uniform-gas value so the LSDA limit stays exact, and
-        # an inaccurate zero-point prefactor can therefore cost accuracy but
-        # can never violate an exact condition.
-        w_inf_prime = sce_zero_point_energy_density(rho)
-        phi_isi = phi_from_shape(
-            interpolation_shape_from_endpoints(w0, w_inf, w_inf_prime)
-        )
 
         span = w0 - w_inf_eff
         # THE ANCHOR CARRIES CORRELATION, NOT THE TOTAL:
@@ -763,47 +747,19 @@ class SemilocalACFunctional(nn.Module):
             - spin_lda_exchange_energy_density(rho_up, rho_down)
         ) * (1.0 - one_electron_indicator(invariants, 0.1, 0.1))
         safe_span = torch.where(span > 0.0, span, torch.ones_like(span))
-        anchor = torch.where(
-            span > 0.0,
-            1.0 + correlation / safe_span,
-            torch.full_like(span, 0.5),
-        ).clamp(1.0e-6, 1.0 - 1.0e-6)
+        anchor = _smooth_unit_clamp(
+            torch.where(span > 0.0, 1.0 + correlation / safe_span, torch.full_like(span, 0.5)),
+            1.0e-6,
+        )
 
-        # Anchor on PHYSICS where the density is inhomogeneous, on LSDA only
-        # where it must be.
-        #
-        # Anchoring Phi on the LSDA-reproducing value everywhere pins the
-        # untrained functional to LSDA no matter how good the endpoints get --
-        # measured, improving w_0 by the full gradient expansion moved the
-        # atomization error not at all, because the anchor simply re-solved for
-        # the same answer.  The three-point value Phi_ISI is instead a
-        # parameter-free prediction from three exact limits (w_0, w_inf and the
-        # strong-coupling slope w'_inf), so it carries real information.
-        #
-        # The two are blended on the LOGIT, weighted by the inhomogeneity gate:
-        # at G = 0 the uniform-gas anchor is recovered exactly, so the LSDA
-        # limit survives untouched; at G = 1 the interpolation is pure ISI.
-        # Working on the logit keeps the blend inside (0, 1) for free.
-        logit_uniform = torch.log(anchor) - torch.log1p(-anchor)
-        safe_isi = phi_isi.clamp(1.0e-6, 1.0 - 1.0e-6)
-        logit_isi = torch.log(safe_isi) - torch.log1p(-safe_isi)
-        # The mixing is LEARNED, not asserted, and initialized at zero.
-        #
-        # Hard-blending all the way to ISI was measured and is worse: 34.20 ->
-        # 44.75 kcal/mol.  That is not surprising: w'_inf is the gradient-free
-        # point-charge-plus estimate (Seidl, Perdew and Kurth, PRA 62, 012502
-        # (2000)), whose accuracy for molecules is limited, so Phi_ISI is a
-        # prediction of uncertain accuracy.  But it is genuine information the
-        # LSDA anchor does not contain, and which combination is right is an
-        # empirical question.
-        #
-        # So the blend weight is a parameter initialized to zero: the untrained
-        # functional is exactly the LSDA-anchored one, and training may move
-        # towards ISI if the data support it.  This is the appropriate division
-        # of labour -- the exact limits are imposed, the uncertain interpolation
-        # between them is learned.
-        mix = torch.sigmoid(self.isi_mixing) * 2.0 - 1.0
-        logit_anchor = logit_uniform + gate * mix * (logit_isi - logit_uniform)
+        # Phi is anchored on the uniform-gas value; the learned terms below act
+        # through the gate G.  (A three-point ISI anchor, blended by a learned
+        # weight, was removed in Phase 1: its weak-coupling slope is fixed at
+        # -0.075 Eh per electron, 16-55% short of PW92 for 0.5 <= r_s <= 10,
+        # hard blending worsened atomization energies 34.2 -> 44.8 kcal/mol,
+        # and the learned weight stayed near zero.)
+        logit_anchor = torch.log(anchor) - torch.log1p(-anchor)
+        logit_uniform = logit_anchor
 
         h = None
         for swap in (False, True):
@@ -817,7 +773,6 @@ class SemilocalACFunctional(nn.Module):
                         torch.log1p(rs) if self.feature_map == "log" else rs / (1.0 + rs)
                     ).unsqueeze(-1),
                     eta.unsqueeze(-1),
-                    phi_isi.unsqueeze(-1),
                 ],
                 dim=-1,
             )
@@ -850,7 +805,8 @@ class SemilocalACFunctional(nn.Module):
         # untrained functional is unchanged.
         analytic_on_top = torch.reciprocal(1.0 + invariants["rs"])
         coupling_averaged = 0.5 * (1.0 + analytic_on_top)
-        safe_ot = coupling_averaged.clamp(1.0e-6, 1.0 - 1.0e-6)
+        # in (1/2, 1] analytically; only rounding can reach 1
+        safe_ot = coupling_averaged.clamp(max=1.0 - 1.0e-6)
         logit_on_top = (
             torch.log(safe_ot) - torch.log1p(-safe_ot)
             + self.on_top_scale * torch.tanh(self.on_top_head(h).squeeze(-1))
@@ -861,21 +817,7 @@ class SemilocalACFunctional(nn.Module):
         # The interpolation field is gated by G *and* by (1 - theta_1): the
         # uniform gas must return LSDA and a one-electron region must return the
         # calibrated exchange, and in both cases the network must be silent.
-        if self.lambda_curve is not None:
-            # The transformer returns the *difference* between its own descent
-            # and the analytic one, both quadratured on the same nodes, so the
-            # rule's error is common to the two and cancels identically.  That
-            # is what lets the uniform-gas limit stay exact in closed form: at
-            # gate = 0 the correction is multiplied by zero and Phi is the
-            # analytic anchor, never a quadrature of it.
-            #
-            # Sign: the descent is S = 1 - phi, so a curve that falls faster
-            # than the anchor (positive correction) means a smaller Phi.
-            correction, descent = self.lambda_curve(h, eta, shape_from_phi(anchor))
-            deviation = -self.deviation_scale * correction
-        else:
-            descent = None
-            deviation = self.deviation_scale * torch.tanh(self.head(h).squeeze(-1))
+        deviation = self.deviation_scale * torch.tanh(self.head(h).squeeze(-1))
         phi = torch.sigmoid(logit_anchor + gate * (1.0 - theta) * deviation)
 
         energy_density = w_inf_eff + span * phi

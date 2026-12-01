@@ -36,11 +36,9 @@ MOLECULES = {
                 "H 2.1486 -1.2405 0; H 0 -2.481 0; H -2.1486 -1.2405 0; H -2.1486 1.2405 0"),
 }
 CONFIGS = {
-    "local": dict(nonlocal_mode="local", lambda_nodes=0),
-    "attf": dict(nonlocal_mode="attf", lambda_nodes=0),
-    "density": dict(nonlocal_mode="density", lambda_nodes=0),
-    "attf+lambda-transformer": dict(nonlocal_mode="attf", lambda_nodes=8, lambda_head="transformer"),
-    "attf+lambda-mlp": dict(nonlocal_mode="attf", lambda_nodes=8, lambda_head="mlp"),
+    "local": dict(nonlocal_mode="local"),
+    "attf": dict(nonlocal_mode="attf"),
+    "density": dict(nonlocal_mode="density"),
 }
 FIELDS = ("rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down",
           "grid_positions", "quadrature_weights")

@@ -9,7 +9,6 @@ analytic.
 """
 
 from .attention import AtomCenteredFactorizedAttentionBlock, ResidualMLP
-from .lambda_curve import LambdaCurveTransformer, curve_from_descent
 from .scf_training import (
     SelfConsistentRecord,
     self_consistent_reaction_loss,
@@ -111,6 +110,8 @@ from .stages import (
     size_consistency_error,
     train_exact_condition_epoch,
     uniform_gas_cell,
+    two_electron_correlation,
+    two_electron_singlet_density,
     verify_exact_conditions,
 )
 from .training import (
@@ -133,8 +134,6 @@ __all__ = [
     "self_consistent_record",
     "self_consistent_total_energy",
     "hartree_potential_from_pyscf",
-    "LambdaCurveTransformer",
-    "curve_from_descent",
     "DensityAttentionBlock",
     "interpolation_shape_from_endpoints",
     "sce_zero_point_energy_density",
@@ -228,6 +227,8 @@ __all__ = [
     "train_reaction_epoch",
     "uniform_gas_cell",
     "validate_reaction_dataset",
+    "two_electron_correlation",
+    "two_electron_singlet_density",
     "verify_exact_conditions",
     "write_atomization_reactions",
     "write_tae25_index",

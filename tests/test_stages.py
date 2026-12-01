@@ -114,5 +114,35 @@ class StagedTrainingTests(unittest.TestCase):
         self.assertGreater(float(full_loss), float(energy_loss))
 
 
+class TwoElectronJointFitTests(unittest.TestCase):
+    """Fractional spin is fitted jointly with the He and H- singlets."""
+
+    def test_singlets_are_fitted_and_their_exchange_is_exact(self):
+        from attn_dft import SemilocalACFunctional
+        from attn_dft.stages import two_electron_correlation
+
+        cases = make_analytic_condition_cases(n_radial=48)
+        singlets = [case for case in cases if case.kind == "two_electron"]
+        self.assertEqual([case.metadata["system"] for case in singlets], ["He", "H-"])
+        self.assertTrue(all(case.role == "fit" for case in singlets))
+        # x = 0 duplicated the one-electron case and was parameter independent
+        self.assertNotIn(0.0, [case.metadata["fraction"] for case in cases
+                               if case.kind == "fractional_spin"])
+        torch.manual_seed(0)
+        model = SemilocalACFunctional(hidden_dim=16, num_layers=1).double()
+        with torch.no_grad():
+            for case in singlets:
+                # each spin channel is a one-electron hydrogenic density, so the
+                # model exchange is exact by spin scaling: -5 zeta/8
+                output = model(**case.inputs)
+                exchange = float(torch.sum(output.exchange_energy_density
+                                           * case.inputs["quadrature_weights"]))
+                self.assertAlmostEqual(exchange, -5.0 * case.metadata["zeta"] / 8.0, delta=1.0e-3)
+        correlation = two_electron_correlation(model, cases)
+        self.assertEqual(set(correlation), {"He", "H-"})
+        # untrained: the LSDA anchor, which over-correlates (exact -42 and -40)
+        self.assertLess(correlation["He"], -0.08)
+
+
 if __name__ == "__main__":
     unittest.main()

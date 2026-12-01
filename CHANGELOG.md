@@ -17,6 +17,30 @@
 - Exchange-only mode skips the unused correlation encoder and heads: about 12%
   faster per grid point for `SemilocalACFunctional`.
 
+### Adiabatic connection and Stage 1 (Phase 1, items 4, 5 and 7)
+- Removed the λ-curve head (`lambda_nodes`, `lambda_head`,
+  `attn_dft.lambda_curve`).  Only one scalar of its outputs reached the energy,
+  and in paired seeds it tied an attention-free control at 3.2× the training
+  cost.  A checkpoint with `lambda_nodes > 0` is now refused with a clear
+  message.  Monotonicity of `W_λ` would be `∂_x(x²∂_xΦ) ≤ 0` on Φ itself; it is
+  not imposed yet.
+- Removed the three-point (ISI) anchor and descriptor.  Its weak-coupling slope
+  is −0.075 Eh per electron at every `r_s` (16–55% too little correlation for
+  0.5 ≤ r_s ≤ 10), hard blending worsened atomization energies 34.2 → 44.8
+  kcal/mol, and the learned weight stayed near zero.  The interpolation field
+  now has seven inputs; `isi_mixing` is gone, so older `semilocal-ac`
+  checkpoints do not load.
+- Stage 1 fits fractional spin jointly with two-electron singlets He and H⁻
+  (doubly occupied hydrogenic 1s, exact exchange `−5ζ/8`, exact `E_c`).  The
+  two have identical semilocal variables but need −65 and −40 mEh of
+  correlation.  Over 300 epochs, fractional spin alone drove `E_c(He)` from
+  −114 to −193 mEh (exact −42); the joint fit gives −46.
+  `pretrain_exact_conditions.py` prints `E_c(He)` and `E_c(H⁻)` before and
+  after.  The parameter-independent `x = 0` fractional-spin case is dropped.
+- C¹ instead of C⁰: the minimum in `w_∞^eff` and the clamp of the Φ anchor
+  are rounded over a narrow window and equal the hard versions outside it.
+  `α ≥ 0` stays a clamp: it is exact and only removes rounding.
+
 ### Hole constraints (Phase 1, item 2)
 - Same-spin contact: zero slope is now an exact equality (the pair density of
   two same-spin electrons starts at `u²`), and with `g(0) = g′(0) = 0` the

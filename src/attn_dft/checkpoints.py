@@ -55,8 +55,6 @@ MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     # bond-pair correction rather than a dispersion correction.
     "use_dispersion": False,
     # semilocal-ac only
-    "lambda_nodes": 0,
-    "lambda_head": "transformer",
     "feature_map": "mobius",
     # hole only
     "n_coupling_nodes": 3,
@@ -83,6 +81,11 @@ def model_config(source: Mapping[str, Any]) -> dict[str, Any]:
     architecture's own default, so the value actually used is always recorded.
     """
 
+    if int(source.get("lambda_nodes") or 0) > 0:
+        raise ValueError(
+            "this checkpoint uses the lambda-curve head (lambda_nodes > 0), which was "
+            "removed in Phase 1 of the November 2026 review; it cannot be rebuilt"
+        )
     config = {key: source.get(key, default) for key, default in MODEL_CONFIG_DEFAULTS.items()}
     if source.get("architecture") is None and source.get("model") is not None:
         config["architecture"] = source["model"]
@@ -111,8 +114,6 @@ def build_model(config: Mapping[str, Any]) -> nn.Module:
     if config["architecture"] == "semilocal-ac":
         return SemilocalACFunctional(
             **common,
-            lambda_nodes=config["lambda_nodes"],
-            lambda_head=config["lambda_head"],
             feature_map=config["feature_map"],
         )
     return ACHARadialHoleFunctional(

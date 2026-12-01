@@ -74,10 +74,10 @@ class SinglePrecisionTests(unittest.TestCase):
     def test_the_production_functional_agrees_across_precisions(self):
         torch.manual_seed(0)
         double = _perturbed(SemilocalACFunctional(hidden_dim=16, num_layers=1,
-                                                  nonlocal_mode="local", lambda_nodes=4,
+                                                  nonlocal_mode="local",
                                                   use_dispersion=False).double())
         single = SemilocalACFunctional(hidden_dim=16, num_layers=1, nonlocal_mode="local",
-                                       lambda_nodes=4, use_dispersion=False).double()
+                                       use_dispersion=False).double()
         single.load_state_dict(double.state_dict())
         single = single.float().eval()
         inputs = _density(seed=2)

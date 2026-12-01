@@ -17,7 +17,6 @@ import torch
 
 from attn_dft import SemilocalACFunctional
 from attn_dft.energy import spin_lda_xc_energy_density
-from attn_dft.lambda_curve import LambdaCurveTransformer, anchor_descent
 
 
 def _molecule_like(seed: int, n_side: int = 9) -> dict:
@@ -79,74 +78,33 @@ class ReducesToLSDATests(unittest.TestCase):
         from attn_dft.energy import spin_lda_exchange_energy_density
         from attn_dft.radial_hole import semilocal_invariants
 
-        for lambda_nodes in (0, 4, 8):
-            for seed in (0, 1):
-                case = _molecule_like(seed)
-                torch.manual_seed(seed)
-                model = SemilocalACFunctional(
-                    hidden_dim=32, num_layers=2, nonlocal_mode="local",
-                    use_dispersion=False, lambda_nodes=lambda_nodes,
-                ).double()
-                with torch.no_grad():
-                    result = model(**case)
-                    invariants = semilocal_invariants(
-                        case["rho_up"], case["rho_down"], case["grad_rho_up"],
-                        case["grad_rho_down"], case["tau_up"], case["tau_down"],
-                    )
-                    correlation = (
-                        spin_lda_xc_energy_density(case["rho_up"], case["rho_down"])
-                        - spin_lda_exchange_energy_density(case["rho_up"], case["rho_down"])
-                    ) * (1.0 - one_electron_indicator(invariants, 0.1, 0.1))
-                    reference = float(torch.sum(
-                        (result.exchange_energy_density + correlation)
-                        * case["quadrature_weights"]
-                    ))
-                energy = float(result.xc_energy)
-                self.assertLess(
-                    abs(energy - reference), 1.0e-9,
-                    f"lambda_nodes={lambda_nodes} seed={seed}: "
-                    f"untrained model is {energy - reference:+.3e} Eh from its anchor",
+        for seed in (0, 1, 2):
+            case = _molecule_like(seed)
+            torch.manual_seed(seed)
+            model = SemilocalACFunctional(
+                hidden_dim=32, num_layers=2, nonlocal_mode="local",
+                use_dispersion=False,
+            ).double()
+            with torch.no_grad():
+                result = model(**case)
+                invariants = semilocal_invariants(
+                    case["rho_up"], case["rho_down"], case["grad_rho_up"],
+                    case["grad_rho_down"], case["tau_up"], case["tau_down"],
                 )
-
-    def test_lambda_transformer_returns_zero_at_initialization(self):
-        r"""The correction must be exactly zero before training.
-
-        Zero-initializing the logit layer is *not* sufficient and was the
-        original defect: a softmax of zeros is **uniform**, giving the descent
-        ``(0.111, 0.222, ..., 0.889)`` against an analytic anchor of
-        ``(0.006, 0.028, ..., 0.201)``.  Since the module returns their
-        difference, the correction started near ``0.3``.  A zero-initialized
-        output gain fixes it whatever the softmax does.
-        """
-
-        torch.manual_seed(0)
-        block = LambdaCurveTransformer(embedding_dim=16, n_nodes=8).double()
-        h = torch.randn(50, 16, dtype=torch.float64)
-        eta = torch.rand(50, dtype=torch.float64) * 3.0
-        shape = torch.rand(50, dtype=torch.float64) * 5.0
-        with torch.no_grad():
-            correction, descent = block(h, eta, shape)
-        self.assertEqual(float(correction.abs().max()), 0.0)
-        # the uniform descent is still there underneath -- only the gain is zero
-        self.assertGreater(
-            float((descent - anchor_descent(shape, block.nodes)).abs().max()), 0.1
-        )
-
-    def test_the_gain_lets_the_correction_grow(self):
-        """The fix must not make the head permanently inert."""
-
-        torch.manual_seed(0)
-        block = LambdaCurveTransformer(embedding_dim=16, n_nodes=8).double()
-        with torch.no_grad():
-            block.output_gain.fill_(1.0)
-            correction, _ = block(
-                torch.randn(50, 16, dtype=torch.float64),
-                torch.rand(50, dtype=torch.float64) * 3.0,
-                torch.rand(50, dtype=torch.float64) * 5.0,
+                correlation = (
+                    spin_lda_xc_energy_density(case["rho_up"], case["rho_down"])
+                    - spin_lda_exchange_energy_density(case["rho_up"], case["rho_down"])
+                ) * (1.0 - one_electron_indicator(invariants, 0.1, 0.1))
+                reference = float(torch.sum(
+                    (result.exchange_energy_density + correlation)
+                    * case["quadrature_weights"]
+                ))
+            energy = float(result.xc_energy)
+            self.assertLess(
+                abs(energy - reference), 1.0e-9,
+                f"seed={seed}: "
+                f"untrained model is {energy - reference:+.3e} Eh from its anchor",
             )
-        self.assertGreater(float(correction.abs().max()), 1.0e-3)
-        self.assertLess(float(correction.abs().max()), 1.0)
-
 
 if __name__ == "__main__":
     unittest.main()

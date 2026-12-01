@@ -55,7 +55,7 @@ def _gradient_coefficient(model: torch.nn.Module, s: float = 0.005) -> float:
 class Phase1Tests(unittest.TestCase):
     def test_production_default_has_no_nonlocal_block(self):
         self.assertEqual(MODEL_CONFIG_DEFAULTS["nonlocal_mode"], "local")
-        self.assertEqual(MODEL_CONFIG_DEFAULTS["lambda_nodes"], 0)
+        self.assertNotIn("lambda_nodes", MODEL_CONFIG_DEFAULTS)
 
     def test_gradient_coefficient_is_learnable_and_physical(self):
         untrained = ACHARadialHoleFunctional(

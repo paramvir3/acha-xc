@@ -156,6 +156,38 @@ def hydrogenic_one_electron_density(
     }
 
 
+#: Two-electron singlets fitted jointly with fractional spin: (name, zeta, E_c).
+#: The density is the doubly occupied hydrogenic 1s orbital of exponent zeta
+#: (the variationally optimal single exponent: 27/16 for He, 11/16 for H-), and
+#: E_c the exact correlation energy of the real system (He -0.0420, H- -0.0398
+#: Eh).  Correlation is insensitive to these small density differences.
+TWO_ELECTRON_SINGLETS: tuple[tuple[str, float, float], ...] = (
+    ("He", 27.0 / 16.0, -0.0420),
+    ("H-", 11.0 / 16.0, -0.0398),
+)
+
+
+def two_electron_singlet_density(
+    zeta: float,
+    n_radial: int = 48,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> dict[str, torch.Tensor]:
+    r"""One electron of each spin in the hydrogenic 1s orbital of exponent ``zeta``.
+
+    ``alpha_sigma = 0`` and ``zeta_spin = 0``.  The exchange energy is exact in
+    closed form, ``E_x = -E_H/2 = -5 zeta/8``.
+    """
+
+    one = hydrogenic_one_electron_density(zeta, n_radial=n_radial, dtype=dtype, device=device)
+    return dict(
+        one,
+        rho_down=one["rho_up"].clone(),
+        grad_rho_down=one["grad_rho_up"].clone(),
+        tau_down=one["tau_up"].clone(),
+    )
+
+
 def uniform_gas_cell(
     rho_up: float,
     rho_down: float,
@@ -188,7 +220,8 @@ def uniform_gas_cell(
 
 def make_analytic_condition_cases(
     atomic_numbers: tuple[float, ...] = (1.0, 2.0, 4.0),
-    fractional_spins: tuple[float, ...] = (0.0, 0.25, 0.5),
+    fractional_spins: tuple[float, ...] = (0.25, 0.5),
+    two_electron: tuple[tuple[str, float, float], ...] = TWO_ELECTRON_SINGLETS,
     uniform_cells: tuple[tuple[float, float], ...] = ((0.0625, 0.0625), (0.05, 0.01)),
     n_radial: int = 48,
     dtype: torch.dtype = torch.float64,
@@ -212,7 +245,18 @@ def make_analytic_condition_cases(
         The same one-electron density split as ``((1-x)n, x n)``.  The exact
         functional is independent of ``x``: this is the fractional-spin
         constancy condition whose violation *is* static-correlation error.
-        Role: **fit**, implemented as a variance penalty against ``x = 0``.
+        Role: **fit**, against the target ``-5/16``.  (``x = 0`` is the
+        one-electron case and is parameter independent, so it is not repeated.)
+
+    ``two_electron``
+        Doubly occupied hydrogenic 1s orbitals (He, H-), target
+        ``-5 zeta/8 + E_c``.  Role: **fit**, jointly with fractional spin.
+        Fractional-spin H and a two-electron hydrogenic singlet have identical
+        semilocal variables point by point (``n_FS(r) = 2 n_1s(r + ln2/2)``,
+        both with ``alpha = 0`` and ``zeta = 0``), yet fractional spin needs
+        ``E_c = -65 mEh`` there and the singlets about ``-40 mEh``.  Fitted
+        alone, fractional spin deepens correlation in every 1s^2 core; fitted
+        jointly, the optimizer has to trade the two.
 
     ``uniform_gas``
         Genuinely uniform 3-D cells with ``s = 0``, ``alpha = 1``.  Role:
@@ -256,6 +300,21 @@ def make_analytic_condition_cases(
                 target_xc_energy=torch.tensor(-5.0 / 16.0, dtype=dtype, device=device),
                 role="fit",
                 metadata={"fraction": fraction, "exact": "independent of the spin fraction"},
+            )
+        )
+    for name, zeta, correlation in two_electron:
+        cases.append(
+            AnalyticConditionCase(
+                kind="two_electron",
+                inputs=two_electron_singlet_density(
+                    zeta, n_radial=n_radial, dtype=dtype, device=device
+                ),
+                target_xc_energy=torch.tensor(
+                    -5.0 * zeta / 8.0 + correlation, dtype=dtype, device=device
+                ),
+                role="fit",
+                metadata={"system": name, "zeta": zeta, "correlation": correlation,
+                          "exact": "E_x = -5 zeta/8, E_c of the real system"},
             )
         )
     for up, down in uniform_cells:
@@ -347,6 +406,33 @@ def verify_exact_conditions(
         swapped = model(**_spin_swapped(case.inputs)).total_xc_energy
         residuals[f"{case.kind}[{index}].spin_swap"] = float((energy - swapped).abs())
     return residuals
+
+
+@torch.no_grad()
+def two_electron_correlation(
+    model: torch.nn.Module,
+    cases: tuple[AnalyticConditionCase, ...],
+) -> dict[str, float]:
+    """``E_c = E_xc - E_x^model`` for each ``two_electron`` case, in Hartree.
+
+    Needs a model whose output carries ``exchange_energy_density`` (the
+    adiabatic-connection functional).  Report it before and after Stage 1: a
+    fractional-spin fit that deepens two-electron correlation shows up here.
+    """
+
+    report: dict[str, float] = {}
+    for case in cases:
+        if case.kind != "two_electron":
+            continue
+        output = model(**case.inputs)
+        exchange = getattr(output, "exchange_energy_density", None)
+        if exchange is None:
+            continue
+        weights = case.inputs["quadrature_weights"]
+        report[case.metadata["system"]] = float(
+            output.total_xc_energy - torch.sum(exchange * weights)
+        )
+    return report
 
 
 @torch.no_grad()

@@ -34,7 +34,7 @@ def _production_model(seed: int = 0, nonlocal_mode: str = "density") -> Semiloca
     torch.manual_seed(seed)
     model = SemilocalACFunctional(
         hidden_dim=16, num_layers=1, nonlocal_mode=nonlocal_mode,
-        lambda_nodes=4, use_dispersion=True,
+        use_dispersion=True,
     ).double()
     # Move every parameter off its initial value: several heads and gains are
     # zero-initialised, and a derivative test at exactly zero proves little.

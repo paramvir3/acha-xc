@@ -1023,46 +1023,32 @@ Fitting the \emph{logit} of $\Phi$ by sparse regression means that any
 expression whatsoever maps back into $(0,1)$, so a sloppy symbolic fit degrades
 accuracy but never physics.
 
-\subsection{The three-point interpolation}
+\subsection{Why there is no three-point interpolation}
 \label{sec:isi}
 
-The shape~\eqref{eq:ac_shape} already decays with the correct strong-coupling
-power: as $\lambda\to\infty$,
-$w_\lambda\to w_\infty+(w_0-w_\infty)a^{-1/2}\lambda^{-1/2}$. The coefficient of
-$\lambda^{-1/2}$ is known in the point-charge-plus model~\cite{SPK2000}, where
-it arises from the zero-point vibration of each electron about its strictly
-correlated position. A neutral cell of radius $r_s$ holding a uniform unit
-positive charge gives a harmonic restoring potential of frequency
-$\omega=(4\pi n/3)^{1/2}$. By the Hellmann--Feynman theorem only half of the
-zero-point energy $\tfrac32\omega$ enters $W_\lambda$~\cite{GoriGiorgiVignaleSeidl2009}, so
+The shape~\eqref{eq:ac_shape} decays with the correct strong-coupling power, and
+an earlier version fixed $a$ by matching that tail to the point-charge-plus
+zero-point coefficient~\cite{SPK2000},
 \begin{equation}
-  w_\infty'(\rr)=\tfrac34\left(\tfrac{4\pi}{3}\right)^{1/2}n^{3/2}
-  =\tfrac{\sqrt{3\pi}}{2}\,n^{3/2}=1.535\,n^{3/2},
+  w_\infty'(\rr)=\tfrac{\sqrt{3\pi}}{2}\,n^{3/2}=1.535\,n^{3/2},
+  \qquad
+  a=\left(\frac{w_0-w_\infty}{w_\infty'}\right)^2 ,
   \label{eq:w_inf_prime}
 \end{equation}
-which is the gradient-free coefficient $C$ of the point-charge-plus model of
-Ref.~\cite{SPK2000}; the derivation is reproduced here, not new. Matching the
-two tails fixes the shape parameter with no free constant,
-\begin{equation}
-  a=\left(\frac{w_0-w_\infty}{w_\infty'}\right)^2 ,
-  \label{eq:isi_shape}
-\end{equation}
-so both endpoints and the leading approach to the strong-coupling one are
-satisfied together, as in the interaction-strength
-interpolation~\cite{SPK2000ISI,GoriGiorgiVignaleSeidl2009}. Fixing $a$ at the
-strong-coupling end also fixes the weak-coupling slope,
+as in the interaction-strength interpolation~\cite{SPK2000ISI,GoriGiorgiVignaleSeidl2009},
+and offered the result $\Phi_{\rm ISI}$ to the network as a descriptor and as a
+candidate anchor with a learned weight. It was removed. Fixing $a$ at the
+strong-coupling end fixes the weak-coupling slope too,
 $w'_0=-z^3/(2w_\infty'^2)$ with $z=w_0-w_\infty$, which for the uniform gas is
-$-0.075$~$E_h$ per electron at every $r_s$, whereas the exact slope diverges
-logarithmically at high density. $\Phi_{\rm ISI}$ is accordingly
-under-correlated: against PW92 it gives $46\%$ too little correlation at
-$r_s=1$ and $10\%$ at $r_s=20$. The resulting $\Phi_{\rm ISI}$ enters
-the functional only as a descriptor and as a candidate anchor whose weight is
-learned and initialized at zero, Eq.~\eqref{eq:three_anchor}, so an inaccurate
-$w_\infty'$ can cost accuracy but cannot violate an exact condition. The
-gradient corrections of the point-charge-plus model to $W_\infty$ and
-$W_\infty'$~\cite{SPK2000} are not included, and they are not small for atoms:
-for a hydrogenic He density $C\!\int\!n^{3/2}=1.59$, against the SCE value
-$0.62$~\cite{GoriGiorgiVignaleSeidl2009}.
+$-0.075$~$E_h$ per electron at every $r_s$, while the exact slope diverges
+logarithmically at high density: $\Phi_{\rm ISI}$ gives $46\%$ too little
+correlation at $r_s=1$ and $10\%$ at $r_s=20$. Without its gradient terms the
+point-charge-plus input is also poor for atoms ($C\!\int\!n^{3/2}=1.59$ for a
+hydrogenic He density, against the SCE value $0.62$). Blending fully to
+$\Phi_{\rm ISI}$ raised atomization errors from $34.2$ to $44.8$~kcal/mol, and the
+learned weight stayed near zero. A three-point form would need a semilocal
+weak-coupling (GL2) ingredient; until one is built, $\Phi$ is anchored on the
+uniform gas alone.
 
 \subsection{The correlation-strength descriptor}
 
@@ -1098,7 +1084,8 @@ What survives is worth stating precisely.
   gating of the network.
 \item \textbf{The lower bound $e_{\rm xc}\ge w_\infty^{\rm eff}$ holds by
   construction} for any $w_0$, since $\Phi\in(0,1)$ and
-  $w_\infty^{\rm eff}=\min\!\bigl(w_0+(1-\theta_1)(w_\infty-w_0),\,w_0\bigr)$.
+  $w_\infty^{\rm eff}=\min\!\bigl(w_0+(1-\theta_1)(w_\infty-w_0),\,w_0\bigr)$,
+  with the minimum rounded to $C^1$ where $\abs{w_\infty-w_0}<10^{-3}\abs{w_0}$.
   Where $w_0<w_\infty$ the floor is dropped and the span closes, so correlation
   is set to zero there. It is a model bound,
   for the two reasons given in Sec.~\ref{sec:sce}: it is imposed pointwise, and
@@ -1740,164 +1727,21 @@ inside the logit, so that the kernel is a positive Gaussian times a compact
 envelope rather than a factor applied after the softmax; support compact in
 $\abs{\rr_i-\rr_j}$ itself, so that no nuclear positions enter; and the sink.
 
-\section{A transformer over the coupling constant}
+\section{The coupling-constant curve}
 \label{sec:lambda_transformer}
 
-The interpolation of Sec.~\ref{sec:ac} compresses the whole curve $W_\lambda$
-into one number. It need not. The curve can be predicted at $Q$
-Gauss--Legendre nodes $\lambda_q\in(0,1)$ with weights $v_q$, $\sum_qv_q=1$.
-The energy is \emph{not} taken as the quadrature $\sum_qv_qW_{\lambda_q}$.
-Only the scalar $d=\sum_qv_q(S^{\rm net}_q-S^{\rm anchor}_q)$ of
-Eq.~\eqref{eq:curve_difference} reaches it, as a gated correction to the logit
-of $\Phi$ multiplied by a learned, unbounded gain. The properties derived below
-therefore belong to the predicted curve, not to the energy. The energy's bounds
-come from the sigmoid of Sec.~\ref{sec:ac}, and $Q$ of the $Q+1$ outputs leave
-it unchanged.
+An earlier version predicted the whole curve $W_\lambda$ at Gauss--Legendre
+nodes with a transformer over the coupling constant. Only one scalar of its
+$Q+1$ outputs reached the energy, as a gated correction to the logit of $\Phi$,
+so its monotone, bounded curve constrained an auxiliary tensor rather than the
+energy, and in paired seeds it tied an attention-free control
+($+0.31\pm0.22$~kcal/mol) at $3.2$ times the training cost. It was removed.
 
-\subsection{Constraints built into the parametrization}
-
-Write the curve as a descent from the exchange endpoint,
-\begin{equation}
-  W_{\lambda_q}=w_0-(w_0-w_\infty)\,S_q,
-  \qquad
-  S_q=\sum_{p\le q}s_p ,
-  \label{eq:descent}
-\end{equation}
-and take the increments from a softmax over $Q+1$ logits, the extra logit
-absorbing whatever is left over:
-\begin{equation}
-  s_p=\frac{e^{z_p}}{\sum_{p'=1}^{Q+1}e^{z_{p'}}}
-  \;\;\Longrightarrow\;\;
-  s_p>0,\qquad \sum_{p=1}^{Q}s_p<1 .
-  \label{eq:softmax_increments}
-\end{equation}
-Three exact properties follow for \emph{any} parameters. $S_q$ is
-non-decreasing, so $\partial W_\lambda/\partial\lambda\le0$, which is what the
-Hellmann--Feynman theorem together with the variational principle require of the
-exact curve. $0\le S_q\le1$ gives $w_\infty\le W_{\lambda_q}\le w_0$. And
-$S\to0$ as $\lambda\to0$, so $W_0=w_0$. None of this is enforced by clipping; it
-is the parametrization.
-
-\subsection{The tokens}
-
-There are $Q+2$ tokens per grid point: one per coupling node and one frozen
-token at each endpoint. The node tokens combine the pointwise embedding with a
-learned position,
-$\bm t_q=W_{\rm ctx}\bm h+\bm p_q$, and the endpoint tokens carry the
-dimensionless correlation strength
-\begin{equation}
-  \eta=\frac{w_0-w_\infty}{\abs{w_0}},
-  \qquad
-  \bm t_{0,\infty}=\bm e_{0,\infty}+W_\eta\,\eta ,
-  \label{eq:endpoint_tokens}
-\end{equation}
-so the representation is invariant under uniform coordinate scaling. The
-endpoints are \emph{inputs}, never outputs: the network is never asked to
-produce them, so it cannot violate them.
-
-One pre-norm self-attention layer and a position-wise feed-forward layer follow,
-\begin{align}
-  \mathbf T &\leftarrow \mathbf T
-    + \mathrm{MHA}\!\left(\mathrm{LN}\,\mathbf T,\;\mathrm{LN}\,\mathbf T,\;
-      \mathrm{LN}\,\mathbf T\right), \nonumber\\
-  \mathbf T &\leftarrow \mathbf T + \mathrm{FFN}\!\left(\mathrm{LN}\,\mathbf T\right),
-  \label{eq:transformer_block}
-\end{align}
-with the usual scaled dot-product attention
-$\mathrm{softmax}\!\left(QK^{\mathsf T}/\sqrt{d_k}\right)V$ over $H$ heads. Since
-$Q$ is small --- eight by default --- this is a $10\times10$ attention problem
-per grid point and the cost stays linear in the grid,
-$O\!\left(N_g(Q+2)^2d\right)$.
-
-This is the only genuine attention in the functional, and it is worth being
-exact about what it can see. Every coupling token is the shared context
-$\bm c(\bm h)$ plus a fixed embedding, and both endpoint tokens are functions
-of $\eta$, so every token is a function of $(\bm h,\eta)$ at one grid point.
-The attention therefore has access to nothing that a network with $Q+1$
-outputs on $(\bm h,\eta)$ does not; it is one parametrization of the same
-function class, and it mixes no information between grid points. Whether that
-parametrization trains better is an empirical question. The control is
-\texttt{LambdaCurveMLP}, which keeps the nodes, the softmax increments with a
-leftover, the zero-initialized gain and the difference against the analytic
-descent, and replaces only the token mixing by an MLP; the comparison is
-reported in Sec.~\ref{sec:lambda_ablation}.
-
-\subsection{Why the output is a difference}
-
-The uniform-gas limit is exact because $\Phi$ is anchored on the closed-form
-value $\Phi_{\rm anchor}=1+(1-\theta_\sharp)e_c^{\rm PW92}/(w_0-w_\infty^{\rm eff})$,
-the model's own exchange plus PW92 correlation, which reproduces LSDA at the
-uniform gas, where $w_0$ is Slater exchange. Replacing that anchor by a $Q$-node quadrature of
-$(1+a\lambda)^{-1/2}$ would inject the quadrature error into an exact condition.
-The eight-point rule is in error by $2\times10^{-16}$, $3\times10^{-9}$,
-$5\times10^{-5}$ and $9\times10^{-4}$ at $a=0.5$, $3$, $20$ and $100$; the
-integrand develops a boundary layer near $\lambda=0$ as $a$ grows, so at large
-$a$ the uniform gas would be corrupted in the fourth decimal.
-
-The module therefore returns the \emph{difference} of two quadratures on
-identical nodes,
-\begin{equation}
-  d=\sum_qv_q\left(S^{\rm net}_q-S^{\rm anchor}_q\right),
-  \qquad
-  S^{\rm anchor}(\lambda)=1-\left(1+a\lambda\right)^{-1/2},
-  \label{eq:curve_difference}
-\end{equation}
-so any bias of the rule is common to both terms and cancels identically. When
-the network reproduces the analytic shape, $d$ is zero to the last bit, and the
-host applies $d$ as a bounded correction to the closed-form anchor. By
-construction $d\in(-1,1)$, since both sums lie in $[0,1]$.
-
-One remark on floating point. In exact arithmetic the partial sums of
-Eq.~\eqref{eq:softmax_increments} are strictly below one, but a saturated
-softmax accumulates to $1+2\times10^{-16}$, which would place $W_\lambda$ just
-below $w_\infty$. The cumulative sum is clamped to $[0,1]$; this is exact rather
-than approximate, since it restores a value the arithmetic was only able to
-leave by rounding.
-
-\subsection{Measured against the attention-free control}
-\label{sec:lambda_ablation}
-
-The comparison uses the protocol of Sec.~\ref{sec:ontop}: the CCSD(T)/cc-pVDZ
-set of \texttt{experiments/build\_mini\_tae.py}, seven reactions in training
-and H$_2$O, N$_2$ and C$_2$H$_2$ held out, three paired seeds and twenty epochs,
-with models identical except for the head. With the same seed every module
-built before the head is initialized identically, so the pairing is genuine.
-Two held-out errors are reported: the minimum over epochs, as in the earlier
-ablations, which selects on the held-out set and is optimistic, and the error
-at the last epoch, which does not. All in kcal/mol; arms are mean $\pm$
-standard deviation over seeds, differences are paired mean $\pm$ standard
-error.
-
-\begin{center}
-\begin{tabular}{lccc}
-\hline
- & transformer & MLP control & transformer $-$ MLP \\
-\hline
-held-out, best epoch  & $40.63\pm0.53$ & $40.32\pm0.79$ & $+0.31\pm0.22$ \\
-held-out, final epoch & $41.00\pm0.54$ & $40.69\pm0.90$ & $+0.31\pm0.22$ \\
-training set          & $22.39\pm0.29$ & $22.25\pm0.44$ & $+0.14\pm0.09$ \\
-head parameters       & $11\,074$ & $6\,602$ & \\
-CPU time per run      & $2217$~s & $692$~s & \\
-\hline
-\end{tabular}
-\end{center}
-
-The transformer is better in none of the three seeds. The difference,
-$+0.31\pm0.22$~kcal/mol in favour of the control, is not significant
-($t=1.4$), so the result is a tie at $68\%$ more parameters and $3.2$ times the
-training cost. The test is small --- seven training reactions --- and does not
-exclude an advantage on a large dataset. What it establishes is narrower and
-still decisive for the present version: on the only data the functional has
-seen, attention over the coupling constant buys nothing that a network with
-the same outputs does not, which is what Sec.~\ref{sec:lambda_transformer}
-predicts from the structure of its tokens. The harness is
-\texttt{experiments/ablate\_lambda\_head.py}.
-
-These numbers rank nothing in absolute terms. The labels are
-CCSD(T)/cc-pVDZ atomization energies, $6$--$34$~kcal/mol below the basis-set
-limit. Twenty optimizer steps leave the training error above $20$~kcal/mol. And
-on the same frozen densities untrained SCAN scores $18.4$~kcal/mol against these
-labels. The comparison is meaningful only as a paired tie between the two heads.
+The functional's own coupling-constant curve is in any case fixed by its
+density scaling, $W_\lambda[n]=\partial_\lambda\!\left[\lambda^2E_{\rm
+xc}[n_{1/\lambda}]\right]$, so monotonicity of $W_\lambda$ is a condition on
+$\Phi$ along $x=\lambda r_s$, namely $\partial_x(x^2\partial_x\Phi)\le0$. It can
+be imposed on $\Phi$ directly; that is not done yet.
 
 \section{Training}
 \label{sec:training}
@@ -1929,6 +1773,33 @@ unchanged,
 \end{equation}
 which is the fractional-spin constancy condition~\cite{CohenMoriYang2008}; its
 violation is static-correlation error.
+
+It is fitted jointly with two two-electron singlets, He and H$^-$, each a doubly
+occupied hydrogenic $1s$ orbital of the variationally optimal exponent
+($\zeta=27/16$ and $11/16$). Both spin channels are one-electron densities, so
+the model's exchange is exact by spin scaling, $E_x=-5\zeta/8$, and the target
+is $-5\zeta/8+E_c$ with the exact correlation energies of the real systems
+($-42.0$ and $-39.8$~m$E_h$). The joint fit is needed because a fractional-spin
+H density at radius $r$ has exactly the semilocal variables of a two-electron
+hydrogenic singlet at $r+\tfrac12\ln2$, yet asks for $-65$~m$E_h$ of
+correlation where the singlets need about $-40$. For an untrained functional of
+the production width, $300$ epochs give:
+\begin{center}
+\begin{tabular}{lrrr}
+\hline
+Stage-1 fit & $E_c$(He) & $E_c$(H$^-$) & fractional-spin error \\
+\hline
+untrained               & $-114$ & $-77$  & \\
+fractional spin alone   & $-193$ & $-121$ & $0.0$ \\
+joint                   & $-46$  & $-50$  & $0.3$ / $24$ \\
+\hline
+exact                   & $-42$  & $-40$  & $0$ \\
+\hline
+\end{tabular}
+\end{center}
+All in m$E_h$; the fractional-spin errors are for $\xi=0.25$ and $0.5$. Fitted
+alone, fractional spin more than quadruples the error in He; fitted jointly, the
+optimizer trades the two.
 
 Conditions that the architecture satisfies by construction --- the uniform-gas
 limit, spin-label symmetry, size consistency --- are \emph{verified}, not fitted.
@@ -2206,11 +2077,11 @@ learned weight,
 \begin{equation}
   \mathrm{logit}\,\Phi_{\rm anchor}
   = \mathrm{logit}\,\Phi_{\rm UEG}
-  + G\left[m_{\rm isi}\Delta_{\rm ISI}+m_{\rm ot}\Delta_{\rm ot}\right],
-  \qquad m=2\sigma(p)-1 ,
+  + G\,m_{\rm ot}\Delta_{\rm ot},
+  \qquad m_{\rm ot}=2\sigma(p)-1 ,
   \label{eq:three_anchor}
 \end{equation}
-with every $p$ initialized to zero, so an untrained functional is exactly the
+with $p$ initialized to zero, so an untrained functional is exactly the
 anchored one --- the model's own exchange plus PW92 correlation --- and the LSDA
 limit is untouched. Anchoring on $e_{\rm xc}^{\rm LSDA}$ itself would not do. That
 value lies in $(0,1)$ only where $e^{\rm LSDA}<w_0$, so it clamps wherever the
@@ -2285,8 +2156,10 @@ reference calculation is needed, because the answer is a formula.
 Two remarks matter here. First, most of the exact conditions in this work are
 \emph{not} trained at this stage; they hold by construction for any parameter
 values and are merely \emph{verified}. Optimizing an identity can only inject
-noise. Second, the one genuinely fitted condition is fractional-spin constancy,
-which is a real degree of freedom that no projection imposes.
+noise. Second, the fitted conditions are fractional-spin constancy and the
+correlation energies of He and H$^-$. They are fitted together because, in the
+semilocal variables, they ask for incompatible correlation in the same kind of
+region; fitting fractional spin alone more than quadrupled the error in He.
 
 \subsection{Stage 2: reaction energies at a fixed density}
 
@@ -2376,7 +2249,6 @@ configuration & $4$k & $16$k & $64$k & exponent \\
 radial hole, local                & $51$ & $132$ & $492$  & $0.83$ \\
 radial hole, atom-centred attention & $83$ & $250$ & $815$  & $0.83$ \\
 interpolation, local              & $49$ & $158$ & $687$  & $0.95$ \\
-interpolation, coupling transformer & $78$ & $253$ & $819$ & $0.87$ \\
 \hline
 \end{tabular}
 \end{center}
@@ -2574,14 +2446,12 @@ form of Eq.~\eqref{eq:ac_functional} satisfies fractional charge to
 $10^{-11}$~m$E_h$, but at hybrid cost; it is retained only as a reference
 implementation.
 
-\emph{Fractional spin.} The one condition fitted in Stage~1 is fractional-spin
-constancy for hydrogen. A fractional-spin H density at radius $r$ has exactly the
+\emph{Fractional spin.} A fractional-spin H density at radius $r$ has exactly the
 local variables $(n,s,\alpha=0,\zeta=0)$ of a two-electron hydrogenic singlet at
 $r+\tfrac12\ln2$. The condition demands correlation equal to $26\%$ of the
 model's exchange, while two-electron singlets need about $6\%$, so no semilocal
-function satisfies both. Fitting it alone deepens correlation in every
-$\alpha\approx0$, $\zeta\approx0$ region. It should be fitted jointly with He, H$^-$
-and H$_2$ correlation targets.
+function satisfies both. Stage~1 therefore fits it jointly with He and H$^-$;
+H$_2$, which needs a two-centre grid, is left to Stage~2.
 
 \emph{What the network can learn.} The learned terms enter the energy at
 $O(G)=O(s^2)$, so the second-order gradient coefficient of exchange is
@@ -2600,12 +2470,17 @@ theorems. Positivity is imposed at constraint nodes and the contact curvature;
 between nodes it is checked on a dense grid, where random parameters leave
 $\bar g\ge-8\times10^{-4}$.
 
-\emph{Smoothness.} A few clamps (the minimum in $w_\infty^{\rm eff}$, the clamp of
-$\Phi_{\rm ISI}$, $\alpha\ge0$) are only $C^0$, and the potential can be large,
-$10^3$--$10^4$, at densities near $10^{-8}$.
+\emph{Smoothness.} The minimum in $w_\infty^{\rm eff}$ and the clamp of the
+anchor are rounded to $C^1$ over a narrow window, equal to the hard versions
+outside it. The floor $\alpha\ge0$ stays a clamp: $\alpha\ge0$ is exact, so it
+only removes rounding. The potential can be large, $10^3$--$10^4$, at densities
+near $10^{-8}$.
+
+\emph{Coupling-constant monotonicity.} $\partial_x(x^2\partial_x\Phi)\le0$ is
+not imposed.
 
 \emph{Evidence.} Nothing has been trained on a production dataset. The
-atomization energies of Secs.~\ref{sec:ontop} and~\ref{sec:lambda_ablation} come
+atomization energies of Secs.~\ref{sec:ontop} and~\ref{sec:lambda_transformer} come
 from a ten-molecule set with CCSD(T)/cc-pVDZ references, which lie
 $6$--$34$~kcal/mol below the basis-set limit. Each ablation ran twenty optimizer
 steps, with three paired seeds and three held-out reactions. Against those

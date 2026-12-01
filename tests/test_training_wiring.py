@@ -102,7 +102,7 @@ class TrainingWiringTests(unittest.TestCase):
                 else:
                     model = SemilocalACFunctional(
                         hidden_dim=16, num_layers=1, nonlocal_mode=mode,
-                        use_dispersion=False, lambda_nodes=4,
+                        use_dispersion=False,
                     ).double()
                 with torch.no_grad():
                     energy = float(molecule_total_energy(model, record))

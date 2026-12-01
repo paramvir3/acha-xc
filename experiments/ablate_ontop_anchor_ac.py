@@ -29,7 +29,7 @@ def run(seed: int, learned: bool):
     torch.manual_seed(seed)
     model = SemilocalACFunctional(
         hidden_dim=64, num_layers=2, nonlocal_mode="local",
-        use_dispersion=False, lambda_nodes=8,
+        use_dispersion=False,
     ).double()
     head = model.on_top_head
     if not learned:

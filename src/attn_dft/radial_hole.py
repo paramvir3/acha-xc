@@ -570,6 +570,7 @@ def semilocal_invariants(
         occupied,
         (tau_up + tau_down) / tau_uniform - (5.0 / 3.0) * s * s / d_s,
         torch.ones_like(rho),
+        # alpha >= 0 is exact (tau >= tau_W); the clamp only removes rounding
     ).clamp(min=0.0)
 
     spin = {}
