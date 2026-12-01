@@ -17,6 +17,34 @@
 - Exchange-only mode skips the unused correlation encoder and heads: about 12%
   faster per grid point for `SemilocalACFunctional`.
 
+### Hole constraints (Phase 1, item 2)
+- Same-spin contact: zero slope is now an exact equality (the pair density of
+  two same-spin electrons starts at `u²`), and with `g(0) = g′(0) = 0` the
+  contact curvature row `Σ C_k B″_k(0) ≥ 0` is imposed; `B″_k(0)` is analytic
+  for every basis family.
+- Positivity nodes cluster at contact (`x_m = 24 t_m²`).  On a dense grid of
+  6001 points the untrained same-spin hole is non-negative everywhere (was
+  −0.022 at x ≈ 0.29) and random parameters leave `ḡ ≥ −8e−4` (was −0.38).
+  `tests/test_hole_constraints.py` checks this on every run.
+- Opposite-spin correlation sign: `C^os·μ ≤ 0`, i.e. `e_c^os ≤ 0` (random
+  parameters gave `E_c = +3 Eh` for N₂).
+- The same-spin scale is fixed at `ℓ_σ = 1`.  A learned `ℓ_σ` only stretched
+  the learned correction, which the multi-width basis already spans, and the
+  prior `1 − f(ℓx)²` lies in the basis only at `ℓ = 1`: its least-squares fit
+  went to `ḡ = −0.70` at `ℓ = 0.61` and moved the prior energy by up to 15%.
+  The same-spin prior is now the Fermi element exactly, and its equality rows
+  and null-space projector are constants.  The `scale_head` parameter is gone
+  (`opposite_scale_head` remains), so older checkpoints of the hole model do
+  not load.
+- Consequence: the untrained hole is exact Slater exchange, so its gradient
+  coefficient is 0, not the 0.050 previously reported; that value was the 2.4%
+  fit error of the old seed.
+- Fixed: `fermi_hole_shape_factor` clamped `x³` at `1e−8` and returned
+  `f ≈ 0.01` instead of 1 for `1e−3 ≤ x < 2e−3`; it now switches to a
+  four-term series below `x = 0.05` (error < `1e−13`).
+- Speed: 37.2 → 26.8 µs per point for energy plus potential (−28%), −34% in
+  the exchange sub-model, from the constant same-spin prior and projector.
+
 ### Performance (Phase 1, item 8)
 Every change below is an exact rewrite: energies agree with the previous code
 to `4e-15` Eh and potentials to `7e-12` relative, and SCF energies to `1e-10` Eh.

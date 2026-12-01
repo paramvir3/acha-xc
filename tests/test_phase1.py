@@ -62,7 +62,10 @@ class Phase1Tests(unittest.TestCase):
             hidden_dim=32, num_layers=2, exchange_only=True, use_dispersion=False
         ).double()
         prior = _gradient_coefficient(untrained)
-        self.assertAlmostEqual(prior, 0.0498, places=3)      # the analytic prior
+        # The untrained hole is the exact Fermi hole, i.e. Slater exchange, so
+        # mu = 0.  (The 0.050 seen before was the 2.4% fit error of the old
+        # least-squares seed, not physics.)
+        self.assertLess(abs(prior), 1.0e-3)
         moved = []
         for seed in (1, 2, 3):
             model = _randomized(ACHARadialHoleFunctional(

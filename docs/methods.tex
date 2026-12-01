@@ -341,7 +341,9 @@ We now make the choice that gives this its useful form. Take
   k_{F\sigma} = (6\pi^2n_\sigma)^{1/3},
   \label{eq:same_spin_scale}
 \end{equation}
-with $\ell_\sigma$ a dimensionless, learned scale. Then
+with $\ell_\sigma$ a dimensionless scale. The functional uses $\ell_\sigma=1$
+(Sec.~\ref{sec:ell_meaning} explains why); $\ell_\sigma$ is kept in the
+equations because it shows which quantities are density free. Then
 $n_\sigma\lambda_\sigma^3 = \ell_\sigma^3/(6\pi^2)$ and
 \begin{equation}
   \sum_k C_k^{\sigma\sigma}b_k = -\frac{\ell_\sigma^3}{6\pi^2}.
@@ -405,8 +407,16 @@ Eq.~\eqref{eq:kappa} becomes
 
 \subsection{Imposing the equalities}
 
-Collect the two conditions of a channel as $A\mathbf C=\mathbf t$, with $A$ a
-$2\times K$ matrix. Two closed-form maps are used throughout:
+The same-spin channel carries a third, exact equality. Two same-spin electrons
+cannot meet and the antisymmetric pair wavefunction vanishes linearly in $u$,
+so the spherically averaged pair density starts at $u^2$:
+\begin{equation}
+  \sum_k C_k^{\sigma\sigma}b'_k = 0 .
+  \label{eq:same_spin_slope}
+\end{equation}
+Collect the conditions of a channel as $A\mathbf C=\mathbf t$, with $A$ a
+$3\times K$ (same spin) or $2\times K$ (opposite spin) matrix. Two closed-form
+maps are used throughout:
 \begin{align}
   \Pi_{\rm aff}(\mathbf C)
   &= \mathbf C + A^{\mathsf T}(AA^{\mathsf T})^{-1}(\mathbf t - A\mathbf C),
@@ -418,8 +428,9 @@ $2\times K$ matrix. Two closed-form maps are used throughout:
 \end{align}
 $\Pi_{\rm aff}$ is the smallest correction that makes the constraints hold
 exactly; $\Pi_0$ removes any component that would change them, so
-$A\,\Pi_0(\mathbf v)=0$ identically. Both need only a $2\times2$ solve per grid
-point. The measured condition number of $AA^{\mathsf T}$ is $14$ for the
+$A\,\Pi_0(\mathbf v)=0$ identically. The same-spin rows are density free, so
+there $\Pi_0$ is one constant $K\times K$ matrix; the opposite-spin rows need a
+$2\times2$ solve per grid point. The measured condition number of $AA^{\mathsf T}$ is $14$ for the
 same-spin block and $2.5$--$5.5\times10^2$ for the opposite-spin block, so the
 solve is unproblematic.
 
@@ -438,11 +449,22 @@ $n_\sigma\lambda_\sigma^3=\ell_\sigma^3/(6\pi^2)$,
   \sum_k C^{\rm os}_kB_k(x)\ \ge\ -n\lambda_{\rm os}^3,
   \label{eq:pos_opposite}
 \end{align}
-for all $x\ge0$. In practice these are imposed on a fixed grid of $M=48$ sample
-points spanning $x\in[0,24]$ (the same-spin contact row is dropped, because
-the Pauli equality already pins it). Positivity is therefore imposed at the
-nodes, not certified between them; on a dense grid the analytic same-spin prior
-dips to $\bar g=-0.022$ near $x\approx0.29$.
+for all $x\ge0$. In practice these are imposed on $M=48$ nodes
+$x_m=24\,t_m^2$, with $t_m$ uniform on $[0,1]$, so that the nodes cluster at
+contact, where the hole changes on the scale of the Fermi wavelength (the
+same-spin contact node is dropped, because the Pauli equality already pins it).
+With $\bar g(0)=\bar g'(0)=0$ imposed exactly, positivity near contact is the
+single exact row
+\begin{equation}
+  \sum_k C_k^{\sigma\sigma}B''_k(0)\ \ge\ 0 ,
+  \label{eq:same_spin_curvature}
+\end{equation}
+with $B''_k(0)$ analytic for every family. Positivity is checked on a dense
+grid of $6001$ points in $x\in[0,24]$: the untrained same-spin hole is the
+exact Fermi hole and non-negative everywhere, and random parameters leave
+$\bar g\ge-8\times10^{-4}$ between nodes. Evenly spaced nodes without
+Eq.~\eqref{eq:same_spin_curvature} gave $-0.022$ for the prior and $-0.38$ for
+random parameters.
 
 In exchange-only mode the same-spin channels carry one more row. The exchange
 hole is non-positive, so its energy moment is too, $\mathbf C\cdot\bm\mu\le0$,
@@ -462,7 +484,10 @@ $\bar g^{\uparrow\downarrow}(0)\le1$, that is
   \label{eq:on_top_bound}
 \end{equation}
 The corresponding same-spin quantity is already pinned to zero by
-Eq.~\eqref{eq:pauli_rule}.
+Eq.~\eqref{eq:pauli_rule}. Finally, the opposite-spin hole is pure correlation,
+so its energy is non-positive, $\mathbf C^{\rm os}\cdot\bm\mu\le0$, that is
+$e_c^{\rm os}\le0$. Without this row random parameters gave $E_c=+3$~Eh for
+N$_2$.
 
 \subsection{Imposing the inequalities}
 
@@ -516,10 +541,12 @@ charge is
 \end{equation}
 using $4\pi\int x^2f(\ell x)^2dx = 6\pi^2/\ell^3$; and $f(0)=1$ gives
 $\bar g(0)=0$, which is Eq.~\eqref{eq:pauli}. Since $0\le f^2\le1$ we also have
-$0\le\bar g\le1$, so the prior is manifestly feasible. Note that a
-\emph{fixed-width} Fermi shape would satisfy both conditions only at
-$\ell_\sigma=1$; the width scaling is what keeps the prior physical when the
-network moves the scale.
+$0\le\bar g\le1$, so the prior is manifestly feasible. At $\ell_\sigma=1$
+it is the Fermi element of the basis with coefficient $-1$, exactly. For
+$\ell_\sigma\ne1$, $f(\ell x)^2$ is not in the basis, and its least-squares
+representation went negative ($\bar g=-0.70$ at $\ell=0.61$) and moved the
+prior energy by up to $15\%$; this is one reason the functional fixes
+$\ell_\sigma=1$.
 
 \subsection{Opposite spin}
 
@@ -821,9 +848,9 @@ is fixed in closed form,
 \end{equation}
 with $\theta_1$ the one-electron indicator defined below, and the target taken
 as the \emph{absolute} Slater moment rather than as a multiple of the fitted
-one. That distinction matters: the least-squares fit of the prior onto the
-basis (Sec.~\ref{sec:priors}) carries a residual of about $2.4\%$, and scaling
-the fitted moment would multiply that residual instead of removing it.
+one. With $\ell_\sigma=1$ the prior is the Fermi element exactly, so the two
+coincide; the absolute target keeps the calibration exact even if the prior
+were changed.
 
 \subsection{The universal enhancement constant}
 
@@ -1409,14 +1436,15 @@ by construction, and the residual is zero to machine precision.
 \subsection{Heads, and how their outputs are bounded}
 
 Each head is a single linear map, initialized to zero so that an untrained model
-is exactly the analytic prior. The hole width is produced in the exponent, which
-keeps it positive without a clamp:
+is exactly the analytic prior. The opposite-spin correlation length
+$\lambda_{\rm os}=\ell_{\rm os}/k_F$ is produced in the exponent, which keeps it
+positive without a clamp:
 \begin{equation}
-  \ell_\sigma=\exp\!\left[G_{\rm net}\,\ell_{\max}\tanh\!
-    \left(\bm w_\ell\!\cdot\!\bm h_\sigma\right)\right],
+  \ell_{\rm os}=\exp\!\left[G_{\rm net}\,\ell_{\max}\tanh\!
+    \left(\bm w_\ell\!\cdot\!\bm h_{\rm os}\right)\right],
   \label{eq:scale_head}
 \end{equation}
-so $\ell_\sigma\in[e^{-\ell_{\max}},e^{+\ell_{\max}}]$ always. The shape
+so $\ell_{\rm os}\in[e^{-\ell_{\max}},e^{+\ell_{\max}}]$ always. The shape
 deviations are bounded in the same way and then rescaled so that one unit of
 network output means the same fractional change of the hole for every basis
 element:
@@ -1425,7 +1453,7 @@ element:
   \tanh\!\left(\bm w_k\!\cdot\!\bm h\right).
   \label{eq:deviation_head}
 \end{equation}
-Here $U$ carries the physical units of the channel --- $\ell^3/6\pi^2$ for the
+Here $U$ carries the physical units of the channel --- $1/6\pi^2$ for the
 same-spin channels and $n\lambda_{\rm os}^3$ for the opposite-spin one --- and
 the division by the peak amplitude $\max_u\abs{B_k}$ matters because the peaks of
 the default basis span three orders of magnitude; without it a single bound would
@@ -1503,17 +1531,16 @@ different and genuinely physical: its cusp target $\kappa\,n\,\lambda_{\rm os}^4
 carries the density explicitly, so $\lambda_{\rm os}$ is a real correlation
 length rather than a coordinate label.
 
-\paragraph{A soft degeneracy.}
-Because $\ell$ sets the scale of the correction and the correction also carries
-an amplitude, the pair $(\ell,\Delta\CC)$ has a nearly flat direction: a
-stretched correction of reduced amplitude is close to an unstretched one of
-larger amplitude. This is not an error --- the two are not exactly equivalent,
-since stretching changes the shape as well as the scale --- but it can slow
-optimization. The signature is $\abs{\log\ell}$ drifting towards its bound
-$L_{\max}$ while the loss plateaus, which is reported by
-\texttt{scale\_saturation}, and the remedy is a little extra weight decay on
-the scale heads alone, which breaks the degeneracy in favour of the smaller
-$\abs{\log\ell}$.
+\paragraph{Why the same-spin scale is fixed.}
+A learned $\ell_\sigma$ only stretched the learned correction, which the
+multi-width basis already spans, so the pair $(\ell,\Delta\CC)$ had a nearly
+flat direction. And the prior of Eq.~\eqref{eq:prior_reduced} lies in the basis
+only at $\ell=1$; elsewhere its least-squares fit was infeasible. The functional
+therefore uses $\ell_\sigma=1$: the same-spin prior is the Fermi element
+exactly, its equality rows and null-space projector are constants, and the
+untrained same-spin hole is the exact Fermi hole at every point. The
+opposite-spin scale is kept; \texttt{scale\_saturation} reports how close it
+sits to its bound.
 
 \section{Nonlocal blocks}
 \label{sec:nonlocal_blocks}
@@ -2558,7 +2585,8 @@ and H$_2$ correlation targets.
 
 \emph{What the network can learn.} The learned terms enter the energy at
 $O(G)=O(s^2)$, so the second-order gradient coefficient of exchange is
-learnable. The prior gives $0.050$ (exact $10/81=0.1235$), and the
+learnable. The untrained hole gives $0$, Slater exchange (exact
+$10/81=0.1235$), and the
 exchange-sign row and positivity confine it to about $[-4,1.2]$. Correlation
 deviations scale with $r_s/(1+r_s)$, so their energy stays bounded as the
 density is compressed. One-electron exactness still holds for every parameter
@@ -2568,7 +2596,9 @@ value, through the factor $1-\theta_1$.
 $g_\lambda(0)$, and $\bar g_{\rm os}(0)\le1$ is a model bound: the Heitler--London
 singlet of stretched H$_2$ has $g(0)\to2$ at the bond midpoint. The local
 Lieb--Oxford cap and the floor $e_{\rm xc}\ge w_\infty$ are design choices, not
-theorems. Positivity is imposed at constraint nodes, not certified between them.
+theorems. Positivity is imposed at constraint nodes and the contact curvature;
+between nodes it is checked on a dense grid, where random parameters leave
+$\bar g\ge-8\times10^{-4}$.
 
 \emph{Smoothness.} A few clamps (the minimum in $w_\infty^{\rm eff}$, the clamp of
 $\Phi_{\rm ISI}$, $\alpha\ge0$) are only $C^0$, and the potential can be large,

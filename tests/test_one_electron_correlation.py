@@ -68,9 +68,7 @@ class OneElectronCorrelationTests(unittest.TestCase):
             singlet[f"grad_rho_{spin}"] = arguments["grad_rho_up"]
             singlet[f"tau_{spin}"] = arguments["tau_up"]
         # Untrained, the correlation is the analytic prior: negative and tens
-        # of mEh.  (With arbitrary weights its sign is not constrained in the
-        # hole model -- only the adiabatic-connection model, through Phi < 1,
-        # guarantees e_c <= 0 -- so there the test asks only that it survive.)
+        # of mEh.  With arbitrary weights the test asks only that it survive.
         torch.manual_seed(0)
         untrained = LocalRadialHoleTransport(hidden_dim=16, num_layers=1).double().eval()
         torch.manual_seed(0)
@@ -78,9 +76,14 @@ class OneElectronCorrelationTests(unittest.TestCase):
                                                exchange_only=True).double().eval()
         with torch.no_grad():
             prior = float(untrained(**singlet).xc_energy) - float(untrained_x(**singlet).xc_energy)
-            drawn = float(_draw(False, 0)(**singlet).xc_energy) - float(_draw(True, 0)(**singlet).xc_energy)
+            full = _draw(False, 0)
+            exchange = LocalRadialHoleTransport(hidden_dim=16, num_layers=1,
+                                                exchange_only=True).double().eval()
+            exchange.load_state_dict(full.state_dict())   # the same parameters
+            drawn = float(full(**singlet).xc_energy) - float(exchange(**singlet).xc_energy)
         self.assertLess(prior, -1.0e-2)
-        self.assertGreater(abs(drawn), 1.0e-3)
+        # not masked: a masked channel would leave ~1e-15
+        self.assertGreater(abs(drawn), 1.0e-4, drawn)
 
 
 if __name__ == "__main__":

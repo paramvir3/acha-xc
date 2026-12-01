@@ -123,6 +123,9 @@ LIEB_OXFORD_FACTOR = 2.215
 #: closer to the hard step and less smooth; s never exceeds the hard step.
 FEASIBLE_STEP_SHARPNESS = 8
 
+#: Positivity nodes sit at ``x_m = R t_m^p``, ``t_m`` uniform on ``[0, 1]``.
+CONSTRAINT_NODE_POWER = 2.5
+
 #: Two same-spin channels and one opposite-spin channel.  A single
 #: opposite-spin channel is exact: the local spherically-averaged pair
 #: factor is identical for the two spin orders, because the partner
@@ -216,9 +219,15 @@ def fermi_hole_shape_factor(x: torch.Tensor, eps: float = DEFAULT_EPS) -> torch.
     """Return ``f(x) = 3 j_1(x)/x`` with a stable small-``x`` series."""
 
     x2 = x * x
-    small = x.abs() < 1.0e-3
-    series = 1.0 - x2 / 10.0 + x2 * x2 / 280.0
-    regular = 3.0 * (torch.sin(x) - x * torch.cos(x)) / torch.clamp(x2 * x, min=eps)
+    # The closed form cancels as x^3/3 - (rounding), so it loses digits as
+    # eps/x^2; the series is used below x = 0.05, where its first omitted term,
+    # x^8/1330560, is below 3e-17.  (An earlier version switched at 1e-3 and
+    # clamped x^3 at eps = 1e-8, which returned f ~ 0.01 instead of 1 for
+    # 1e-3 <= x < 2e-3.)
+    small = x.abs() < 0.05
+    series = 1.0 - x2 / 10.0 + x2 * x2 / 280.0 - x2 * x2 * x2 / 15120.0
+    safe = torch.where(small, torch.ones_like(x), x)
+    regular = 3.0 * (torch.sin(safe) - safe * torch.cos(safe)) / (safe * safe * safe)
     return torch.where(small, series, regular)
 
 
@@ -235,6 +244,29 @@ class RadialHoleBasis:
     @property
     def size(self) -> int:
         return int(self.energy_moment.shape[0])
+
+    @property
+    def on_top_curvature(self) -> torch.Tensor:
+        r"""``B''_k(0)``, analytic for every family.
+
+        ``fermi``: ``f^2 = 1 - x^2/5 + O(x^4)``, so ``-2/(5 \cdot 6\pi^2)``;
+        ``gaussian``: ``-2\beta(\beta/\pi)^{3/2}``; ``shell_gaussian``: twice
+        its normalization; ``slater``: ``\beta^5/(8\pi)``.
+        """
+
+        values = []
+        for kind, beta in zip(self.kinds, self.exponents):
+            if kind == "fermi":
+                values.append(torch.full_like(beta, -2.0 / (5.0 * 6.0 * PI**2)))
+            elif kind == "gaussian":
+                values.append(-2.0 * beta * (beta / PI).pow(1.5))
+            elif kind == "shell_gaussian":
+                values.append(4.0 * beta.pow(2.5) / (3.0 * PI**1.5))
+            elif kind == "slater":
+                values.append(beta.pow(5) / (8.0 * PI))
+            else:  # pragma: no cover - guarded by the constructor
+                raise ValueError(f"unknown basis kind {kind!r}")
+        return torch.stack(values)
 
     def evaluate(self, x: torch.Tensor) -> torch.Tensor:
         """Evaluate every basis function on ``x``; shape ``x.shape + (K,)``."""
@@ -350,7 +382,7 @@ def make_radial_hole_basis(
 def _gram_solve(constraint: torch.Tensor, residual: torch.Tensor, ridge: float) -> torch.Tensor:
     gram = constraint @ constraint.transpose(-1, -2)
     rank = gram.shape[-1]
-    # One or two constraints per point is the only case the model uses.  A
+    # One to three constraints per point is the only case the model uses.  A
     # batched LAPACK solve of N 2x2 systems costs about fifty times the closed
     # form below, in the forward pass and again in the backward; it was the
     # largest single item in the exchange sub-model.  The ridge enters exactly
@@ -365,6 +397,27 @@ def _gram_solve(constraint: torch.Tensor, residual: torch.Tensor, ridge: float) 
         r0, r1 = residual[..., 0], residual[..., 1]
         determinant = a * d - b * b
         return torch.stack([d * r0 - b * r1, a * r1 - b * r0], dim=-1) / determinant.unsqueeze(-1)
+    if rank == 3:
+        # symmetric 3x3 by its adjugate (the same-spin channel: charge, on-top
+        # and contact slope)
+        a = gram[..., 0, 0] + ridge
+        b = gram[..., 0, 1]
+        c = gram[..., 0, 2]
+        d = gram[..., 1, 1] + ridge
+        e = gram[..., 1, 2]
+        f = gram[..., 2, 2] + ridge
+        A = d * f - e * e
+        B = c * e - b * f
+        C = b * e - c * d
+        D = a * f - c * c
+        E = b * c - a * e
+        F = a * d - b * b
+        determinant = (a * A + b * B + c * C).unsqueeze(-1)
+        r0, r1, r2 = residual[..., 0], residual[..., 1], residual[..., 2]
+        return torch.stack(
+            [A * r0 + B * r1 + C * r2, B * r0 + D * r1 + E * r2, C * r0 + E * r1 + F * r2],
+            dim=-1,
+        ) / determinant
     eye = torch.eye(rank, dtype=gram.dtype, device=gram.device)
     return torch.linalg.solve(gram + ridge * eye, residual.unsqueeze(-1)).squeeze(-1)
 
@@ -1142,7 +1195,6 @@ class LocalRadialHoleTransport(nn.Module):
         self.same_spin_head = nn.Linear(hidden_dim, self.n_basis)
         self.same_spin_correlation_head = nn.Linear(hidden_dim, self.n_basis)
         self.opposite_spin_head = nn.Linear(hidden_dim, self.n_basis)
-        self.scale_head = nn.Linear(hidden_dim, 1)
         self.opposite_scale_head = nn.Linear(hidden_dim, 1)
         # The on-top pair factor g(0).  Measured against exact FCI, the analytic
         # prior g_* = 1/(1+r_s) is ~50% too small at equilibrium geometries and
@@ -1157,7 +1209,6 @@ class LocalRadialHoleTransport(nn.Module):
             self.same_spin_head,
             self.same_spin_correlation_head,
             self.opposite_spin_head,
-            self.scale_head,
             self.opposite_scale_head,
             self.on_top_head,
         ):
@@ -1198,10 +1249,30 @@ class LocalRadialHoleTransport(nn.Module):
         # element.
         fine = torch.linspace(0.0, self.constraint_range, 4001, dtype=torch.float64)
         peaks = basis.evaluate(fine).abs().amax(dim=0).clamp(min=self.eps)
-        samples = torch.linspace(
-            0.0, self.constraint_range, self.n_constraint_samples, dtype=torch.float64
-        )
+        # Nodes cluster at contact, x_m = R t_m^p with t_m uniform on [0, 1].
+        # Evenly spaced nodes put the first one at x = 0.51, and the pair
+        # factor dipped to -0.02 below it for every parameter value (-0.38 for
+        # random ones) while every node read >= 0.  Near contact the hole
+        # changes on the scale of the Fermi wavelength; far out it relaxes
+        # slowly to g = 1, where coarse nodes suffice.
+        unit = torch.linspace(0.0, 1.0, self.n_constraint_samples, dtype=torch.float64)
+        samples = self.constraint_range * unit.pow(CONSTRAINT_NODE_POWER)
         sampled = basis.evaluate(samples)  # [M, K]
+        self.register_buffer("basis_on_top_curvature", cast(basis.on_top_curvature))
+        # Same-spin channel at ell = 1: the prior is the Fermi element with
+        # coefficient -1, exactly, and the three equality rows (charge, on-top,
+        # slope) are density free, so the null-space projector is one constant
+        # K x K matrix.
+        fermi = torch.zeros(basis.size, dtype=torch.float64)
+        fermi[0] = -1.0
+        same_rows = torch.stack(
+            [torch.ones(basis.size, dtype=torch.float64), basis.on_top, basis.on_top_slope]
+        )
+        projector = torch.eye(basis.size, dtype=torch.float64) - same_rows.T @ torch.linalg.solve(
+            same_rows @ same_rows.T, same_rows
+        )
+        self.register_buffer("same_spin_prior", cast(fermi))
+        self.register_buffer("same_spin_null_projector", cast(projector))
         self.register_buffer("basis_peak", cast(peaks))
         self.register_buffer("constraint_samples", cast(samples))
         self.register_buffer("basis_at_samples", cast(sampled))
@@ -1251,7 +1322,6 @@ class LocalRadialHoleTransport(nn.Module):
         the degeneracy by preferring the smaller ``|log ell|``.
         """
 
-        yield from self.scale_head.parameters()
         yield from self.opposite_scale_head.parameters()
 
     def scale_saturation(self, result: "RadialHoleResult") -> dict[str, float]:
@@ -1294,26 +1364,6 @@ class LocalRadialHoleTransport(nn.Module):
     # ------------------------------------------------------------------
     # equality constraints
     # ------------------------------------------------------------------
-    def _same_spin_constraints(self, scale_cube: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        r"""Charge ``sum_k C_k = -1`` and Pauli on-top
-        ``sum_k C_k b_k = -\ell^3/(6\pi^2)``.
-
-        Both rows and both targets are density free: with
-        ``lambda_sigma = \ell/k_{F\sigma}`` one has ``n_sigma lambda^3 =
-        \ell^3/(6 pi^2)``.  That is precisely why the same-spin channel can be
-        made exact under uniform coordinate scaling, and why its coefficients
-        stay bounded however small ``n_sigma`` becomes.
-        """
-
-        ones = torch.ones_like(self.basis_on_top)
-        rows = torch.stack([ones, self.basis_on_top], dim=0)
-        constraint = rows.expand(*scale_cube.shape, 2, self.n_basis)
-        target = torch.stack(
-            [-torch.ones_like(scale_cube), -scale_cube / (6.0 * PI**2)],
-            dim=-1,
-        )
-        return constraint, target
-
     def _opposite_spin_constraints(
         self, rho: torch.Tensor, lam: torch.Tensor, kappa: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1362,11 +1412,19 @@ class LocalRadialHoleTransport(nn.Module):
 
         samples = self.basis_at_samples  # [M, K]
         if channel == "os":
-            rows = torch.cat([samples, -self.basis_on_top.unsqueeze(0)], dim=0)
+            # The opposite-spin hole is pure correlation, so C.mu <= 0 is
+            # e_c^os <= 0.  Without it random parameters gave E_c = +3 Eh.
+            rows = torch.cat(
+                [samples, -self.basis_on_top.unsqueeze(0),
+                 -self.basis_energy_moment.unsqueeze(0)],
+                dim=0,
+            )
             lower = torch.cat(
                 [
                     (-rho_lambda_cube).unsqueeze(-1).expand(*rho_lambda_cube.shape, samples.shape[0]),
-                    torch.zeros_like(rho_lambda_cube).unsqueeze(-1),
+                    torch.zeros_like(rho_lambda_cube).unsqueeze(-1).expand(
+                        *rho_lambda_cube.shape, 2
+                    ),
                 ],
                 dim=-1,
             )
@@ -1384,6 +1442,11 @@ class LocalRadialHoleTransport(nn.Module):
         rows = samples[1:]
         bound = -scale_cube / (6.0 * PI**2)
         lower = bound.unsqueeze(-1).expand(*bound.shape, rows.shape[0])
+        # Contact curvature.  With g(0) = 0 and g'(0) = 0 imposed as
+        # equalities, g >= 0 near contact is g''(0) >= 0, one exact linear row
+        # that no finite set of nodes can stand in for.
+        rows = torch.cat([rows, self.basis_on_top_curvature.unsqueeze(0)], dim=0)
+        lower = torch.cat([lower, torch.zeros_like(lower[..., :1])], dim=-1)
         if self.exchange_only:
             # The exchange hole is non-positive, h_x <= 0, so its energy moment
             # is too: C.mu <= 0, i.e. e_x^sigma <= 0.  One linear row, imposed
@@ -1553,43 +1616,6 @@ class LocalRadialHoleTransport(nn.Module):
     # ------------------------------------------------------------------
     # LSDA-exact anchor
     # ------------------------------------------------------------------
-    def _analytic_same_spin_seed(self, scale: torch.Tensor) -> torch.Tensor:
-        r"""Least-squares fit of a width-scaled uniform-gas Fermi hole.
-
-        A *pure* Fermi shape only satisfies both same-spin sum rules when the
-        hole scale equals the uniform-gas value.  Writing the pair factor as
-        ``\bar g^{\sigma\sigma}(x) = 1 - f(\ell x)^2`` fixes that: with
-        ``\lambda_\sigma = \ell/k_{F\sigma}`` its hole charge is
-
-        ``4\pi\int u^2 \bar h\,du = -n_\sigma\lambda^3 \cdot 6\pi^2/\ell^3 = -1``
-
-        for every ``\ell``, while ``f(0) = 1`` gives
-        ``\bar g(0) = 0`` -- the Pauli on-top condition -- also for every
-        ``\ell``.  And ``0 \le f^2 \le 1`` makes ``0 \le \bar g \le 1``
-        manifest, so the seed is physical by construction.
-
-        The coefficients follow from
-        ``\sum_k C_k B_k(x) = n_\sigma\lambda^3[\bar g - 1]
-        = -\ell^3 f(\ell x)^2/(6\pi^2)``.
-        """
-
-        cube = scale.pow(3)
-        argument = scale.unsqueeze(-1) * self.constraint_samples
-        shape_target = -(cube / (6.0 * PI**2)).unsqueeze(-1) * fermi_hole_shape_factor(
-            argument
-        ).pow(2)
-        weight = self.moment_weight
-        moments = torch.stack(
-            [
-                -weight * torch.ones_like(cube),          # hole charge  = -1
-                -weight * cube / (6.0 * PI**2),           # Pauli on-top
-                torch.zeros_like(cube),                   # f^2 has zero slope at 0
-            ],
-            dim=-1,
-        )
-        target = torch.cat([shape_target, moments], dim=-1)
-        return torch.einsum("km,...m->...k", self.basis_pseudo_inverse, target)
-
     def _analytic_opposite_spin_seed(
         self,
         invariants: dict[str, torch.Tensor],
@@ -1675,13 +1701,15 @@ class LocalRadialHoleTransport(nn.Module):
 
         zero_seed = torch.zeros(*shape, self.n_basis, dtype=dtype, device=device)
         seeds = {"uu": same_seed["uu"], "dd": same_seed["dd"], "os": opposite_seed}
+        # The same-spin seed is the Fermi element itself, which meets its
+        # equality rows exactly, so only the opposite-spin fit is projected.
         prior = {
             channel: (
-                project_onto_affine_constraints(
+                zero_seed if channel not in active
+                else seeds[channel] if channel != "os"
+                else project_onto_affine_constraints(
                     seeds[channel], constraints[channel][0], constraints[channel][1]
                 )
-                if channel in active
-                else zero_seed
             )
             for channel in _CHANNELS
         }
@@ -1698,11 +1726,10 @@ class LocalRadialHoleTransport(nn.Module):
         #
         # Requiring the total to be F_1 times Slater fixes its amplitude in
         # closed form.  The target is the *absolute* Slater moment
-        # -F_1 * (3/2 pi), not F_1 times the fitted moment: the least-squares
-        # representation of the Fermi shape carries a 2.4 % residual in its
-        # energy moment, and scaling that residual would compound it.  Writing
-        # the condition against the analytic value removes the fit error and
-        # applies the enhancement in one step,
+        # -F_1 * (3/2 pi), not F_1 times the prior's moment.  The same-spin
+        # prior is now the Fermi element exactly, so the two coincide; the
+        # absolute target keeps the calibration exact whatever the prior.
+        # It applies the enhancement in one step,
         #
         #     C.mu + a (d.mu) = -F_1 * FERMI_ENERGY_MOMENT
         #        =>  a = [-F_1 * FERMI_ENERGY_MOMENT - C.mu] / (d.mu),
@@ -1762,9 +1789,16 @@ class LocalRadialHoleTransport(nn.Module):
             # enhancement is simply not fully delivered -- an accuracy cost,
             # never a violated constraint.
             unit = same_unit[channel]
-            sampled = torch.einsum("mk,...k->...m", self.basis_at_samples, prior[channel])
-            pair = 1.0 + sampled / unit
-            slope = torch.einsum("mk,...k->...m", self.basis_at_samples, direction) / unit
+            # the nodes past contact, and the contact curvature (g(0) = g'(0) = 0
+            # hold exactly, so g >= 0 there is g''(0) >= 0)
+            rows = torch.cat(
+                [self.basis_at_samples[1:], self.basis_on_top_curvature.unsqueeze(0)], dim=0
+            )
+            offset = torch.ones(rows.shape[0], dtype=rows.dtype, device=rows.device)
+            offset[-1] = 0.0
+            sampled = torch.einsum("mk,...k->...m", rows, prior[channel])
+            pair = offset + sampled / unit
+            slope = torch.einsum("mk,...k->...m", rows, direction) / unit
             large = 1.0e30
             upper = torch.where(slope < -1.0e-12, pair / slope.clamp(max=-1.0e-12).abs(),
                                 torch.full_like(pair, large)).amin(dim=-1)
@@ -1883,20 +1917,12 @@ class LocalRadialHoleTransport(nn.Module):
             (learned_gate if g is None else g)
             * self.max_log_scale * torch.tanh(head(h).squeeze(-1))
         )
-        # NOTE ON WHAT THIS CONTROLS.  ell is *not* the width of the same-spin
-        # hole.  The prior is gbar = 1 - f(ell x)^2 with x = u/lambda and
-        # lambda = ell/k_F, so the argument is ell x = k_F u and ell cancels
-        # identically: the prior is the same function of the physical
-        # separation for every ell, and carries the same energy.  What ell sets
-        # is the length scale of the LEARNED CORRECTION.  That is deliberate --
-        # it makes the uniform-gas limit hold for any ell, so the network can
-        # never break it by driving the width -- but it also means ell cannot
-        # calibrate an energy, since the correction is gated off exactly where
-        # one would want to calibrate.  See RadialHoleResult.correction_length_scale.
-        # gated by the SPIN-RESOLVED gate: ell_sigma is a same-spin quantity
-        scale = {order: torch.exp(
-                     bounded_log(self.scale_head, h_scale[order], spin_learned_gate[order]))
-                 for order in ("up", "down")}
+        # The same-spin length is 1/k_F sigma (ell = 1).  A learned ell only
+        # stretched the learned correction, which the multi-width basis already
+        # spans, and the prior gbar = 1 - f(ell x)^2 is in the basis only at
+        # ell = 1: its least-squares fit elsewhere went negative (-0.70 at
+        # ell = 0.61) and moved the prior energy by up to 15%.
+        scale = {order: torch.ones_like(rho_up) for order in ("up", "down")}
         lam_up = scale["up"] / invariants["kf_up"]
         lam_down = scale["down"] / invariants["kf_down"]
         # The opposite-spin correlation length is set by the TOTAL density, not
@@ -1929,8 +1955,6 @@ class LocalRadialHoleTransport(nn.Module):
             invariants, self.lambda_nodes, self.lambda_weights, on_top=on_top
         )
         constraints = {
-            "uu": self._same_spin_constraints(scale["up"].pow(3)),
-            "dd": self._same_spin_constraints(scale["down"].pow(3)),
             "os": self._opposite_spin_constraints(rho, lam_os, kappa),
         }
 
@@ -1953,8 +1977,8 @@ class LocalRadialHoleTransport(nn.Module):
             invariants, lam_os, rho_lambda_cube, on_top=on_top
         )
         same_seed = {
-            "uu": self._analytic_same_spin_seed(scale["up"]),
-            "dd": self._analytic_same_spin_seed(scale["down"]),
+            channel: self.same_spin_prior.expand(*rho_up.shape, self.n_basis)
+            for channel in ("uu", "dd")
         }
         # Null-space direction: a difference of two shell Gaussians
         # eta_beta ~ x^2 exp(-beta x^2).  Each carries unit charge and vanishes
@@ -2062,9 +2086,11 @@ class LocalRadialHoleTransport(nn.Module):
             if channel not in active:
                 channels[channel] = prior[channel]
                 continue
-            deviation = deviation_gate[channel] * project_onto_constraint_null_space(
-                raw[channel], constraints[channel][0]
-            )
+            if channel == "os":
+                projected = project_onto_constraint_null_space(raw[channel], constraints[channel][0])
+            else:
+                projected = raw[channel] @ self.same_spin_null_projector
+            deviation = deviation_gate[channel] * projected
             if self.enforce_positivity:
                 rows, lower = self._inequalities(
                     channel,

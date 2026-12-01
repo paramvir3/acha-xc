@@ -13,7 +13,7 @@ meta-GGA ingredients.
   unit-charge radial basis, so the sum rule, Pauli on-top condition and cusp
   are linear in the predicted coefficients. A closed-form null-space projection
   imposes them exactly for any network output, and a smooth closed-form step
-  keeps the pair factor non-negative at the constraint nodes.
+  keeps the pair factor non-negative at the constraint nodes and at contact.
 - **Exact limits by construction, for any parameters.** These hold whatever the
   weights:
   - the uniform-gas limit;

@@ -85,7 +85,7 @@ def main() -> None:
         for head in (
             teacher.transport.same_spin_head,
             teacher.transport.opposite_spin_head,
-            teacher.transport.scale_head,
+            teacher.transport.opposite_scale_head,
         ):
             head.weight.normal_(0.0, 0.5, generator=generator)
             head.bias.normal_(0.0, 0.5, generator=generator)
