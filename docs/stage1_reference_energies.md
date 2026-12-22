@@ -8,9 +8,10 @@ atomic references before any thermochemistry. Code:
 
 ## Starting point
 
-The untrained model is r2SCAN (libxc `MGGA_X_R2SCAN` + `MGGA_C_R2SCAN`) to
-1e-14 Eh. Stage 1 can only move it inside the model's walls: per-spin exchange
-in `0 < F_σ ≤ min(U(s_σ), 1.758)`, correlation within a factor `e^{±1}` of
+The untrained model is r2SCAN (libxc `MGGA_X_R2SCAN` + `MGGA_C_R2SCAN`), within
+3e-14 Eh on six small molecules and 5e-10 on the H atom. Stage 1 can only move
+it inside the model's walls: per-spin exchange in
+`0 < F_σ ≤ min(U(s_σ), 1.758)`, correlation within a factor `e^{±1}` of
 r2SCAN's, single-orbital exchange fixed at r2SCAN's. Every exact condition of
 `tests/test_bounded_mgga.py` holds throughout training, because it holds for
 every parameter value.
@@ -39,11 +40,16 @@ $$E_c = E_{\rm exact} - E_{\rm UHF},$$
 
 from Table 1 of Hai, Cândido, Brito and Liu, arXiv:2404.16759 (2024):
 `E_exact` is the nonrelativistic fixed-nucleus energy of Chakravorty and
-Davidson, `E_UHF` their complete-basis UHF energy. The table is consistent to
-its last printed digit (1e-4 Eh). Our UHF/aug-cc-pVQZ energies lie −0.1 to
-+3.9 mEh from the table's complete-basis values for every species, as basis
-incompleteness alone would put them, so the references and our densities
-describe the same states.
+Davidson; `E_UHF` is the complete-basis UHF energy computed by Hai et al. The
+table is consistent to its last printed digit (1e-4 Eh) but less accurate than
+that: `E_UHF` is off by up to about 0.4 mEh, and `E_exact` of Al–Ar and their
+cations has only three decimals (1 mEh).
+
+Our UHF/aug-cc-pVQZ energies lie −0.1 to +3.9 mEh from the table's
+complete-basis values. Basis incompleteness puts them above. Only Na and Na⁺
+lie below, by 0.12 and 0.02 mEh, because the table's values there are about
+0.3 mEh too high (checked with UHF in large even-tempered bases). The
+references and our densities therefore describe the same states.
 
 Two-electron singlets H⁻ and H₂ (R = 1.4011 bohr) enter at their RHF densities
 with `E_x = −E_H/2` and the conventional `E_c` (−39.821 and −40.845 mEh).
@@ -109,8 +115,9 @@ over-corrected open-shell correlation. All 17 atoms are now fitted.
 ## Results
 
 Three seeds, 300 epochs each; `docs/review_2026-12/scripts/p15_stage1_summary.py`.
-RMS errors over species in mEh, mean |ΔTAE| from r2SCAN in kcal/mol. Seeds
-agree to within 0.4 mEh, except held-out exchange at `w = 0` (7.9–9.0).
+RMS errors over species in mEh, mean |ΔTAE| from r2SCAN in kcal/mol. With the
+penalty, seeds agree to within 0.5 mEh and 0.1 kcal/mol; without it they differ
+by up to 1.8 mEh and 2.9 kcal/mol.
 
 | | r2SCAN | atoms only (`w = 0`) | with penalty (`w = 1`, default) |
 | --- | --- | --- | --- |

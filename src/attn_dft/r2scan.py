@@ -6,7 +6,7 @@ J. Phys. Chem. Lett. 11, 8208 (2020); erratum 11, 9248 (2020).
 The functional is written in the variables :func:`attn_dft.radial_hole.semilocal_invariants`
 already provides, so the production model and this anchor share one set of
 invariants.  It matches libxc's ``MGGA_X_R2SCAN`` and ``MGGA_C_R2SCAN`` pointwise
-to rounding (``tests/test_r2scan.py``).
+to rounding (``tests/test_bounded_mgga.py``).
 
 Exchange is written per spin, as an enhancement over polarized Slater exchange,
 because the exact spin-scaling relation makes exchange a sum of one-spin

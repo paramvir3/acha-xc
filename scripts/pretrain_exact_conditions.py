@@ -8,7 +8,13 @@ the atoms He-Ar at their UHF densities, and the correlation of H- and H2
 are held out for validation.  The untrained model is r2SCAN, so the
 "before" column of every table is r2SCAN.  The loss is
 
-    L = mean_a [ ((E_x - E_x^HF)/(N_a mEh))^2 + ((E_c - E_c^exact)/(N_a mEh))^2 ].
+    L = mean_a [ ((E_x - E_x^HF)/(N_a mEh))^2 + ((E_c - E_c^exact)/(N_a mEh))^2 ]
+        + w mean_M [ (dTAE_M/(kcal/mol))^2 ],
+
+with a over the fitted species and M over the penalized molecules.  dTAE_M is the
+change of M's atomization energy from r2SCAN
+(:func:`attn_dft.stages.atomization_drift`) and w is ``--atomization-weight``, 1
+by default.
 
 The older architectures keep their analytic Stage 1: hydrogenic 1s densities
 with ``E_xc = -5Z/16``, fractional spin and two-electron singlets.

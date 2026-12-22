@@ -276,17 +276,21 @@ def hf_singlet_cases(
 #: hartree, as printed in Table 1 of Hai, Candido, Brito and Liu,
 #: arXiv:2404.16759 (2024).
 #: ``E_exact`` is the nonrelativistic fixed-nucleus energy of Chakravorty and
-#: Davidson; ``E_UHF`` their complete-basis (cc-pVQZ/5Z/6Z) unrestricted
-#: Hartree-Fock energy; and
+#: Davidson; ``E_UHF`` is the complete-basis (cc-pVQZ/5Z/6Z) unrestricted
+#: Hartree-Fock energy computed by Hai et al.; and
 #:
 #: .. math:: E_c = E_{\rm exact} - E_{\rm UHF},
 #:
 #: the conventional correlation energy with the unrestricted reference, which
-#: is the reference of the densities used here.  The extrapolated He value lies
-#: 0.06 mEh below the numerical HF limit, so the table carries about 0.1 mEh of
-#: uncertainty: three orders below the errors being fitted.  ``E_exact - E_UHF``
+#: is the reference of the densities used here.  ``E_exact - E_UHF``
 #: reproduces the printed ``E_c`` to its last printed digit (1e-4 Eh; Cl, C+,
 #: P+ and Ar+ differ by that rounding); the printed ``E_c`` is used.
+#:
+#: Its accuracy is lower than its digits: ``E_UHF`` is off by up to about
+#: 0.4 mEh (Ne lies 0.4 below the numerical HF limit, -128.54710; Na 0.3 above
+#: UHF in a large even-tempered basis), and ``E_exact`` of Al-Ar and Al+ - Ar+
+#: has only three decimals, i.e. 1 mEh.  Both are one to two orders below the
+#: errors being fitted (r2SCAN's ``E_c`` is off by 19 mEh RMS).
 ATOMIC_REFERENCES: dict[str, tuple[int, float, float, float]] = {
     "He": (0, -2.903724, -2.861739, -0.041985),
     "Li": (1, -7.478060, -7.432774, -0.045286),
@@ -324,9 +328,10 @@ ATOMIC_REFERENCES: dict[str, tuple[int, float, float, float]] = {
 }
 #: Fitted by default: every neutral atom.  Open-p-shell atoms have UHF
 #: densities that are not spherical, but the reference is the UHF energy of
-#: the same kind of solution: our UHF/aug-cc-pVQZ energies lie 0.06-3.7 mEh
-#: above the table's complete-basis values for every atom, as basis
-#: incompleteness alone would put them.
+#: the same kind of solution: our UHF/aug-cc-pVQZ energies lie up to 3.7 mEh
+#: above the table's complete-basis values, as basis incompleteness puts them.
+#: Only Na lies below, by 0.12 mEh: a finite basis cannot go below the limit,
+#: so there the table's value is too high.
 NEUTRAL_ATOMS = ("He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
                  "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar")
 #: Held out by default: the cations, with other electron counts and densities.

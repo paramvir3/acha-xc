@@ -4,8 +4,9 @@
 
 ### Phase A of the December 2026 review: r2SCAN-anchored production functional
 - New default architecture `bounded-mgga` (`attn_dft.bounded_mgga.BoundedMetaGGA`).
-  Untrained it is r2SCAN: 1e-14 Eh from libxc on seven molecules, open-shell
-  ones included.  Training moves it only inside exact walls:
+  Untrained it is r2SCAN: within 3e-14 Eh of libxc on H₂O, N₂, CO, OH, O₂ and
+  NO, and within 5e-10 on LiH, Li and H.  Training moves it only inside exact
+  walls:
   - exchange per spin, `F_σ = F^r2 / (1 + (1 − F^r2/U)(e^{−δ} − 1))`, which is
     `U σ(logit(F^r2/U) + δ)`: `0 < F ≤ U(s_σ)`, the bathtub bound of a
     normalized hole no deeper than the exponentially averaged spin density;
@@ -17,9 +18,9 @@
   for random parameters: uniform gas, one and two electrons, all bounds, spin
   swap, uniform scaling of exchange, the high-density limit of correlation
   (γ to 10⁴), T_c ≥ 0, float32, and finite potentials at vacuum edges.
-- `attn_dft.r2scan`: r2SCAN in PyTorch, matching libxc 7 energies and
-  potentials to 1e-13.  Three constants take libxc's digits (β, χ∞, and 2.363
-  for the paper's 2.3631).
+- `attn_dft.r2scan`: r2SCAN in PyTorch, matching libxc 7 pointwise: energies to
+  1e-13 and potentials to 1e-11 of their largest value.  Three constants take
+  libxc's digits (β, χ∞, and 2.363 for the paper's 2.3631).
 - Network 16 × 2 by default (`DEFAULT_NETWORK`): fitted from r2SCAN to SCAN,
   16 × 1 let correlation absorb 8–20 mEh of exchange error; 16 × 2 closed
   ~90 % of the exchange gap through exchange.  Energy and potential cost
