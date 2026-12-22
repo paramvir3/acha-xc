@@ -235,6 +235,7 @@ def hf_singlet_cases(
     grid_level: int = 2,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
+    systems: tuple[str, ...] | None = None,
 ) -> tuple["AnalyticConditionCase", ...]:
     r"""He, H- and H2 at their Hartree-Fock densities; empty without PySCF.
 
@@ -253,6 +254,8 @@ def hf_singlet_cases(
     device = torch.device(device)
     cases = []
     for name, data, exchange, correlation in arrays:
+        if systems is not None and name not in systems:
+            continue
         inputs = {key: torch.as_tensor(value, dtype=dtype, device=device)
                   for key, value in data.items()}
         cases.append(
@@ -262,8 +265,175 @@ def hf_singlet_cases(
                 target_xc_energy=torch.tensor(exchange + correlation, dtype=dtype, device=device),
                 role="fit",
                 metadata={"system": f"{name} (HF)", "exchange": exchange,
-                          "correlation": correlation, "basis": basis,
+                          "correlation": correlation, "electrons": 2, "basis": basis,
                           "exact": "E_x = -E_H/2 at the HF density; conventional E_c"},
+            )
+        )
+    return tuple(cases)
+
+
+#: Atoms He-Ar and cations Li+ - Ar+: ``species: (2S, E_exact, E_UHF, E_c)`` in
+#: hartree, as printed in Table 1 of Hai, Candido, Brito and Liu,
+#: arXiv:2404.16759 (2024).
+#: ``E_exact`` is the nonrelativistic fixed-nucleus energy of Chakravorty and
+#: Davidson; ``E_UHF`` their complete-basis (cc-pVQZ/5Z/6Z) unrestricted
+#: Hartree-Fock energy; and
+#:
+#: .. math:: E_c = E_{\rm exact} - E_{\rm UHF},
+#:
+#: the conventional correlation energy with the unrestricted reference, which
+#: is the reference of the densities used here.  The extrapolated He value lies
+#: 0.06 mEh below the numerical HF limit, so the table carries about 0.1 mEh of
+#: uncertainty: three orders below the errors being fitted.  ``E_exact - E_UHF``
+#: reproduces the printed ``E_c`` to its last printed digit (1e-4 Eh; Cl, C+,
+#: P+ and Ar+ differ by that rounding); the printed ``E_c`` is used.
+ATOMIC_REFERENCES: dict[str, tuple[int, float, float, float]] = {
+    "He": (0, -2.903724, -2.861739, -0.041985),
+    "Li": (1, -7.478060, -7.432774, -0.045286),
+    "Be": (0, -14.66739, -14.57302, -0.09437),
+    "B": (1, -24.65390, -24.53319, -0.12071),
+    "C": (2, -37.8450, -37.6938, -0.1512),
+    "N": (3, -54.5893, -54.4047, -0.1846),
+    "O": (2, -75.0674, -74.8192, -0.2482),
+    "F": (1, -99.7341, -99.4166, -0.3175),
+    "Ne": (0, -128.9383, -128.5475, -0.3908),
+    "Na": (1, -162.2554, -161.8586, -0.3968),
+    "Mg": (0, -200.0540, -199.6150, -0.4390),
+    "Al": (1, -242.3470, -241.8809, -0.4661),
+    "Si": (2, -289.3600, -288.8590, -0.5010),
+    "P": (3, -341.2600, -340.7194, -0.5406),
+    "S": (2, -398.1110, -397.5136, -0.5974),
+    "Cl": (1, -460.1500, -459.4902, -0.6599),
+    "Ar": (0, -527.5440, -526.8177, -0.7263),
+    "Li+": (0, -7.279913, -7.236388, -0.043525),
+    "Be+": (1, -14.32476, -14.27749, -0.04727),
+    "B+": (0, -24.34889, -24.23760, -0.11129),
+    "C+": (1, -37.43095, -37.29691, -0.1340),
+    "N+": (2, -54.0546, -53.8941, -0.1605),
+    "O+": (3, -74.5669, -74.3773, -0.1896),
+    "F+": (2, -99.0930, -98.8414, -0.2516),
+    "Ne+": (1, -128.1437, -127.8251, -0.3186),
+    "Na+": (0, -162.0667, -161.6767, -0.3900),
+    "Mg+": (1, -199.7732, -199.3722, -0.4010),
+    "Al+": (0, -242.1270, -241.6747, -0.4523),
+    "Si+": (1, -289.0600, -288.5784, -0.4816),
+    "P+": (2, -340.8720, -340.3555, -0.5166),
+    "S+": (3, -397.7310, -397.1741, -0.5569),
+    "Cl+": (2, -459.6730, -459.0579, -0.6151),
+    "Ar+": (1, -526.9610, -526.2833, -0.6778),
+}
+#: Fitted by default: every neutral atom.  Open-p-shell atoms have UHF
+#: densities that are not spherical, but the reference is the UHF energy of
+#: the same kind of solution: our UHF/aug-cc-pVQZ energies lie 0.06-3.7 mEh
+#: above the table's complete-basis values for every atom, as basis
+#: incompleteness alone would put them.
+NEUTRAL_ATOMS = ("He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+                 "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar")
+#: Held out by default: the cations, with other electron counts and densities.
+#: He+ is left out: a one-electron density, whose correlation is zero for every
+#: parameter value and whose exchange is r2SCAN's.
+CATIONS = ("Li+", "Be+", "B+", "C+", "N+", "O+", "F+", "Ne+",
+           "Na+", "Mg+", "Al+", "Si+", "P+", "S+", "Cl+", "Ar+")
+
+
+@functools.lru_cache(maxsize=8)
+def _hf_atom_arrays(
+    symbols: tuple[str, ...], basis: str, grid_level: int, density_cutoff: float
+) -> tuple:
+    r"""UHF densities of atoms on PySCF grids, and their exact exchange.
+
+    For each atom the UHF solution is followed through internal instabilities
+    to a local minimum, and the exchange energy of that determinant is
+
+    .. math::
+
+        E_x^{\rm HF}=-\frac12\sum_\sigma\sum_{\mu\nu\kappa\lambda}
+            D^\sigma_{\mu\nu}D^\sigma_{\kappa\lambda}(\mu\kappa|\nu\lambda)
+            =-\frac12\sum_\sigma{\rm Tr}\,D^\sigma K[D^\sigma],
+
+    evaluated from the same density matrices as the grid density, so target
+    and density are consistent in any basis.  Grid points whose total density
+    is below ``density_cutoff`` are dropped; at the default 1e-12 that changed
+    ``E_xc`` of Li, Ne, Na and Ar by at most 1e-13 Eh.
+    """
+
+    import numpy as np
+    from pyscf import dft, gto, scf
+
+    from .pyscf_interface import pyscf_mgga_grid_inputs
+
+    results = []
+    for symbol in symbols:
+        two_s, _exact, _uhf, correlation = ATOMIC_REFERENCES[symbol]
+        element, charge = symbol.rstrip("+"), symbol.count("+")
+        mol = gto.M(atom=f"{element} 0 0 0", basis=basis, charge=charge, spin=two_s, verbose=0)
+        mf = scf.UHF(mol)
+        mf.conv_tol = 1.0e-10
+        mf.max_cycle = 200
+        mf.kernel()
+        for _ in range(3):
+            orbitals, _, stable, _ = mf.stability(return_status=True)
+            if stable:
+                break
+            mf.kernel(mf.make_rdm1(orbitals, mf.mo_occ))
+        dm = mf.make_rdm1()
+        k_up, k_down = mf.get_k(dm=dm)
+        exchange = -0.5 * float(
+            np.einsum("ij,ji->", dm[0], k_up) + np.einsum("ij,ji->", dm[1], k_down)
+        )
+        grids = dft.gen_grid.Grids(mol)
+        grids.level = grid_level
+        grids.build()
+        inputs = pyscf_mgga_grid_inputs(mol, grids, dm)
+        keep = (inputs["rho_up"] + inputs["rho_down"]) > density_cutoff
+        fields = ("rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down",
+                  "quadrature_weights", "grid_positions")
+        arrays = {key: inputs[key][keep].numpy() for key in fields}
+        arrays["atom_positions"] = mol.atom_coords()
+        results.append((symbol, arrays, exchange, correlation, mol.nelectron, float(mf.e_tot)))
+    return tuple(results)
+
+
+def hf_atom_cases(
+    symbols: tuple[str, ...] = NEUTRAL_ATOMS,
+    role: str = "fit",
+    basis: str = "aug-cc-pvqz",
+    grid_level: int = 3,
+    density_cutoff: float = 1.0e-12,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> tuple["AnalyticConditionCase", ...]:
+    r"""Atoms and cations at their UHF densities with exchange and correlation targets.
+
+    The target is :math:`E_{\rm xc}=E_x^{\rm HF}+E_c` with :math:`E_x^{\rm HF}`
+    from :func:`_hf_atom_arrays` and :math:`E_c` from
+    :data:`ATOMIC_REFERENCES`; the two parts are kept in ``metadata`` so that
+    :func:`reference_energy_loss` fits them separately.  Empty without PySCF.
+
+    Level 3 grids (about 14 000 points per atom): against level 5, ``E_x`` and
+    ``E_c`` of Li, O, Ne, Na and Ar were within 0.07 mEh for a trained model;
+    level 2 was off by up to 1.1 mEh.
+    """
+
+    try:
+        arrays = _hf_atom_arrays(tuple(symbols), basis, grid_level, density_cutoff)
+    except ImportError:
+        return ()
+    device = torch.device(device)
+    cases = []
+    for symbol, data, exchange, correlation, electrons, uhf_energy in arrays:
+        inputs = {key: torch.as_tensor(value, dtype=dtype, device=device)
+                  for key, value in data.items()}
+        cases.append(
+            AnalyticConditionCase(
+                kind="atom_hf",
+                inputs=inputs,
+                target_xc_energy=torch.tensor(exchange + correlation, dtype=dtype, device=device),
+                role=role,
+                metadata={"system": symbol, "exchange": exchange, "correlation": correlation,
+                          "electrons": electrons, "uhf_energy": uhf_energy,
+                          "reference_uhf_energy": ATOMIC_REFERENCES[symbol][2], "basis": basis,
+                          "exact": "E_x of the UHF determinant; E_c = E_exact - E_UHF"},
             )
         )
     return tuple(cases)
@@ -308,6 +478,7 @@ def make_analytic_condition_cases(
     n_radial: int = 48,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
+    fractional_spin_role: str = "fit",
 ) -> tuple[AnalyticConditionCase, ...]:
     r"""Build analytic cases with exactly known XC energies.
 
@@ -384,7 +555,7 @@ def make_analytic_condition_cases(
                 kind="fractional_spin",
                 inputs=inputs,
                 target_xc_energy=torch.tensor(-5.0 / 16.0, dtype=dtype, device=device),
-                role="fit",
+                role=fractional_spin_role,
                 metadata={"fraction": fraction, "exact": "independent of the spin fraction"},
             )
         )
@@ -421,6 +592,312 @@ def make_analytic_condition_cases(
             )
         )
     return tuple(cases)
+
+
+#: Molecules whose atomization energies Stage 1 keeps at r2SCAN's (geometries in
+#: angstrom, those of the December 2026 review's probes).  The last three are
+#: held out of the penalty and only reported, as in ``experiments/build_mini_tae.py``.
+ATOMIZATION_MOLECULES: dict[str, str] = {
+    "NH3": "N 0 0 0.1127; H 0 0.9377 -0.2630; H 0.8121 -0.4689 -0.2630; H -0.8121 -0.4689 -0.2630",
+    "CH4": "C 0 0 0; H 0.6276 0.6276 0.6276; H -0.6276 -0.6276 0.6276; "
+           "H -0.6276 0.6276 -0.6276; H 0.6276 -0.6276 -0.6276",
+    "CO": "C 0 0 0; O 0 0 1.1283",
+    "F2": "F 0 0 0; F 0 0 1.4119",
+    "HF": "F 0 0 0; H 0 0 0.9168",
+    "HCN": "C 0 0 0; N 0 0 1.1532; H 0 0 -1.0655",
+    "LiH": "Li 0 0 0; H 0 0 1.5949",
+    "H2O": "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+    "N2": "N 0 0 0; N 0 0 1.0977",
+    "C2H2": "C 0 0 0.6013; C 0 0 -0.6013; H 0 0 1.6644; H 0 0 -1.6644",
+}
+ATOMIZATION_HELD_OUT = ("H2O", "N2", "C2H2")
+#: Ground-state ``2S`` of the free atoms the molecules dissociate into.
+_ATOM_SPIN = {"H": 1, "Li": 1, "C": 2, "N": 3, "O": 2, "F": 1}
+KCAL_PER_HARTREE = 627.5094740631
+
+
+@functools.lru_cache(maxsize=4)
+def _atomization_arrays(names: tuple[str, ...], basis: str, grid_level: int) -> tuple:
+    """PBE densities of molecules (RKS) and their atoms (UKS), as numpy arrays."""
+
+    from collections import Counter
+
+    from pyscf import dft, gto
+
+    from .pyscf_interface import pyscf_mgga_grid_inputs
+
+    def density(geometry: str, spin: int) -> tuple[dict, list[str]]:
+        mol = gto.M(atom=geometry, basis=basis, spin=spin, verbose=0)
+        mf = dft.UKS(mol, xc="PBE")
+        mf.grids.level = grid_level
+        mf.conv_tol = 1.0e-10
+        mf.kernel()
+        inputs = pyscf_mgga_grid_inputs(mol, mf.grids, mf.make_rdm1())
+        fields = ("rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down",
+                  "quadrature_weights", "grid_positions")
+        arrays = {key: inputs[key].numpy() for key in fields}
+        arrays["atom_positions"] = mol.atom_coords()
+        return arrays, [mol.atom_symbol(i) for i in range(mol.natm)]
+
+    molecules = []
+    elements: set[str] = set()
+    for name in names:
+        arrays, symbols = density(ATOMIZATION_MOLECULES[name], 0)
+        molecules.append((name, arrays, dict(Counter(symbols))))
+        elements.update(symbols)
+    atoms = [(symbol, density(f"{symbol} 0 0 0", _ATOM_SPIN[symbol])[0])
+             for symbol in sorted(elements)]
+    return tuple(molecules), tuple(atoms)
+
+
+def atomization_anchor_cases(
+    names: tuple[str, ...] = tuple(ATOMIZATION_MOLECULES),
+    held_out: tuple[str, ...] = ATOMIZATION_HELD_OUT,
+    basis: str = "def2-tzvp",
+    grid_level: int = 3,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> tuple[AnalyticConditionCase, ...]:
+    r"""Molecules and free atoms at fixed PBE densities, for :func:`atomization_drift`.
+
+    Molecules are ``kind="atomization_molecule"`` with their composition in
+    ``metadata``, role ``"fit"`` or, for ``held_out``, ``"validate"``; atoms are
+    ``kind="atomization_atom"``, role ``"fit"``.  There is no energy target:
+    the quantity constrained is the change of the atomization energy from
+    r2SCAN.  Empty without PySCF.
+    """
+
+    try:
+        molecules, atoms = _atomization_arrays(tuple(names), basis, grid_level)
+    except ImportError:
+        return ()
+    device = torch.device(device)
+
+    def tensors(arrays: dict) -> dict[str, torch.Tensor]:
+        return {key: torch.as_tensor(value, dtype=dtype, device=device) for key, value in arrays.items()}
+
+    nan = torch.tensor(float("nan"), dtype=dtype, device=device)
+    cases = [
+        AnalyticConditionCase(
+            kind="atomization_molecule", inputs=tensors(arrays), target_xc_energy=nan,
+            role="validate" if name in held_out else "fit",
+            metadata={"system": name, "composition": composition, "basis": basis},
+        )
+        for name, arrays, composition in molecules
+    ]
+    cases.extend(
+        AnalyticConditionCase(
+            kind="atomization_atom", inputs=tensors(arrays), target_xc_energy=nan, role="fit",
+            metadata={"system": symbol, "basis": basis},
+        )
+        for symbol, arrays in atoms
+    )
+    return tuple(cases)
+
+
+def atomization_drift(
+    model: torch.nn.Module,
+    cases: tuple[AnalyticConditionCase, ...],
+) -> dict[str, tuple[str, torch.Tensor]]:
+    r"""Change of each atomization energy from r2SCAN, in kcal/mol: ``{name: (role, dTAE)}``.
+
+    With every energy on a fixed density,
+    :math:`\mathrm{TAE}=\sum_A E(A)-E(M)` changes from the anchor to the model
+    by
+
+    .. math::
+
+        \Delta\mathrm{TAE}_M=\sum_A c_{MA}\,\Delta E_{\rm xc}[n_A]
+            -\Delta E_{\rm xc}[n_M],\qquad
+        \Delta E_{\rm xc}=E_{\rm xc}^\theta-E_{\rm xc}^{\rm r2SCAN},
+
+    where :math:`c_{MA}` counts atom :math:`A` in :math:`M`.  The anchor is
+    read from the same forward pass (``anchor_*_energy_density``), so only
+    models that expose it, i.e. ``bounded-mgga``, are supported.
+    """
+
+    def change(case: AnalyticConditionCase) -> torch.Tensor:
+        output = model(**case.inputs)
+        anchor = output.anchor_exchange_energy_density + output.anchor_correlation_energy_density
+        return torch.sum(case.inputs["quadrature_weights"] * (output.xc_energy_density - anchor))
+
+    atoms = {case.metadata["system"]: change(case)
+             for case in cases if case.kind == "atomization_atom"}
+    drift = {}
+    for case in cases:
+        if case.kind != "atomization_molecule":
+            continue
+        separated = sum(count * atoms[symbol] for symbol, count in case.metadata["composition"].items())
+        drift[case.metadata["system"]] = (case.role, KCAL_PER_HARTREE * (separated - change(case)))
+    return drift
+
+
+def make_reference_energy_cases(
+    fit_atoms: tuple[str, ...] = NEUTRAL_ATOMS,
+    validation_atoms: tuple[str, ...] = CATIONS,
+    singlets: tuple[str, ...] = ("H-", "H2"),
+    basis: str = "aug-cc-pvqz",
+    grid_level: int = 3,
+    n_radial: int = 48,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+    atomization_basis: str | None = None,
+) -> tuple[AnalyticConditionCase, ...]:
+    r"""Stage 1 for the r2SCAN-anchored functional (architecture ``bounded-mgga``).
+
+    ``fit``
+        The neutral atoms He-Ar at their UHF densities (:func:`hf_atom_cases`),
+        and H- and H2 at their RHF densities (:func:`hf_singlet_cases`; He is
+        among the atoms), each with an exchange and a correlation target,
+        fitted separately by :func:`reference_energy_loss`.
+    ``validate``
+        The cations Li+ - Ar+, reported and never fitted.  A first trial that
+        fitted only the nine spherical atoms and held out the open-p-shell ones
+        reduced the held-out exchange error (RMS 9.4 to 5.4 mEh) but not the
+        correlation error (16.3 to 15.0 mEh): it over-corrected open-shell
+        correlation it had seen only in Li, N, Na and P.
+    ``atomization_molecule`` / ``atomization_atom``
+        With ``atomization_basis`` set: :func:`atomization_anchor_cases`, for
+        the penalty on :func:`atomization_drift` in
+        :func:`train_reference_energy_epoch`.  Fitted alone, the atoms raised
+        the atomization energies of the ten molecules by 5-35 kcal/mol (mean
+        18, three seeds) from r2SCAN: the closed-shell atoms needed the largest correlation
+        boost (Ne 11 %, against 2 % for N), so the network boosted correlation
+        where the density is unpolarized, as it is in bonds.
+    ``verify``
+        The hydrogenic one-electron densities and uniform-gas cells, exact by
+        construction for every parameter value; and fractional-spin H, now a
+        diagnostic.  Its exact value, :math:`-5/16` at every spin fraction, is
+        out of reach of any semilocal functional: fitted, it deepened
+        correlation in every :math:`1s^2` core (December 2026 review, section 3.5).
+
+    Without PySCF only the ``verify`` cases are returned.
+    """
+
+    cases: list[AnalyticConditionCase] = list(
+        hf_atom_cases(fit_atoms, "fit", basis, grid_level, dtype=dtype, device=device)
+    )
+    if validation_atoms:
+        cases.extend(
+            hf_atom_cases(validation_atoms, "validate", basis, grid_level, dtype=dtype, device=device)
+        )
+    if singlets:
+        cases.extend(hf_singlet_cases(basis, grid_level, dtype, device, systems=singlets))
+    if atomization_basis is not None:
+        cases.extend(atomization_anchor_cases(basis=atomization_basis, dtype=dtype, device=device))
+    cases.extend(
+        make_analytic_condition_cases(
+            two_electron=(), hf_singlets=False, n_radial=n_radial, dtype=dtype, device=device,
+            fractional_spin_role="verify",
+        )
+    )
+    return tuple(cases)
+
+
+def _exchange_and_correlation(
+    model: torch.nn.Module, case: AnalyticConditionCase
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The model's ``(E_x, E_c)`` on a case; ``E_c = E_xc - E_x`` if not exposed."""
+
+    output = model(**case.inputs)
+    weights = case.inputs["quadrature_weights"]
+    exchange = torch.sum(weights * output.exchange_energy_density)
+    correlation_density = getattr(output, "correlation_energy_density", None)
+    if correlation_density is None:
+        return exchange, output.total_xc_energy - exchange
+    return exchange, torch.sum(weights * correlation_density)
+
+
+def reference_energy_loss(
+    model: torch.nn.Module,
+    cases: tuple[AnalyticConditionCase, ...],
+    unit: float = 1.0e-3,
+) -> torch.Tensor:
+    r"""Separate exchange and correlation errors per electron, squared.
+
+    Over the ``fit`` cases :math:`a` that carry both references,
+
+    .. math::
+
+        L(\theta)=\frac1{|A|}\sum_{a\in A}w_a\left[
+            \left(\frac{E_x^\theta[n_a]-E_{x,a}^{\rm ref}}{N_a\,u}\right)^2+
+            \left(\frac{E_c^\theta[n_a]-E_{c,a}^{\rm ref}}{N_a\,u}\right)^2\right],
+
+    with :math:`u` = ``unit`` (1 mEh), :math:`N_a` the electron count and
+    :math:`w_a` the case weight.  Per electron, because both errors grow about
+    linearly with :math:`N`, and each atom should count once whatever its size.
+    Separately, because a total-only fit lets correlation absorb exchange
+    error: in the review's representability fit it did, by up to 0.5 Eh.
+    """
+
+    terms = []
+    for case in cases:
+        if case.role != "fit" or "exchange" not in case.metadata or "correlation" not in case.metadata:
+            continue
+        exchange, correlation = _exchange_and_correlation(model, case)
+        scale = case.metadata.get("electrons", 2) * unit
+        terms.append(case.weight * (
+            ((exchange - case.metadata["exchange"]) / scale).pow(2)
+            + ((correlation - case.metadata["correlation"]) / scale).pow(2)
+        ))
+    if not terms:
+        raise ValueError("no fit case carries exchange and correlation references")
+    return torch.stack(terms).mean()
+
+
+@torch.no_grad()
+def reference_energy_errors(
+    model: torch.nn.Module,
+    cases: tuple[AnalyticConditionCase, ...],
+) -> list[tuple[str, str, float, float]]:
+    """``(system, role, E_x - E_x^ref, E_c - E_c^ref)`` in mEh for every referenced case."""
+
+    rows = []
+    for case in cases:
+        if "exchange" not in case.metadata or "correlation" not in case.metadata:
+            continue
+        exchange, correlation = _exchange_and_correlation(model, case)
+        rows.append((
+            str(case.metadata["system"]), case.role,
+            1.0e3 * float(exchange - case.metadata["exchange"]),
+            1.0e3 * float(correlation - case.metadata["correlation"]),
+        ))
+    return rows
+
+
+def train_reference_energy_epoch(
+    model: torch.nn.Module,
+    optimizer: torch.optim.Optimizer,
+    cases: tuple[AnalyticConditionCase, ...],
+    grad_clip: float | None = 1.0,
+    atomization_weight: float = 0.0,
+) -> float:
+    r"""One full-batch update of
+
+    .. math::
+
+        L = L_{\rm ref}(\theta) + w\,\frac1{|M|}\sum_{M\in\rm fit}
+            \left(\frac{\Delta\mathrm{TAE}_M}{1\ {\rm kcal/mol}}\right)^2,
+
+    :func:`reference_energy_loss` plus ``atomization_weight`` :math:`w` times
+    the mean squared :func:`atomization_drift` of the fitted molecules.
+    """
+
+    model.train()
+    loss = reference_energy_loss(model, cases)
+    if atomization_weight > 0.0:
+        # held-out molecules are only reported: leave them out of the graph
+        fitted = tuple(case for case in cases
+                       if case.kind != "atomization_molecule" or case.role == "fit")
+        drifts = [value for _, value in atomization_drift(model, fitted).values()]
+        if drifts:
+            loss = loss + atomization_weight * torch.stack(drifts).pow(2).mean()
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    if grad_clip is not None:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    optimizer.step()
+    return float(loss.detach().cpu())
 
 
 def _spin_swapped(inputs: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:

@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### Phase A of the December 2026 review: r2SCAN-anchored production functional
+- New default architecture `bounded-mgga` (`attn_dft.bounded_mgga.BoundedMetaGGA`).
+  Untrained it is r2SCAN: 1e-14 Eh from libxc on seven molecules, open-shell
+  ones included.  Training moves it only inside exact walls:
+  - exchange per spin, `F_σ = F^r2 / (1 + (1 − F^r2/U)(e^{−δ} − 1))`, which is
+    `U σ(logit(F^r2/U) + δ)`: `0 < F ≤ U(s_σ)`, the bathtub bound of a
+    normalized hole no deeper than the exponentially averaged spin density;
+    then the per-spin Lieb–Oxford cap 1.758;
+  - correlation `e_c = e_c^r2 exp(D G_c tanh net)`, `D = 1`;
+  - the learned correlation never takes `e_xc` below `min(w_∞, e_x + e_c^r2)`.
+  Both gates vanish to fourth order in the gradient, so the uniform gas, μ and
+  β hold for any parameters; single-orbital exchange stays r2SCAN's.  Tested
+  for random parameters: uniform gas, one and two electrons, all bounds, spin
+  swap, uniform scaling of exchange, the high-density limit of correlation
+  (γ to 10⁴), T_c ≥ 0, float32, and finite potentials at vacuum edges.
+- `attn_dft.r2scan`: r2SCAN in PyTorch, matching libxc 7 energies and
+  potentials to 1e-13.  Three constants take libxc's digits (β, χ∞, and 2.363
+  for the paper's 2.3631).
+- Network 16 × 2 by default (`DEFAULT_NETWORK`): fitted from r2SCAN to SCAN,
+  16 × 1 let correlation absorb 8–20 mEh of exchange error; 16 × 2 closed
+  ~90 % of the exchange gap through exchange.  Energy and potential cost
+  2.2 µs per point on one thread in float64 and 1.5 in float32, against 19.2
+  for `semilocal-ac`.  Grid error at level 4 for random parameters: within
+  0.06 mEh on benzene (r2SCAN 0.04).
+- `semilocal-ac` and `hole` remain loadable; checkpoints record the architecture.
+- Stage 1 rebuilt for `bounded-mgga` ([equations and results](docs/stage1_reference_energies.md)):
+  Hartree–Fock exchange and exact correlation of the atoms He–Ar, fitted
+  separately per electron, with the cations Li⁺–Ar⁺ held out, and a penalty
+  that keeps atomization energies at r2SCAN's. Over three seeds the RMS error
+  of `E_x + E_c` falls from 14.3 to 5.3 mEh on fitted species and from 18.1 to
+  9.4 on the cations; three unseen molecules' atomization energies move by 1.3
+  kcal/mol on average. Without the penalty ten molecules moved by 5–35
+  kcal/mol. Fractional spin is now a diagnostic.
+- `scripts/pretrain_exact_conditions.py` takes `--seed` (it never set one, so
+  no earlier Stage 1 run was reproducible) and `--case-cache`.
+
 ### Changed (Phase 1 of the November 2026 review)
 - The learned terms are gated by `(1 − θ)` only; the energy blend's `G` already
   removes them at the uniform gas.  The second-order gradient coefficient of

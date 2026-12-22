@@ -28,27 +28,37 @@ import torch
 from torch import nn
 
 #: Architectures in order of preference; the first is the production functional.
-ARCHITECTURES = ("semilocal-ac", "hole")
+ARCHITECTURES = ("bounded-mgga", "semilocal-ac", "hole")
 
 #: Names written by earlier versions of the scripts.
 _LEGACY_NAMES = {"acha-radial-v4": "hole", "ACHARadialHoleFunctional": "hole",
-                 "SemilocalACFunctional": "semilocal-ac"}
+                 "SemilocalACFunctional": "semilocal-ac", "BoundedMetaGGA": "bounded-mgga"}
 
-#: ``deviation_scale`` when none is given.  The two numbers are not comparable:
-#: for ``hole`` it bounds the fractional change of the pair factor per basis
-#: element (0.35 is what ``train_acha.py`` has always used); for
-#: ``semilocal-ac`` it bounds the logit of Phi, and 4.0 is the class default
-#: and the value every recorded ablation used.
-DEFAULT_DEVIATION_SCALE = {"hole": 0.35, "semilocal-ac": 4.0}
+#: ``deviation_scale`` when none is given.  The numbers are not comparable: for
+#: ``bounded-mgga`` it bounds |ln(e_c / e_c^r2SCAN)|, so correlation stays within
+#: a factor e of r2SCAN's; for ``hole`` it bounds the fractional change of the
+#: pair factor per basis element (0.35 is what ``train_acha.py`` has always
+#: used); for ``semilocal-ac`` it bounds the logit of Phi, and 4.0 is the class
+#: default and the value every recorded ablation used.
+DEFAULT_DEVIATION_SCALE = {"bounded-mgga": 1.0, "hole": 0.35, "semilocal-ac": 4.0}
+
+#: ``(hidden_dim, num_layers)`` when none is given.
+#: bounded-mgga, fitted pointwise from r2SCAN to SCAN on ten molecules
+#: (docs/review_2026-12, P12): 16 x 1 reached 1.6 mEh in E_xc but only by
+#: letting correlation absorb 8-20 mEh of exchange error; 16 x 2 and 32 x 2
+#: closed ~90 % of the exchange gap through exchange.  16 x 2 costs 2.2 us per
+#: point for energy and potential on one thread in float64 (1.5 in float32),
+#: 32 x 2 costs 3.4.
+#: semilocal-ac and hole: two hidden layers of 32, which fitted pointwise to
+#: SCAN on five molecules matched 3 x 128 at half the cost per point.
+DEFAULT_NETWORK = {"bounded-mgga": (16, 2), "semilocal-ac": (32, 2), "hole": (32, 2)}
 
 #: Every key that determines the model, with its default.
 MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
-    "architecture": "semilocal-ac",
-    # Two hidden layers of 32: fitted pointwise to SCAN on five molecules they
-    # matched 3 x 128 (15.0 against 26.5 mEh mean |dE_xc| after 400 steps) at
-    # half the cost per point; one hidden layer underfit (110-122 mEh).
-    "hidden_dim": 32,
-    "num_layers": 2,
+    "architecture": "bounded-mgga",
+    # None resolves per architecture through DEFAULT_NETWORK.
+    "hidden_dim": None,
+    "num_layers": None,
     "nonlocal_mode": "local",   # neither nonlocal block has yet beaten it
     "attention_cutoff": 4.0,
     "gate_scale": 4.0,
@@ -66,6 +76,8 @@ MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     "max_log_scale": 0.5,
     "enforce_lieb_oxford": True,
     "exchange_only": False,
+    # bounded-mgga only: e_xc >= min(w_infty, anchor) for the learned correlation
+    "enforce_sce_floor": True,
 }
 
 
@@ -97,6 +109,11 @@ def model_config(source: Mapping[str, Any]) -> dict[str, Any]:
     config["architecture"] = normalize_architecture(config["architecture"])
     if config["deviation_scale"] is None:
         config["deviation_scale"] = DEFAULT_DEVIATION_SCALE[config["architecture"]]
+    hidden, layers = DEFAULT_NETWORK[config["architecture"]]
+    if config["hidden_dim"] is None:
+        config["hidden_dim"] = hidden
+    if config["num_layers"] is None:
+        config["num_layers"] = layers
     return config
 
 
@@ -104,9 +121,19 @@ def build_model(config: Mapping[str, Any]) -> nn.Module:
     """Construct the functional described by ``config`` (see :func:`model_config`)."""
 
     from .ac_interpolation import SemilocalACFunctional
+    from .bounded_mgga import BoundedMetaGGA
     from .model import ACHARadialHoleFunctional
 
     config = model_config(config)
+    if config["architecture"] == "bounded-mgga":
+        return BoundedMetaGGA(
+            hidden_dim=config["hidden_dim"],
+            num_layers=config["num_layers"],
+            gate_scale=config["gate_scale"],
+            deviation_scale=config["deviation_scale"],
+            enforce_lieb_oxford=config["enforce_lieb_oxford"],
+            enforce_sce_floor=config["enforce_sce_floor"],
+        )
     common = {
         "hidden_dim": config["hidden_dim"],
         "num_layers": config["num_layers"],

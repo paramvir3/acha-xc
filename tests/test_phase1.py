@@ -58,19 +58,27 @@ class Phase1Tests(unittest.TestCase):
         self.assertNotIn("lambda_nodes", MODEL_CONFIG_DEFAULTS)
 
     def test_every_entry_point_has_the_same_default_network(self):
-        """2 x 32: the config, the classes and the scripts agree."""
+        """The config's per-architecture default network matches each class's own."""
 
         import inspect
 
         from attn_dft import SemilocalACFunctional
+        from attn_dft.bounded_mgga import BoundedMetaGGA
+        from attn_dft.checkpoints import DEFAULT_NETWORK, model_config
         from attn_dft.radial_hole import LocalRadialHoleTransport
 
         self.assertEqual((MODEL_CONFIG_DEFAULTS["hidden_dim"], MODEL_CONFIG_DEFAULTS["num_layers"]),
-                         (32, 2))
-        for cls in (SemilocalACFunctional, ACHARadialHoleFunctional, LocalRadialHoleTransport):
+                         (None, None))
+        for architecture, cls in (("bounded-mgga", BoundedMetaGGA),
+                                  ("semilocal-ac", SemilocalACFunctional),
+                                  ("hole", ACHARadialHoleFunctional),
+                                  ("hole", LocalRadialHoleTransport)):
+            config = model_config({"architecture": architecture})
+            self.assertEqual((config["hidden_dim"], config["num_layers"]),
+                             DEFAULT_NETWORK[architecture])
             signature = inspect.signature(cls.__init__).parameters
             self.assertEqual((signature["hidden_dim"].default, signature["num_layers"].default),
-                             (32, 2), cls.__name__)
+                             DEFAULT_NETWORK[architecture], cls.__name__)
 
     def test_gradient_coefficient_is_learnable_and_physical(self):
         untrained = ACHARadialHoleFunctional(

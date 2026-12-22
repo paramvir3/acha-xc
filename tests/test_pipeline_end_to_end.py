@@ -64,7 +64,9 @@ class PipelineTests(unittest.TestCase):
         cls.stage1_log = _run(
             "scripts/pretrain_exact_conditions.py", "--output", str(cls.stage1),
             "--epochs", "2", "--hidden-dim", "16", "--num-layers", "1",
-            "--n-radial", "24", "--report-every", "0")
+            "--n-radial", "24", "--report-every", "0", "--basis", "cc-pvdz",
+            "--grid-level", "1", "--fit-atoms", "He,Be", "--validation-atoms", "",
+            "--atomization-basis", "")
         cls.stage2_log = _run(
             "scripts/train_acha.py", "--dataset", str(cls.dataset),
             "--output", str(cls.stage2), "--init-checkpoint", str(cls.stage1),
@@ -90,8 +92,8 @@ class PipelineTests(unittest.TestCase):
     def test_every_stage_carries_the_production_architecture(self):
         for path in (self.stage1, self.stage2, self.stage3):
             checkpoint = torch.load(path, weights_only=True)
-            self.assertEqual(checkpoint["architecture"], "semilocal-ac", path.name)
-            self.assertEqual(checkpoint["model"], "SemilocalACFunctional", path.name)
+            self.assertEqual(checkpoint["architecture"], "bounded-mgga", path.name)
+            self.assertEqual(checkpoint["model"], "BoundedMetaGGA", path.name)
 
     def test_evaluation_reports_the_trained_weights(self):
         """The printed MAE must be the checkpoint's, not an untrained model's."""
