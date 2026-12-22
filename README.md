@@ -1,93 +1,121 @@
 # ACHA-XC
 
-A neural exchange-correlation functional for Kohn–Sham DFT, built from a
-constraint-exact model of the coupling-constant-averaged XC hole using only
-meta-GGA ingredients.
+A machine-learned meta-GGA exchange–correlation functional for Kohn–Sham DFT.
+Untrained, it is r²SCAN. Training can move it away from r²SCAN only within
+fixed bounds, so the uniform-gas limit, the gradient coefficients and the other
+conditions listed below hold for any network parameters.
 
-> **Status: research code.** A trainable functional core: no trained
-> parameters are released and no benchmark accuracy is claimed.
+> **Status: research code.** No trained parameters are released and no
+> benchmark accuracy is claimed. Only atoms have been fitted so far; molecules
+> stay at r²SCAN's level.
 
-## What is new
+## How it works
 
-- **Exact constraints as an output layer.** The XC hole is expanded in a
-  unit-charge radial basis, so the sum rule, Pauli on-top condition and cusp
-  are linear in the predicted coefficients. A closed-form null-space projection
-  imposes them exactly for any network output, and a smooth closed-form step
-  keeps the pair factor non-negative at the constraint nodes and at contact.
-- **Exact limits by construction, for any parameters.** These hold whatever the
-  weights:
-  - the uniform-gas limit;
-  - uniform and spin scaling of exchange, from spin-resolved channels;
-  - size consistency;
-  - the one-electron limit, through a null-space calibration direction.
-- **A learned adiabatic-connection field.** The network predicts a single
-  bounded field `Φ` between the model's own exchange and the strong-coupling
-  limit, anchored on correlation so the uniform-gas limit stays exact.
-- **Density attention measured in electrons.** Each grid cell is weighted by
-  the electrons it holds, so the block converges with the grid, is exactly
-  translation and rotation invariant, and depends on the density alone.
+The default functional, `bounded-mgga`, has 802 parameters in two small networks.
 
-Derivations and full architecture: [`docs/methods.tex`](docs/methods.tex)
-([PDF](docs/methods.pdf)).
+- **Exchange**, per spin. The network shifts r²SCAN's enhancement factor
+  between two walls: zero, and `U(s)`, the largest value a normalized exchange
+  hole allows when the density around the point is exponential. The
+  Lieb–Oxford bound then caps it at 1.758.
+- **Correlation.** The network multiplies r²SCAN's correlation energy density
+  by a factor between 1/e and e. It cannot take the total below the
+  strong-coupling limit where r²SCAN's correlation would not.
+- **Gates.** Both learned parts vanish to fourth order in the density gradient,
+  so the uniform gas and r²SCAN's second-order gradient coefficients are
+  untouched. The exchange part also vanishes where a single orbital carries the
+  density, as in H, He and H₂.
+
+It reads the density, its gradient and the kinetic energy density, and uses no
+exact exchange. Energy and potential take about 2.4 µs per grid point on one CPU
+thread, four times libxc's r²SCAN.
+
+Learning a correction to SCAN is not new.
+[Nagai et al.](https://arxiv.org/abs/2111.15593) multiply SCAN by networks, and
+[Dick and Fernandez-Serra](https://arxiv.org/abs/2106.04481) pre-train networks
+to reproduce it. What differs here, and all derivations, are in
+[`docs/methods.tex`](docs/methods.tex) ([PDF](docs/methods.pdf)).
 
 ## Install
 
 ```bash
 python -m pip install -e ".[pyscf]"      # PySCF needed for SCF and datasets
-python -m unittest discover -s tests     # 205 tests, ~40 s on a laptop CPU
+python -m unittest discover -s tests     # 262 tests, just over a minute on a laptop CPU
 ```
-
-Use `float64`; the model solves small, ill-conditioned linear systems per grid point.
 
 ## What is imposed
 
-Verified with randomized parameters, not only at initialization.
+Checked with random parameters, not only at initialization, by
+`tests/test_bounded_mgga.py` and `experiments/check_bounded_mgga.py`.
 
 | condition | status |
 | --- | --- |
-| uniform-gas (LSDA) limit, size consistency, vacuum | exact (`≤ 2e-16 Eh`) |
-| hole charge `−δ_σσ'`, same-spin on-top `−n_σ` | `≤ 1e-11` |
-| uniform and spin scaling of exchange, spin-label symmetry | `≤ 1.7e-16` rel. |
-| one-electron `E_xc[n_1s^Z] = −5Z/16`, `E_c = 0` | exact for any parameters |
-| pair-factor positivity, cusp, on-top `≤ 1`, local Lieb–Oxford | **model constraints**, not theorems |
-| fractional charge `E_xc[f·n_1s] = −f² 5Z/16` | **not satisfied** (semilocal `f^(4/3)`, ≤ 46 mEh) |
+| uniform-gas (LSDA) limit, size consistency, spin-label symmetry | exact to rounding (`≤ 2e-13` rel.) |
+| uniform and spin scaling of exchange | exact to rounding (`≤ 2e-13` rel.) |
+| second-order gradient coefficients of exchange and correlation | r²SCAN's, for any parameters |
+| one electron | `E_c = 0`; `E_x` is r²SCAN's (H atom to `1.5e-6 Eh`) |
+| exchange of two-electron singlets | r²SCAN's, so `F ≤ 1.174` |
+| `F_σ > 0`, `e_c ≤ 0`, finite `E_c` at high density | for any parameters |
+| wall `U(s)`, local Lieb–Oxford on exchange, strong-coupling floor | **model constraints**, not theorems |
+| `T_c ≥ 0` | **not imposed**; holds for r²SCAN and the trained models on ten test densities |
+| fractional charge and fractional spin | **not satisfied** (H atom: up to 46 and 50 mEh) |
 
-## Method in brief
+## Results so far
 
-- **Hole:** `C = C_prior + G·Π₀[ΔC_θ]`. `C_prior` reproduces LSDA, and the gate
-  `G` vanishes for the uniform gas.
-- **Adiabatic connection** (`SemilocalACFunctional`, default):
-  `e_xc = w_∞ + (w_0 − w_∞)·Φ` with a learned `Φ ∈ (0,1)`, between the model's
-  exchange `w_0` and the point-charge-plus strong-coupling limit `w_∞`.
-- **Nonlocal blocks** (optional, correlation only; neither yet beats `local`):
-  `density`, the electron-measured grid attention above, and `attf`, an
-  atom-centred block adapted from the AttF architecture of
-  [Kulaev et al. (AI4X 2026)](https://openreview.net/forum?id=mC818000qd).
-  Related work is discussed in [`docs/methods.tex`](docs/methods.tex).
+Stage 1 fits the exchange and correlation energies of atoms. Mean over three seeds:
+
+| | r²SCAN | after Stage 1 |
+| --- | --- | --- |
+| RMS error of `E_xc`, fitted species (He–Ar, H⁻, H₂) | 14.3 mEh | 5.3 mEh |
+| RMS error of `E_xc`, held-out cations (Li⁺–Ar⁺) | 18.1 mEh | 9.4 mEh |
+| mean change of atomization energy, held-out H₂O, N₂, C₂H₂ | 0 | 1.3 kcal/mol |
+
+These are errors on fixed densities. Stage 1 holds atomization energies near
+r²SCAN's; it does not improve them. That needs accurate reaction energies
+(Stage 2). Equations and full results:
+[`docs/stage1_reference_energies.md`](docs/stage1_reference_energies.md).
 
 ## Usage
 
 ```python
-import torch
 from pyscf import gto
-from attn_dft import SemilocalACFunctional, make_acha_uks
+from attn_dft import make_acha_uks
+from attn_dft.bounded_mgga import BoundedMetaGGA
 
-torch.set_default_dtype(torch.float64)
-model = SemilocalACFunctional(nonlocal_mode="local")   # 2 hidden layers of 32
+model = BoundedMetaGGA().double()                    # untrained: r2SCAN
+# from attn_dft.checkpoints import load_model
+# model, config = load_model("stage1.pt")            # trained (see below)
 
 mol = gto.M(atom="H 0 0 0; H 0 0 1.4", unit="Bohr", basis="def2-svp")
 energy = make_acha_uks(mol, model, grid_level=3).kernel()   # self-consistent
 ```
 
 The model can also be called directly on grid quantities (`rho_up`, `grad_rho_up`,
-`tau_up`, …, `quadrature_weights`); it returns `xc_energy`, `phi` and the
-exchange energy density.
+`tau_up`, …, `quadrature_weights`). It returns `xc_energy`, the exchange and
+correlation energy densities, r²SCAN's values of both, and the per-spin
+`exchange_enhancement`.
+
+- `model.float()` runs the functional in `float32`. A self-consistent run then
+  takes about 0.8 of the time, and its energy stays within 2 µEh of `float64`,
+  apart from C, O and F atoms, which scatter by 3 to 15 µEh in any precision.
+- For small molecules set `OMP_NUM_THREADS=2` before starting Python. The
+  functional gains nothing from more threads in an SCF, and on a busy ten-core
+  laptop the default was 2 to 15 times slower.
 
 ## Data and training
 
-Datasets hold frozen-density records (`base_energy` plus grid quantities, so
-`E_total = E_base + E_xc[n; θ]`) and reactions with reference energies. Build
-them from [MSR-ACC/TAE25](https://arxiv.org/abs/2506.14492) (CDLA-Permissive-2.0;
+Stage 1 builds its own atomic data and needs only PySCF: about two minutes for
+the densities the first time, then about four minutes of training on three
+threads.
+
+```bash
+PYTHONPATH=src python scripts/pretrain_exact_conditions.py --output stage1.pt \
+  --epochs 300 --seed 0 --case-cache stage1_cases.pt
+```
+
+Stages 2 and 3 train on reaction energies. Datasets hold frozen-density records
+(`base_energy` plus grid quantities, so `E_total = E_base + E_xc[n; θ]`) and
+reactions with reference energies. Build them from
+[MSR-ACC/TAE25](https://arxiv.org/abs/2506.14492) (CDLA-Permissive-2.0;
 downloaded on demand, not redistributed):
 
 ```bash
@@ -98,12 +126,13 @@ PYTHONPATH=src python scripts/build_pyscf_frozen_density_dataset.py \
   --index work/tae25/train_index.jsonl --output work/tae25/acha_tae25_train.pt
 ```
 
-Train in three stages, then evaluate on a held-out test set:
+Then train, and evaluate on a held-out test set. Both stages take the
+architecture from `--init-checkpoint`; without one, `train_acha.py` starts the
+older `semilocal-ac`.
 
 ```bash
-PYTHONPATH=src python scripts/pretrain_exact_conditions.py --output acha.pt     # analytic conditions
 PYTHONPATH=src python scripts/train_acha.py --dataset train.pt --validation-dataset valid.pt \
-  --init-checkpoint acha.pt --output acha-tae.pt                                 # fixed densities
+  --init-checkpoint stage1.pt --output acha-tae.pt                               # fixed densities
 PYTHONPATH=src python scripts/train_stage3_scf.py --dataset train.pt --validation-dataset valid.pt \
   --init-checkpoint acha-tae.pt.best --output acha-scf.pt                        # self-consistent
 PYTHONPATH=src python scripts/evaluate_acha.py --dataset test.pt --checkpoint acha-scf.pt
@@ -112,18 +141,34 @@ PYTHONPATH=src python scripts/evaluate_acha.py --dataset test.pt --checkpoint ac
 Checkpoints and datasets load with `weights_only=True`, which refuses files that
 would execute code; `--trust-checkpoint` overrides this for trusted files.
 
+## Earlier architectures
+
+`hole` (`ACHARadialHoleFunctional`) models the exchange–correlation hole, and
+`semilocal-ac` (`SemilocalACFunctional`) adds a learned adiabatic-connection
+field. Both still load and train, but are no longer the default: training hardly
+moves their exchange, and `semilocal-ac` costs seven times more and lets
+correlation diverge at high density. Their optional nonlocal blocks are
+`density`, an attention over grid cells weighted by the electrons they hold, and
+`attf`, adapted from the AttF architecture of
+[Kulaev et al. (AI4X 2026)](https://openreview.net/forum?id=mC818000qd). The
+appendices of [`docs/methods.tex`](docs/methods.tex) derive them and say why they
+were replaced.
+
 ## Limitations
 
-- Not trained or benchmarked; the ablations in `experiments/` use cc-pVDZ labels
-  and cannot rank functionals.
-- Semilocal delocalization error. The Hartree-potential endpoint
-  (`use_hartree_endpoint=True`) is exact only for at most one electron per spin.
-- No `−n/2r` exchange tail: the positivity bound now admits the exact hole,
-  but the bounded deviation and the Lieb–Oxford cap do not reach it.
-- The potential can be large at very low density.
-- Cost: about 10 µs per grid point for energy and potential (6 threads; 18 µs
-  on one) against 0.5 µs for libxc SCAN.
-- No dispersion; add D3(BJ) or VV10.
+- Trained functionals are not yet safe to use self-consistently. All three
+  Stage 1 functionals collapse for Li and Be⁺: where one spin is much sparser
+  than the other, the learned correlation gives it a very large potential. The
+  other 14 systems tested converge. The untrained functional is not affected.
+- Not trained on molecules, and no thermochemical benchmark has been run.
+- Semilocal, so delocalization error and static correlation remain. Expect
+  barrier heights and charge transfer at about r²SCAN's level.
+- No dispersion; add D4 or VV10, refitted to the trained functional.
+- Exchange of single-orbital densities is fixed at r²SCAN's, which is off by
+  2 to 7 mEh for He, H⁻ and H₂.
+- No `−n/2r` tail in the exchange energy density.
+- A self-consistent run on H₂O in def2-SVP takes about three times as long as
+  libxc's r²SCAN.
 
 Details: Limitations in [`docs/methods.tex`](docs/methods.tex) and
 [`CHANGELOG.md`](CHANGELOG.md).

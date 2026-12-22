@@ -31,6 +31,11 @@ class GridFunctionalDerivatives:
     v_grad_rho_down: torch.Tensor
     v_tau_up: torch.Tensor
     v_tau_down: torch.Tensor
+    #: The two parts of ``total_xc_energy`` for a model that reports them: the
+    #: energy density at every grid point, and the dispersion energy, which is
+    #: not a grid sum.  They let a caller sum the energy in higher precision.
+    xc_energy_density: torch.Tensor | None = None
+    dispersion_energy: torch.Tensor | None = None
 
 
 def model_accepts_input(model: torch.nn.Module, name: str) -> bool:
@@ -136,8 +141,10 @@ def grid_functional_derivatives(
     # NWChem-pruned grids use Lebedev rules with negative weights at levels 2-3,
     # and discarding those points biased every integral (H2O integrated to
     # 10.10 electrons on a level-3 grid).  Only an exactly zero weight is
-    # unusable, because the potential below is the gradient divided by w.
-    if torch.any(quadrature_weights == 0.0):
+    # unusable, because the potential below is the gradient divided by w.  The
+    # test is made in the working precision, where a tiny weight can round to 0.
+    weights = _as_float_tensor(quadrature_weights, rho_up)
+    if torch.any(weights == 0.0):
         raise ValueError("functional derivatives require nonzero quadrature weights")
     rho_up_var = _clone_with_grad(rho_up)
     rho_down_var = _clone_with_grad(rho_down)
@@ -145,7 +152,6 @@ def grid_functional_derivatives(
     grad_down_var = _clone_with_grad(grad_rho_down)
     tau_up_var = _clone_with_grad(tau_up)
     tau_down_var = _clone_with_grad(tau_down)
-    weights = _as_float_tensor(quadrature_weights, rho_up_var)
     inputs = dict(
         rho_up=rho_up_var,
         rho_down=rho_down_var,
@@ -195,6 +201,8 @@ def grid_functional_derivatives(
         v_grad_rho_down=gradients[3] / weight_1d.unsqueeze(-1),
         v_tau_up=gradients[4] / weight_1d,
         v_tau_down=gradients[5] / weight_1d,
+        xc_energy_density=getattr(output, "xc_energy_density", None),
+        dispersion_energy=getattr(output, "dispersion_energy", None),
     )
 
 
@@ -222,6 +230,7 @@ def _blocked_functional_derivatives(
     total = None
     differentiated = None
     fields: list[list[torch.Tensor]] = [[] for _ in range(6)]
+    densities: list[torch.Tensor | None] = []
     for start in range(0, rho_up.shape[0], block_size):
         block = slice(start, start + block_size)
         # No atoms: the dispersion term is not a grid sum and is added once
@@ -251,7 +260,10 @@ def _blocked_functional_derivatives(
              part.v_grad_rho_down, part.v_tau_up, part.v_tau_down),
         ):
             store.append(value if create_graph else value.detach())
+        density = part.xc_energy_density
+        densities.append(density if create_graph or density is None else density.detach())
     dispersion = getattr(model, "dispersion", None)
+    extra = None
     if dispersion is not None and atom_positions is not None and atomic_numbers is not None:
         like = total
         extra = dispersion(
@@ -270,4 +282,6 @@ def _blocked_functional_derivatives(
         v_grad_rho_down=v[3],
         v_tau_up=v[4],
         v_tau_down=v[5],
+        xc_energy_density=None if densities[0] is None else torch.cat(densities, dim=0),
+        dispersion_energy=extra,
     )

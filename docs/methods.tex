@@ -11,41 +11,42 @@
 \newcommand{\uu}{\mathbf u}
 \newcommand{\dd}{\mathrm{d}}
 \newcommand{\CC}{\bm C}
+\newcommand{\rtscan}{r$^2$SCAN}
 
 \begin{document}
 
-\title{ACHA-XC: a machine-learned exchange--correlation functional built from a
-constraint-exact local exchange--correlation hole}
+\title{ACHA-XC: a machine-learned meta-GGA exchange--correlation functional
+with bounded deviations from r$^2$SCAN}
 
 \author{Paramvir Ahlawat}
 
 \date{\today}
 
 \begin{abstract}
-We describe a machine-learned exchange--correlation (XC) functional built from
-meta-GGA ingredients, with cost linear in the grid, whose learned object is the coupling-constant-averaged XC
-\emph{hole}, written in relative coordinates and expanded in a fixed radial
-basis whose every element carries unit charge. In this representation the
-exact conditions on the hole --- its charge, the Pauli on-top condition, the
-electron--electron cusp, and a local non-negativity condition on the pair
-factor --- become \emph{pointwise linear} conditions on a small coefficient
-vector. Equalities are imposed exactly by a closed-form affine projection and
-inequalities, at a set of sample nodes, by a smooth closed-form step, so a
-neural network can shape the hole freely without violating them. The interaction integral over the
-interelectronic distance is analytic, so no pair quadrature is needed and the
-cost is $O(N_g)$ in the number of grid points. The exchange limit of this hole
-is the upper endpoint of a local adiabatic-connection interpolation whose lower
-endpoint is the point-charge-plus model of the strictly-correlated-electron
-limit, and the production functional learns the interpolation field between
-them. For every value of the network parameters the functional reproduces the
-uniform electron gas, is size consistent, satisfies the uniform-scaling and
-spin-scaling relations of exchange, is invariant under a spin-label swap,
-satisfies a local Lieb--Oxford cap, and is exact for every hydrogenic
-one-electron density; the residuals of all of these are tabulated, and the
-conditions that are model choices rather than theorems are identified as
-such. It
-is not exact for fractional charge, which no semilocal functional can be, and
-it has not been trained on a production dataset, so no accuracy claim is made.
+We describe a machine-learned meta-generalized-gradient exchange--correlation
+functional whose untrained form is \rtscan{} and whose learned deviations from
+it are bounded. Two small neural networks, with $802$ parameters in total,
+modify \rtscan's exchange enhancement factor in each spin channel and its
+correlation energy density. Exchange is shifted on a logistic scale between
+zero and an upper wall $U(s)$, set by the deepest normalized exchange hole that
+the Cauchy--Schwarz inequality allows for a locally exponential density, and is
+then capped by the Lieb--Oxford bound. Correlation is multiplied by a factor
+between $1/e$ and $e$ and held above a strong-coupling floor. Gates that vanish
+to fourth order in the density gradient preserve the uniform-gas limit and the
+second-order gradient coefficients; a second switch preserves \rtscan's exchange
+where one orbital carries the spin density. These conditions, together with the
+uniform and spin scaling of exchange, size consistency and the absence of
+one-electron correlation, hold for every value of the parameters. We tabulate
+the measured residuals and separate theorems from model constraints. The
+functional uses no exact exchange and costs about four times libxc's \rtscan{}
+per grid point. Fitted to the exchange and correlation energies of light atoms,
+with a penalty that holds atomization energies near \rtscan's, it lowers the
+root-mean-square error of $E_{\rm xc}$ for sixteen cations left out of the fit
+from $18.1$ to $9.4$~m$E_h$ at fixed density. Used self-consistently, the fitted
+functional still fails for Li and Be$^+$. It has not been trained on molecular
+reference data, and we claim no thermochemical accuracy. Like other semilocal
+functionals it violates the fractional-charge and fractional-spin conditions. The
+appendices describe two earlier architectures and explain why they were replaced.
 \end{abstract}
 
 \maketitle
@@ -53,17 +54,887 @@ it has not been trained on a production dataset, so no accuracy claim is made.
 \section{Introduction}
 \label{sec:intro}
 
+Meta-generalized-gradient approximations such as SCAN~\cite{SCAN2015} and
+\rtscan~\cite{r2SCAN2020} are built to satisfy the exact conditions that a
+functional of the density, its gradient and the kinetic energy density can
+satisfy. They are accurate for their cost. With the D4 dispersion correction,
+\rtscan{} has a weighted mean absolute deviation of $7.5$~kcal/mol over the
+GMTKN55 database~\cite{GMTKN55}, against $8.6$~kcal/mol for
+SCAN~\cite{Ehlert2021}. A machine-learned functional at the same level should
+start from that knowledge instead of learning it again.
+
+This paper describes such a functional. Untrained, it is \rtscan. Two small
+neural networks, with $802$ parameters in total, modify the exchange enhancement
+factor of each spin channel and the correlation energy density. The form of each
+modification is chosen so that the conditions of Table~\ref{tab:conditions} hold
+for every value of the parameters, and so that the modification is bounded:
+exchange stays between zero and an upper wall derived from the exchange hole,
+and correlation stays within a factor $e$ of \rtscan's. No exact exchange is
+used, so the cost scales like that of any other meta-GGA.
+
+\paragraph*{Relation to prior work.} Starting a learned functional from an
+existing one is not new. Nagai, Akashi and Sugino~\cite{Nagai2022} multiply
+SCAN's exchange and correlation by networks that equal one when their weights
+vanish, and impose asymptotic limits by interpolation. Dick and
+Fernandez-Serra~\cite{Dick2021} learn separate exchange and correlation
+enhancement factors over the uniform gas, squash them into fixed intervals
+($[0,1.174]$ for exchange), and pre-train them to SCAN before optimizing through
+the self-consistent loop. Pokharel \emph{et al.}~\cite{Pokharel2022} use exact
+constraints and appropriate norms to train a network that reproduces SCAN
+without the kinetic energy density. The present functional differs in five
+respects:
+\begin{itemize}
+\item the anchor is \rtscan{} itself, which the untrained model reproduces to
+  rounding;
+\item exchange is bounded by a wall that depends on the reduced gradient and
+  follows from the exchange hole;
+\item the gates vanish to fourth order in the gradient, so the second-order
+  gradient coefficients are kept, not only the uniform gas;
+\item exchange of single-orbital densities is kept as \rtscan's;
+\item correlation is bounded on both sides and has a strong-coupling floor.
+\end{itemize}
+
+Several functionals trained on larger data use information that a semilocal
+functional does not have. DM21~\cite{DM21} is a hybrid trained on
+fractional-charge and fractional-spin conditions. Skala~\cite{Skala2025} passes
+messages between grid points through coarse points at the nuclei.
+CIDER~\cite{CIDER2021} builds scale-covariant nonlocal density features. A
+semilocal functional should not be expected to match them for properties
+governed by delocalization error.
+
+Section~\ref{sec:anchor} defines the variables and the anchor.
+Sections~\ref{sec:exchange} and~\ref{sec:correlation} construct exchange and
+correlation, and Sec.~\ref{sec:conditions} collects the exact conditions.
+Sections~\ref{sec:network}--\ref{sec:cost} cover the networks, training,
+verification and cost, and Sec.~\ref{sec:limitations} the limitations.
+Appendix~\ref{app:replaced} explains why two earlier architectures were
+replaced, and Appendices~\ref{app:hole}--\ref{app:practice} describe them.
+
+\section{Variables and anchor}
+\label{sec:anchor}
+
+For each spin $\sigma$ let $n_\sigma$ be the density,
+$\tau_\sigma=\tfrac12\sum_pf_{p\sigma}\abs{\nabla\psi_{p\sigma}}^2$ the kinetic
+energy density and $k_{F\sigma}=(6\pi^2n_\sigma)^{1/3}$. Exchange uses
+\begin{equation}
+  s_\sigma=\frac{\abs{\nabla n_\sigma}}{2k_{F\sigma}n_\sigma},\qquad
+  \alpha_\sigma=\frac{\tau_\sigma-\abs{\nabla n_\sigma}^2/(8n_\sigma)}
+  {\tfrac{3}{10}(6\pi^2)^{2/3}n_\sigma^{5/3}} .
+  \label{eq:spin_variables}
+\end{equation}
+These are the usual $s$ and $\alpha$ of the spin-unpolarized density
+$2n_\sigma$. The indicator $\alpha_\sigma$ is zero where a single orbital carries
+the spin density and one for the uniform gas.
+
+Correlation uses the total density $n=n_\uparrow+n_\downarrow$ through
+$r_s=(3/4\pi n)^{1/3}$, $\zeta=(n_\uparrow-n_\downarrow)/n$ and
+\begin{equation}
+  s=\frac{\abs{\nabla n}}{2(3\pi^2)^{1/3}n^{4/3}},\qquad
+  \alpha=\frac{\tau-\abs{\nabla n}^2/(8n)}
+  {\tfrac{3}{10}(3\pi^2)^{2/3}n^{5/3}d_s(\zeta)},
+  \label{eq:total_variables}
+\end{equation}
+with $\tau=\tau_\uparrow+\tau_\downarrow$ and
+$d_s=\tfrac12[(1+\zeta)^{5/3}+(1-\zeta)^{5/3}]$.
+
+\emph{Exchange of the anchor.} Exchange decomposes over
+spin~\cite{OliverPerdew1979}, so it is written with one enhancement factor per
+channel,
+\begin{equation}
+\begin{split}
+  E_x&=\sum_\sigma\int e_x^{\rm S}(n_\sigma)\,F_\sigma\,\dd\rr,\\
+  e_x^{\rm S}(n_\sigma)&=-\frac34\Big(\frac6\pi\Big)^{1/3}n_\sigma^{4/3},
+\end{split}
+  \label{eq:exchange_form}
+\end{equation}
+where $e_x^{\rm S}$ is Slater exchange of a fully polarized density. The
+enhancement factor of \rtscan{} is~\cite{r2SCAN2020}
+\begin{gather}
+  F^{\rm r2}(s,\alpha)
+  =\big[h_x^1+f_x(\bar\alpha)\,(h_x^0-h_x^1)\big]\,g_x(s),
+  \label{eq:r2scan_exchange}\\
+  h_x^1=1+k_1-\frac{k_1^2}{k_1+x},\qquad
+  x=\big(C_\eta C_{2x}\,e^{-s^4/d^4}+\mu\big)s^2,
+  \nonumber\\
+  g_x=1-\exp\!\big(-4.9479\,s^{-1/2}\big),\qquad
+  \bar\alpha=\frac{\alpha}{1+\tfrac53\eta s^2},
+  \nonumber
+\end{gather}
+with $h_x^0=1.174$, $\mu=10/81$, $k_1=0.065$, $d=0.361$, $\eta=10^{-3}$,
+$C_\eta=20/27+5\eta/3$ and $C_{2x}=f_x'(1)(h_x^0-1)$. The function $f_x$ falls
+from $1$ at $\bar\alpha=0$ through $0$ at $\bar\alpha=1$.
+
+\emph{Correlation of the anchor.} The correlation energy per electron,
+\begin{equation}
+  \varepsilon_c^{\rm r2}=\varepsilon_c^1
+  +f_c(\bar\alpha)\,(\varepsilon_c^0-\varepsilon_c^1),
+  \label{eq:r2scan_correlation}
+\end{equation}
+interpolates between a gradient-corrected Perdew--Wang form $\varepsilon_c^1$
+\cite{PW1992} and a single-orbital limit $\varepsilon_c^0$, which vanishes for
+full spin polarization. We use the published expressions~\cite{r2SCAN2020}.
+Three constants carry the digits of libxc~\cite{Lehtola2018} instead of the
+paper's, so that the two implementations can be compared to rounding
+(Sec.~\ref{sec:verification}).
+
+\section{Exchange}
+\label{sec:exchange}
+
+\subsection{The deepest exchange hole}
+\label{sec:deepest_hole}
+
+For a single determinant with density matrix
+$\gamma_\sigma(\rr,\rr')=\sum_p\psi_{p\sigma}(\rr)\psi_{p\sigma}^*(\rr')$, the
+exchange hole and the exchange energy density are
+\begin{align}
+  h_x^\sigma(\rr,\rr')&=-\frac{\abs{\gamma_\sigma(\rr,\rr')}^2}{n_\sigma(\rr)},
+  \label{eq:exchange_hole}\\
+  e_x^\sigma(\rr)&=\frac{n_\sigma(\rr)}{2}
+  \int\frac{h_x^\sigma(\rr,\rr+\uu)}{u}\,\dd\uu .
+  \label{eq:exchange_gauge}
+\end{align}
+The hole is non-positive. By the Cauchy--Schwarz inequality,
+$\abs{\gamma_\sigma(\rr,\rr')}^2\le n_\sigma(\rr)\,n_\sigma(\rr')$, so it is
+nowhere deeper than the density it is dug from. It removes one electron:
+\begin{equation}
+  -n_\sigma(\rr')\le h_x^\sigma(\rr,\rr')\le0,\qquad
+  \int h_x^\sigma(\rr,\rr')\,\dd\rr'=-1 .
+  \label{eq:hole_limits}
+\end{equation}
+
+Which hole gives the lowest energy? The Coulomb weight $1/u$ falls with
+distance, so the hole should be as deep as allowed close to the electron:
+$h_x^\sigma=-n_\sigma(\rr+\uu)$ for $u<R$ and zero beyond, with $R$ set by the
+normalization. This is the bathtub principle~\cite{LiebLoss}. Only the spherical
+average $\bar n_\sigma(\rr,u)$ of the spin density around $\rr$ enters:
+\begin{gather}
+  e_x^\sigma(\rr)\;\ge\;
+  -2\pi\,n_\sigma(\rr)\int_0^Ru\,\bar n_\sigma(\rr,u)\,\dd u,
+  \label{eq:bathtub}\\
+  4\pi\int_0^Ru^2\,\bar n_\sigma(\rr,u)\,\dd u=1 .
+  \nonumber
+\end{gather}
+
+Equation~\eqref{eq:bathtub} is rigorous, but it needs the density around $\rr$.
+A semilocal functional knows only $n_\sigma$ and $\nabla n_\sigma$ at $\rr$. We
+therefore replace the density by the exponential that has the same value and the
+same logarithmic gradient,
+$n_\sigma(\rr+\uu)\approx n_\sigma(\rr)\,
+\exp[\uu\cdot\nabla n_\sigma(\rr)/n_\sigma(\rr)]$. Its spherical average is
+\begin{equation}
+  \bar n_\sigma(u)=n_\sigma\,\frac{\sinh bu}{bu},\qquad
+  b=\frac{\abs{\nabla n_\sigma}}{n_\sigma}=2k_{F\sigma}s_\sigma .
+  \label{eq:exponential_average}
+\end{equation}
+Both integrals are now elementary:
+\begin{align*}
+  4\pi\int_0^Ru^2\bar n_\sigma\,\dd u
+  &=\frac{4\pi n_\sigma}{b^2}\Big(R\cosh bR-\frac{\sinh bR}{b}\Big),\\
+  -2\pi n_\sigma\int_0^Ru\,\bar n_\sigma\,\dd u
+  &=-\frac{2\pi n_\sigma^2}{b^2}\,\big(\cosh bR-1\big).
+\end{align*}
+Dividing the energy by
+$e_x^{\rm S}(n_\sigma)=-(3/4\pi)\,k_{F\sigma}n_\sigma$ and writing $a=2s_\sigma$
+and $X=k_{F\sigma}R$ gives the upper wall
+\begin{equation}
+  \boxed{\;
+  \begin{aligned}
+  U(s_\sigma)&=\frac49\,\frac{\cosh aX-1}{a^2},\\
+  \frac{3\pi}{2}&=\frac1{a^2}\Big(X\cosh aX-\frac{\sinh aX}{a}\Big)
+  \end{aligned}\;}
+  \label{eq:wall}
+\end{equation}
+It rises from $U(0)=\tfrac29(9\pi/2)^{2/3}=1.2993$, the value for a uniform
+density, through $U(1)=1.610$ to $U(2)=2.060$. The code evaluates $U$ as a ratio
+of two cubic polynomials in $s^2/(1+s^2)$. For $s\le4$ this fit lies above the
+root of Eq.~\eqref{eq:wall} by a relative $10^{-6}$ to $2.2\times10^{-4}$, never
+below it.
+
+\subsection{How far the wall can be trusted}
+\label{sec:wall_test}
+
+Equation~\eqref{eq:bathtub} is a theorem. Equation~\eqref{eq:wall} is not,
+because a real density is not exponential around every point. We tested it
+against exact exchange. For Hartree--Fock densities of H$^-$, He, H$_2$, N, Ne,
+Ar, N$_2$, O$_2$, F$_2$ and H$_2$O we evaluated Eq.~\eqref{eq:exchange_gauge}
+from the orbitals at every grid point and divided by $e_x^{\rm S}$. Wherever
+$n_\sigma>10^{-6}\,a_0^{-3}$ the exact enhancement stays below $U$. The largest
+ratio is $0.92$, in H$^-$. It is $0.88$ at the bond midpoint of F$_2$, where the
+gradient vanishes and the model density is constant.
+
+In an exponential tail the wall becomes tight. For large $bR$,
+Eq.~\eqref{eq:wall} gives $e_x^{\rm S}U\to-\tfrac12n_\sigma/(R-1/b)$ with
+$R/r\to1$, which is the exact decay $-n_\sigma/2r$. For the exact hydrogen
+density the ratio rises from $0.58$ at the nucleus through $0.86$ at $8\,a_0$ and
+tends to one from below. Calculations in a Gaussian basis do exceed the wall far
+out, by up to $1.3$ for He in aug-cc-pVQZ. That is an artifact: a Gaussian tail
+decays with the wrong exponent, and the affected region moves outward as the
+basis grows.
+
+\subsection{The learned enhancement factor}
+\label{sec:learned_exchange}
+
+The network shifts \rtscan{} on a logistic scale between the two walls. With
+$\operatorname{sig}(x)=1/(1+e^{-x})$ and $\operatorname{logit}$ its inverse,
+\begin{equation}
+\begin{split}
+  F&=U\operatorname{sig}\!\Big(\operatorname{logit}\frac{F^{\rm r2}}{U}
+  +\delta\Big)\\
+  &=\frac{F^{\rm r2}}{1+\big(1-F^{\rm r2}/U\big)\big(e^{-\delta}-1\big)} .
+\end{split}
+  \label{eq:learned_exchange}
+\end{equation}
+The logit is always defined, because $F^{\rm r2}\le1.174<U(0)\le U$. The code
+uses the second form, which returns $F^{\rm r2}$ to the last bit when
+$\delta=0$. For any $\delta$,
+\begin{equation}
+  0<F_\sigma<U(s_\sigma).
+  \label{eq:exchange_walls}
+\end{equation}
+
+The shift is a network $N_x$ (Sec.~\ref{sec:network}) times two factors,
+\begin{gather}
+  \delta_\sigma=G(s_\sigma,\alpha_\sigma)\,w(\alpha_\sigma)\,
+  N_x(s_\sigma,\alpha_\sigma),
+  \label{eq:exchange_shift}\\
+  G(s,\alpha)=1-\exp\!\big\{-4\,[s^4+(\alpha-1)^2]\big\},
+  \label{eq:fourth_order_gate}\\
+  w(\alpha)=\frac{\alpha^2}{\alpha^2+0.3^2}.
+  \label{eq:single_orbital_switch}
+\end{gather}
+A soft limit, $\delta\to20\tanh(\delta/20)$, keeps $e^{-\delta}$ finite in
+single precision and lies far outside any useful value.
+
+\emph{The gate keeps the gradient expansion.} In a slowly varying density
+$\alpha_\sigma-1$ is of second order in the gradients. Hence $G$, and with it
+$F-F^{\rm r2}$, is of fourth order. The uniform-gas limit and the second-order
+coefficient $\mu=10/81$ are \rtscan's for every parameter value.
+
+\emph{The switch keeps single-orbital exchange.} Where one orbital carries the
+spin density, $\alpha_\sigma=0$ and $F=1.174\,g_x(s)$. The hydrogen atom, to
+which the constant in $g_x$ was fitted~\cite{SCAN2015}, stays correct. Two-electron
+singlets keep $F\le1.174$, which is a rigorous bound for them~\cite{Perdew2014}.
+The price is that \rtscan's errors for such densities cannot be trained away.
+They are $-4.8$, $-6.8$ and $-2.2$~m$E_h$ for He, H$^-$ and H$_2$.
+
+\subsection{The Lieb--Oxford cap}
+\label{sec:cap}
+
+The Lieb--Oxford inequality $E_{\rm xc}\ge-C\int n^{4/3}$~\cite{LiebOxford1981},
+with the constant of Chan and Handy~\cite{ChanHandy1999} and applied pointwise to
+one spin channel, reads
+\begin{equation}
+  F_\sigma\le F_{\max}=2.215\times2^{-1/3}=1.758 .
+  \label{eq:exchange_cap}
+\end{equation}
+Since $\sum_\sigma n_\sigma^{4/3}\le n^{4/3}$, the bound per channel implies the
+bound for the total exchange. It is imposed smoothly: $F$ is unchanged up to
+$F_0=1.8\times2^{-1/3}=1.429$, and above that
+$F\to F_0+\Delta\tanh[(F-F_0)/\Delta]$ with $\Delta=F_{\max}-F_0$. \rtscan{} never
+reaches $F_0$, so the cap leaves the anchor alone. It lies below the wall $U$ for
+$s_\sigma>1.33$.
+
+The theorem bounds the integrated energy. Imposed pointwise it is a design
+choice, as in PBE~\cite{PBE1996} and SCAN~\cite{SCAN2015}. The exact energy density of
+Eq.~\eqref{eq:exchange_gauge} exceeds $F_{\max}$ in every density tail. That
+region holds $0.1$--$0.6\%$ of the exchange energy of the seven systems of
+Sec.~\ref{sec:wall_test} with more than two electrons, and $4$--$6\%$ for H$^-$,
+He and H$_2$. The cap acts on exchange only and does not bound
+$e_x+e_c$.
+
+\section{Correlation}
+\label{sec:correlation}
+
+\subsection{A bounded factor}
+
+The learned correlation energy density is \rtscan's times a bounded factor,
+\begin{equation}
+  e_c^\theta=n\,\varepsilon_c^{\rm r2}(r_s,\zeta,s,\alpha)\,
+  \exp\!\big[G(s,\alpha)\tanh N_c\big],
+  \label{eq:learned_correlation}
+\end{equation}
+with the gate of Eq.~\eqref{eq:fourth_order_gate} at the total-density $s$ and
+$\alpha$. The factor lies between $e^{-1}$ and $e$. With
+$m_\sigma=s_\sigma^2/(1+s_\sigma^2)$ and
+$q_\sigma=(1-\alpha_\sigma)/(1+\alpha_\sigma)$, the network $N_c$ reads ten
+features,
+\begin{gather}
+  \zeta^2,\quad \frac{s^2}{1+s^2},\quad \frac{1-\alpha}{1+\alpha},\quad
+  \frac{r_s}{1+r_s},
+  \nonumber\\
+  m_\uparrow+m_\downarrow,\quad \zeta(m_\uparrow-m_\downarrow),\quad
+  (m_\uparrow-m_\downarrow)^2,
+  \label{eq:correlation_features}\\
+  q_\uparrow+q_\downarrow,\quad \zeta(q_\uparrow-q_\downarrow),\quad
+  (q_\uparrow-q_\downarrow)^2 .
+  \nonumber
+\end{gather}
+Each is bounded and unchanged when the spins are exchanged, so one evaluation per
+point gives a spin-symmetric energy.
+
+\rtscan{} correlation satisfies several conditions that survive multiplication by
+a bounded positive factor:
+\begin{itemize}
+\item $e_c\le0$ everywhere.
+\item A one-electron density has no correlation, because
+  $\varepsilon_c^{\rm r2}=0$ at $\alpha=0$, $\abs\zeta=1$.
+\item Under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$ the correlation energy tends to a
+  finite constant as $\gamma\to\infty$~\cite{Levy1991,GorlingLevy1993}, and it is
+  linear in $\gamma$ as $\gamma\to0$. For He, \rtscan{} goes from $-37.9$ at
+  $\gamma=1$ to $-46.3$~m$E_h$ at $\gamma=10^4$. The trained models of
+  Sec.~\ref{sec:training} go from $-43$ to $-60$, and ten random parameter sets
+  end between $-17$ and $-125$~m$E_h$.
+\end{itemize}
+The gate again keeps the uniform gas and the second-order gradient coefficient
+for every parameter value.
+
+\subsection{The strong-coupling floor}
+\label{sec:floor}
+
+At low density a factor as large as $e$ could push $e_{\rm xc}$ below any
+physical limit. The learned part is therefore not allowed below the energy
+density of the Wigner crystal,
+\begin{equation}
+  w_\infty=-0.89593\,\frac{n}{r_s}=-1.444\,n^{4/3},
+  \label{eq:wigner_floor}
+\end{equation}
+unless \rtscan's own correlation is already there:
+\begin{equation}
+  e_{\rm xc}\ge\min\!\big(w_\infty,\;e_x+n\varepsilon_c^{\rm r2}\big).
+  \label{eq:floor}
+\end{equation}
+To impose this, let $\Delta_\infty=e_x+n\varepsilon_c^{\rm r2}-w_\infty$ be the room
+above the floor. Where the network lowers the correlation energy density by
+$\Delta_c>0$, that amount is replaced by $\Delta_\infty\,B(\Delta_c/\Delta_\infty)$,
+with $B(x)=x$ up to $0.8$ and $B(x)=0.8+0.2\tanh[(x-0.8)/0.2]$ above. Where
+$\Delta_\infty\le0$ it is set to zero.
+
+The floor is a model, stronger than any proven bound: the best proven
+Lieb--Oxford constant is $1.58$~\cite{LewinLiebSeiringer2022}, not $1.444$. It is
+not imposed on \rtscan, which falls below $w_\infty$ for about $1\%$ of random
+points with $100<r_s<1000$ and for none at higher density. On the ten densities
+of Sec.~\ref{sec:wall_test} it never does.
+
+\section{Exact conditions}
+\label{sec:conditions}
+
+Table~\ref{tab:conditions} lists the conditions, why each holds, and what was
+measured. The measurements use the untrained model, ten random parameter sets
+and three trained ones. A random set adds unit normal noise to every weight, about
+four times the change that training makes. The conditions are claimed for every
+parameter value, so random parameters are the test.
+
+\begin{table*}[tb]
+\caption{\label{tab:conditions}Exact conditions and model constraints. The last
+column is the worst case over the untrained model, ten random parameter sets and
+three trained models (\texttt{experiments/check\_bounded\_mgga.py}).}
+\begin{ruledtabular}
+\begin{tabular}{lll}
+condition & reason & measured \\
+\hline
+\multicolumn{3}{l}{\emph{Hold for every parameter value}}\\
+uniform gas: Slater exchange, Perdew--Wang correlation & $G=0$
+  & $2\times10^{-13}$ rel. \\
+gradient expansion to second order: \rtscan's $\mu$ and $\beta$ & $G=O(\nabla^4)$
+  & learned part $\propto s^{4.00}$ \\
+spin scaling of exchange & form of Eq.~\eqref{eq:exchange_form} & $0$ \\
+uniform scaling, $E_x[n_\gamma]=\gamma E_x[n]$ & $F_\sigma$ depends on
+  $s_\sigma,\alpha_\sigma$ only & $1.4\times10^{-13}$ rel. \\
+symmetry under exchange of the spins & features of
+  Eq.~\eqref{eq:correlation_features} & $0$ \\
+size consistency & semilocal form & $3\times10^{-16}$ rel. \\
+one electron: $E_c=0$ & $\varepsilon_c^{\rm r2}=0$ & $8\times10^{-19}\,E_h$ \\
+one electron: $E_x=-5Z/16$ & \rtscan's, $w(0)=0$
+  & $1.5\times10^{-6}\,Z\,E_h$ \\
+two-electron singlets: $F\le1.174$ & \rtscan's, $w(0)=0$ & $1.174$ \\
+$F_\sigma>0$ and $e_c\le0$ & Eqs.~\eqref{eq:learned_exchange},
+  \eqref{eq:learned_correlation} & $F_\sigma\ge0.0037$, $e_c<0$ \\
+finite $E_c[n_\gamma]$ as $\gamma\to\infty$ & bounded factor
+  & He, $\gamma=10^4$: $\ge-126$~m$E_h$ \\
+\multicolumn{3}{l}{\emph{Model constraints, imposed pointwise}}\\
+exchange wall $F_\sigma\le U(s_\sigma)$ & Eq.~\eqref{eq:learned_exchange}
+  & $F_\sigma/U\le1.000$ \\
+local Lieb--Oxford bound on exchange, $F_\sigma\le1.758$ &
+  Eq.~\eqref{eq:exchange_cap} & $F_\sigma\le1.757$ \\
+strong-coupling floor, Eq.~\eqref{eq:floor} & bent learned part
+  & violated by $\le3\times10^{-16}$ rel. \\
+\multicolumn{3}{l}{\emph{Not imposed}}\\
+$T_c\ge0$ & & $1$ violation in $200$ random tests \\
+monotonic decrease of $W_\lambda$ & & not tested \\
+\multicolumn{3}{l}{\emph{Not satisfied}}\\
+fractional charge, H & semilocal form & up to $-46$~m$E_h$ \\
+fractional spin, H & semilocal form & $+50$~m$E_h$ \\
+$e_x\to-n/2r$ in density tails & cap, Eq.~\eqref{eq:exchange_cap} & \\
+\end{tabular}
+\end{ruledtabular}
+\end{table*}
+
+One more limit follows from the bounded shift. As $s_\sigma\to\infty$,
+$F^{\rm r2}$ falls as $s_\sigma^{-1/2}$, which keeps the exchange energy per
+electron finite when a density is squeezed into two
+dimensions~\cite{Perdew2014,SCAN2015}. Equation~\eqref{eq:learned_exchange} then
+gives $F\to F^{\rm r2}e^{\delta}$, so the learned functional keeps the power and
+changes only the prefactor.
+
+\emph{What the conditions do not do.} They do not make the functional accurate.
+The ten random sets shift the exchange energy of Ne by $-3.0$ to $+6.4\,E_h$ and
+its correlation energy by $-0.42$ to $+0.11\,E_h$, with every condition of the
+table satisfied. The walls are wide, and training has to do the rest. The trained
+models use little of that freedom: over the ten test densities $F_\sigma$ stays
+within $4\%$ of \rtscan's, and the correlation factor between $0.84$ and $1.26$.
+
+\subsection{The sign of the kinetic correlation energy}
+
+The kinetic part of the correlation energy,
+\begin{equation}
+  T_c[n]=-E_c[n]+\frac{\dd E_c[n_\gamma]}{\dd\gamma}\bigg|_{\gamma=1},
+  \label{eq:tc}
+\end{equation}
+must not be negative~\cite{LevyPerdew1985}. The correlation factor depends on
+$r_s$, so it could violate this. For \rtscan{} and the trained models $T_c$ is
+positive on all ten test densities. Of $100$ random sets, none gives a negative
+$T_c$ for He and one does for H$^-$ ($-14$~m$E_h$). The condition should be
+monitored in training.
+
+\subsection{Fractional charge and fractional spin}
+\label{sec:fractional}
+
+For a fraction $f$ of an electron in a hydrogenic orbital, the exact energy is
+linear in $f$, which requires $E_{\rm xc}=-\tfrac{5Z}{16}f^2$~\cite{PPLB1982}. A
+semilocal functional gives close to $-\tfrac{5Z}{16}f^{4/3}$, because the
+exchange energy density scales as $n_\sigma^{4/3}$ (App.~\ref{sec:fractional_charge}).
+For H the error reaches $-45.8$~m$E_h$ at $f=0.55$. This is delocalization error.
+
+Dividing the electron of H between the two spins should leave
+$E_{\rm xc}=-5/16\,E_h$ unchanged~\cite{CohenMoriYang2008}. With half an electron
+of each spin \rtscan{} is $49.6$~m$E_h$ too high and the trained models $47.8$
+to $47.9$. The network cannot remove this error without damaging two-electron
+singlets, which have the same semilocal variables (App.~\ref{app:limitations}).
+
+\section{Network and numerics}
+\label{sec:network}
+
+\emph{Architecture.} Both networks have two hidden layers of $16$ $\tanh$ units
+and one output. $N_x$ reads $m_\sigma$ and $q_\sigma$ of its own spin and is shared
+by both channels; $N_c$ reads the ten features of
+Eq.~\eqref{eq:correlation_features}. They have $337$ and $465$ parameters. The
+last layer starts at zero, so the untrained functional is \rtscan{} to the last
+bit.
+
+\emph{Why this size.} We fitted the model, starting from \rtscan, to SCAN's
+energy densities on ten small molecules ($1500$ steps, one seed per size). At the
+start the two functionals' exchange energies differ by $11.9$~m$E_h$ on average.
+Two layers of $16$ reduce that to $0.9$~m$E_h$, and two layers of $32$ to
+$1.8$. One layer of $16$ leaves $8.4$~m$E_h$, which correlation then
+compensates, so that its error in $E_{\rm xc}$ ($1.6$~m$E_h$) is no larger than that
+of the wider networks ($2.1$ and $1.0$). A test on $E_{\rm xc}$ alone would have
+missed the difference. This is also why Stage~1 fits exchange and correlation
+separately.
+
+\emph{Potential.} Self-consistent calculations need the derivatives
+$v_\rho^\sigma$, $\mathbf v_{\nabla\rho}^\sigma$ and $v_\tau^\sigma$ of the energy
+with respect to $n_\sigma$, $\nabla n_\sigma$ and $\tau_\sigma$. They come from
+automatic differentiation and enter the generalized Kohn--Sham matrix
+\begin{align}
+  V^{\sigma}_{\mu\nu} = \sum_iw_i\Big[
+  &v^\sigma_{\rho,i}\chi_\mu\chi_\nu
+  + \mathbf v^\sigma_{\nabla\rho,i}\cdot\nabla(\chi_\mu\chi_\nu)
+  \nonumber\\
+  &+ \tfrac12 v^\sigma_{\tau,i}\nabla\chi_\mu\cdot\nabla\chi_\nu\Big]
+  \label{eq:gks_matrix}
+\end{align}
+for basis functions $\chi_\mu$ and grid weights $w_i$.
+
+\emph{Precision.} In single precision $E_{\rm xc}$ agrees with double precision to
+$0.003$~m$E_h$ on the $58$ densities used in Stage~1. The potential needs more
+care, because single precision ends at $3\times10^{38}$. The derivative of
+$\tau_\sigma/n_\sigma^{5/3}$ divides twice by $n_\sigma^{5/3}$ and overflows for
+densities below about $10^{-17}\,a_0^{-3}$, which every molecular tail reaches. The
+invariants are therefore computed from the decay rate
+$\abs{\nabla n_\sigma}/n_\sigma$, the kinetic energy per electron
+$\tau_\sigma/n_\sigma$ and $n_\sigma^{-1/3}$, which are of ordinary size in a tail,
+and the energy is summed over the grid in double precision. Self-consistent
+calculations then work in either precision (Sec.~\ref{sec:verification}).
+
+A second detail matters in both. Where one orbital fills a spin channel,
+$\alpha_\sigma$ is zero up to rounding, and rounding makes it negative at about half
+of the grid points. Setting these values to zero is right, but their derivative
+must be kept. Without it the lowest virtual level of He came out $0.02\,E_h$ below
+\rtscan's. A spin density made slightly negative by noise in the density matrix is
+treated in the same way, as libxc does.
+
+\section{Training}
+\label{sec:training}
+
+A functional is used inside a self-consistent loop: it produces a potential, the
+potential produces new orbitals and a new density, and the cycle repeats until
+nothing changes. Training must therefore give a functional that is accurate at
+the density it itself generates. Running a full self-consistent calculation for
+every training example at every step, and differentiating through it, would be very
+expensive. Three stages avoid that. Only the first has been run for this
+functional on real reference data. Stages~2 and~3 are implemented, and the whole
+chain is tested on a two-molecule data set.
+
+\subsection{Stage 1: exact energies of atoms}
+\label{sec:stage1}
+
+\emph{Densities.} The systems are the $17$ neutral atoms He--Ar, their $16$
+cations Li$^+$--Ar$^+$, H$^-$, and H$_2$ at $R=1.4011\,a_0$. Each density comes
+from an unrestricted Hartree--Fock calculation in aug-cc-pVQZ, followed through
+internal instabilities to a local minimum, on a PySCF~\cite{PySCF2020} level-3
+grid.
+
+\emph{Targets.} The exchange target is the exchange energy of the same
+determinant,
+\begin{equation}
+  E_x^{\rm HF}=-\frac12\sum_\sigma\operatorname{Tr}D^\sigma K[D^\sigma],
+  \label{eq:hf_exchange}
+\end{equation}
+so target and density are consistent in any basis. The correlation target is
+$E_c=E_{\rm exact}-E_{\rm UHF}$, from the tabulation of Hai
+\emph{et al.}~\cite{Hai2024}, which takes the exact nonrelativistic energies from
+Chakravorty and Davidson~\cite{Chakravorty1996}. The table is accurate to a few
+tenths of a m$E_h$ up to Mg and to about $1$~m$E_h$ beyond. For H$^-$ and H$_2$ we
+use $-39.82$ and $-40.85$~m$E_h$.
+
+\emph{Loss.} Over the fitted species $A$, with $N_a$ electrons and
+$u=1$~m$E_h$,
+\begin{equation}
+  L_{\rm ref}=\frac1{\abs A}\sum_{a\in A}\bigg[
+  \Big(\frac{E_x^\theta[n_a]-E_{x,a}^{\rm HF}}{N_au}\Big)^2
+  +\Big(\frac{E_c^\theta[n_a]-E_{c,a}}{N_au}\Big)^2\bigg].
+  \label{eq:reference_loss}
+\end{equation}
+Exchange and correlation have separate terms, because in a fit to their sum
+correlation can absorb exchange error. The errors are per electron, because they
+grow roughly in proportion to $N_a$.
+
+\emph{A penalty for molecules.} Fitted to atoms alone, the functional spoils
+molecules (Table~\ref{tab:stage1}). The full loss therefore penalizes changes of
+atomization energies from \rtscan's. On fixed PBE/def2-TZVP densities, for a
+molecule $M$ with $c_{MA}$ atoms of type $A$,
+\begin{gather}
+  \Delta{\rm TAE}_M=\sum_Ac_{MA}\,\Delta E_{\rm xc}[n_A]-\Delta E_{\rm xc}[n_M],
+  \label{eq:tae_change}\\
+  L=L_{\rm ref}+\frac{\omega}{N_{\rm mol}}\sum_M
+  \Big(\frac{\Delta{\rm TAE}_M}{1~\text{kcal/mol}}\Big)^2,\qquad\omega=1,
+  \label{eq:stage1_loss}
+\end{gather}
+where $\Delta E_{\rm xc}$ is the learned minus the \rtscan{} energy. The penalized
+molecules are NH$_3$, CH$_4$, CO, F$_2$, HF, HCN and LiH.
+
+\emph{Split.} The $17$ atoms, H$^-$ and H$_2$ are fitted. The $16$ cations are
+never fitted, and H$_2$O, N$_2$ and C$_2$H$_2$ are never penalized. The optimizer is
+AdamW (learning rate $10^{-3}$ with cosine decay, weight decay $0.01$, gradient
+norm clipped at one), full batch, for $300$ epochs.
+
+\begin{table}[tb]
+\caption{\label{tab:stage1}Stage~1, mean over three seeds. Root-mean-square errors
+in m$E_h$; mean $\abs{\Delta{\rm TAE}}$ from \rtscan{} in kcal/mol. All energies
+are at fixed Hartree--Fock (species) or PBE (molecules) densities.}
+\begin{ruledtabular}
+\begin{tabular}{lrrr}
+ & \rtscan & atoms only & with penalty \\
+\hline
+$E_x$, fitted           & $12.3$ & $5.1$  & $10.3$ \\
+$E_c$, fitted           & $19.1$ & $7.7$  & $8.4$ \\
+$E_x+E_c$, fitted       & $14.3$ & $7.9$  & $5.3$ \\
+$E_x$, cations          & $11.1$ & $8.6$  & $11.3$ \\
+$E_c$, cations          & $16.2$ & $6.4$  & $8.4$ \\
+$E_x+E_c$, cations      & $18.1$ & $11.0$ & $9.4$ \\
+$\abs{\Delta{\rm TAE}}$, penalized & $0$ & $16.9$ & $0.4$ \\
+$\abs{\Delta{\rm TAE}}$, H$_2$O, N$_2$, C$_2$H$_2$ & $0$ & $21.9$ & $1.3$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+\emph{Results.} Table~\ref{tab:stage1} shows four things.
+\begin{itemize}
+\item Atoms alone are not enough. Without the penalty every atomization energy
+  rises, by $5$ to $35$~kcal/mol, mostly through correlation.
+\item The penalty carries over to molecules it never saw, which change by $1.3$~kcal/mol
+  on average.
+\item It costs exchange. With the penalty $E_x$ improves only from $12.3$ to
+  $10.3$~m$E_h$ on the fitted species, and not at all on the cations.
+\item Part of the improved total is cancellation. For Si to Cl exchange gets worse,
+  from between $-1$ and $+4$ to between $+6$ and $+10$~m$E_h$, and correlation
+  overshoots by $7$ to $10$~m$E_h$ the other way.
+\end{itemize}
+
+Stage~1 improves atoms. It keeps molecular atomization energies at \rtscan's
+values, errors included, and does not improve them. For that the functional needs
+accurate reaction energies.
+
+\subsection{Stage 2: reaction energies at a fixed density}
+\label{sec:stage2}
+
+The second stage is ordinary regression. A conventional functional --- B3LYP by
+default, following common practice for machine-learned functionals --- provides
+a density and orbitals for every molecule. Everything except the
+exchange--correlation energy is computed once from that fixed density: the
+kinetic energy, the electron--nucleus attraction, the classical
+electron--electron repulsion and the nuclear repulsion. Their sum is stored as
+$E_{\rm base}$, and the total energy of a molecule is then
+\begin{equation}
+  E_{\rm total} = E_{\rm base} + E_{\rm xc}^\theta[n],
+  \label{eq:total_from_base}
+\end{equation}
+with every parameter $\theta$ confined to the second term. Training is then a
+single forward pass per molecule, with no self-consistent loop anywhere.
+
+The loss is on \emph{reaction} energies, not total energies. High-accuracy
+wavefunction methods are far more reliable for differences than for absolute
+energies, so fitting total energies would partly fit the reference method's own
+error. The objective and its
+inverse-magnitude-weighted variant follow the form used by
+Skala~\cite{Skala2025}.
+
+\subsection{Stage 3: the model's own densities}
+\label{sec:stage3}
+
+Stage 2 never asks the model to produce a good density. A functional can be
+accurate at a B3LYP density while being poor inside its own self-consistent
+loop, with an error in the energy quietly cancelling an error in the density.
+The third stage closes that gap by training on self-consistent densities the
+model generates itself.
+
+The reason this is affordable is worth spelling out. Write the converged energy
+as $E(\theta)=E[n_\theta;\theta]$, where $n_\theta$ is the self-consistent
+density of the current model. Differentiating,
+\begin{equation}
+  \frac{\mathrm dE}{\mathrm d\theta}
+  = \underbrace{\frac{\partial E}{\partial\theta}\bigg|_{n}}_{\text{explicit}}
+  + \underbrace{\int\frac{\delta E}{\delta n(\rr)}
+      \frac{\partial n(\rr)}{\partial\theta}\,\dd\rr}_{\text{implicit}} .
+  \label{eq:scf_derivative}
+\end{equation}
+At self-consistency the Kohn--Sham solution makes the total energy
+\emph{stationary} with respect to exactly the density variations that
+occupied-orbital rotations can generate, and every $\partial n/\partial\theta$
+is such a variation. The implicit term therefore vanishes, and
+\begin{equation}
+  \frac{\mathrm dE}{\mathrm d\theta}
+  = \frac{\partial E}{\partial\theta}\bigg|_{n=n_\theta} .
+  \label{eq:scf_derivative_final}
+\end{equation}
+This is the same argument that makes Hellmann--Feynman forces cheap. In
+practice: converge the self-consistent field, freeze the resulting density, and
+differentiate the energy with respect to the parameters at that frozen density.
+The cost of one training step is one self-consistent calculation plus one
+ordinary forward and backward pass --- not one backward pass per iteration of
+the loop.
+
+Equation~\eqref{eq:scf_derivative_final} is exact only \emph{at} convergence, so
+a loosely converged calculation leaves a residual implicit term first order in
+the density error. Reactions involving any species that failed to converge are
+therefore discarded rather than used. Where self-consistent reference densities or
+forces exist, they can be fitted too; labels that hold only an energy are never
+turned into density or force targets.
+
+\section{Verification}
+\label{sec:verification}
+
+\emph{Against libxc.} Untrained, the functional must be \rtscan. On self-consistent
+PBE/def2-SVP densities its $E_{\rm xc}$ agrees with libxc~7~\cite{Lehtola2018} to
+$3\times10^{-14}\,E_h$ for H$_2$O, N$_2$, CO, OH, O$_2$ and NO, and to
+$5\times10^{-10}\,E_h$ for LiH, Li and H. On $12\,000$ random points the energy
+densities agree to $1\times10^{-14}$ and the potentials to $5\times10^{-12}$ of
+their largest value. The matrix of Eq.~\eqref{eq:gks_matrix} agrees with PySCF's to
+$7\times10^{-13}\,E_h$ for He, H$_2$, Ne and H$_2$O, and to $5\times10^{-9}\,E_h$ for
+Li.
+
+\emph{Self-consistently.} For H$_2$O in def2-SVP the untrained functional
+converges to $-76.317315\,E_h$, within $3\times10^{-11}\,E_h$ of libxc's \rtscan{} in
+the same setup, in seven cycles against eight. We also ran the untrained and the
+three trained functionals on sixteen atoms, ions and small molecules (He, Ne,
+H$_2$O, O$_2$, H, Li, Be$^+$, B, C, N, O, F, Na, P, LiH and CH$_3$) in def2-SVP and
+def2-TZVPD. The untrained functional converges for all of them. The trained ones
+converge for fourteen, although C, O and F, whose open $2p$ shell turns freely,
+sometimes need more than twenty cycles. They collapse for Li and Be$^+$;
+Sec.~\ref{sec:limitations} gives the reason.
+
+\emph{Single precision.} Where they converge, the same calculations in single
+precision give the same energies to $2~\mu E_h$, except for C, O and F, where the
+difference reaches $5$, $15$ and $15~\mu E_h$. The energy of these atoms depends on
+the direction of the open $2p$ shell relative to the grid. With libxc's \rtscan{} in
+double precision it varies by up to $3$, $11$ and $13~\mu E_h$ over six starting
+directions.
+
+\emph{Grids.} The learned part should not demand finer grids. From PySCF level~4
+to level~7, $E_{\rm xc}$ of benzene changes by $0.02$ to $0.06$~m$E_h$ for three
+random parameter sets and by $0.04$ for \rtscan. For H$_2$O the changes are at most
+$0.009$ and $0.002$~m$E_h$.
+
+\emph{Tests.} The suite has $262$ tests. Those of the exact conditions use random
+parameters, and one runs dataset construction, all three stages and evaluation end
+to end. All errors quoted for the trained models are at fixed densities.
+
+\section{Computational cost}
+\label{sec:cost}
+
+The functional is evaluated independently at each grid point, so its cost is
+linear in the number of points. Table~\ref{tab:cost} gives the time for energy plus
+potential.
+
+\begin{table}[tb]
+\caption{\label{tab:cost}Energy plus potential for N$_2$/def2-SVP on a level-3
+grid without pruning ($45\,248$ points), one thread of an Apple M2~Pro. Median of
+three runs of \texttt{experiments/benchmark\_libxc.py}.}
+\begin{ruledtabular}
+\begin{tabular}{lrr}
+ & $\mu$s per point & relative to \rtscan \\
+\hline
+libxc PBE                         & $0.27$ & $0.4$ \\
+libxc SCAN                        & $0.50$ & $0.8$ \\
+libxc \rtscan                     & $0.60$ & $1$ \\
+this work, double precision       & $2.4$  & $4.0$ \\
+this work, single precision       & $1.5$  & $2.4$ \\
+\texttt{semilocal-ac} (App.~\ref{app:ac}) & $17.8$ & $30$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+About half of the time is the energy and half the automatic differentiation. A
+self-consistent calculation on H$_2$O in def2-SVP takes $1.6$--$1.9$~s on one
+thread, against $0.6$~s with libxc's \rtscan{} and $0.35$~s with PBE. In single
+precision a self-consistent calculation takes about $0.8$ of that time, because only
+the functional itself becomes faster. For larger
+molecules the Coulomb matrix and the diagonalization grow faster than the grid, so
+the difference should shrink; we have not measured this.
+
+\section{Limitations}
+\label{sec:limitations}
+
+\emph{Evidence.} The functional has been fitted to atoms, H$^-$ and H$_2$. No
+thermochemical benchmark has been run with trained parameters, and no parameters
+are released. A credible evaluation needs Stage~2 on accurate reaction energies
+such as MSR-ACC/TAE25~\cite{MSRACC2025}, held-out test sets such as
+GMTKN55~\cite{GMTKN55}, and self-consistent comparison with \rtscan, B97M-V and
+Skala.
+
+\emph{Self-consistent stability.} The trained functionals are not yet safe to use
+self-consistently. All three collapse for Li and Be$^+$, whose minority spin holds
+only the compact $1s$ orbital. In its tail and near its nodes the last six inputs of
+Eq.~\eqref{eq:correlation_features} respond to $s_\downarrow$ and $\alpha_\downarrow$
+at full strength, however few electrons of that spin are present, while the
+derivatives of $s_\downarrow$ and $\alpha_\downarrow$ grow without limit as
+$n_\downarrow\to0$. The potential of the minority spin then becomes very large. At
+\rtscan's density $v_\tau^\downarrow$ falls to between $-4$ and $-2\times10^4$,
+against $-0.6$ for \rtscan. This derivative adds to the kinetic energy operator,
+which becomes $-\tfrac12\nabla\cdot(1+v_\tau^\sigma)\nabla$, and where
+$1+v_\tau^\sigma<0$ nothing bounds the orbital energies from below. With the learned
+part of the correlation switched off, both systems converge.
+
+The margin is thin elsewhere too: $v_\tau^\sigma$ reaches $-0.9$ in H$_2$O and falls
+below $-1$ at some points of B and LiH, which still converge. Large random
+parameters produce the same failure through exchange, which also reads
+$\alpha_\sigma$. \rtscan{} avoids it by damping $\alpha$, with the $\eta$ of
+Eq.~\eqref{eq:r2scan_exchange}. The same damping in the learned terms, together with
+a weight on the spin-resolved inputs of the correlation that vanishes with the
+density of that spin, should remove the failure. Both changes alter the functional
+and require a new training.
+
+\emph{Semilocality.} Delocalization error and static correlation remain
+(Sec.~\ref{sec:fractional}). Barrier heights, charge transfer and stretched bonds
+should be expected at about \rtscan's level. Improving them needs nonlocal
+information about the density, which this functional does not use.
+
+\emph{Single-orbital exchange} is fixed at \rtscan's, with the errors given in
+Sec.~\ref{sec:learned_exchange}.
+
+\emph{Model constraints.} The wall $U$ rests on a locally exponential density, and
+the pointwise Lieb--Oxford cap and the strong-coupling floor are stronger than the
+theorems behind them. The Lieb--Oxford cap excludes the exact $-n/2r$ tail
+of the exchange energy density.
+
+\emph{Dispersion} is not included. D4 or VV10 can be added, but their parameters
+would have to be refitted to the trained functional.
+
+\appendix
+
+\section{Earlier architectures and why they were replaced}
+\label{app:replaced}
+
+Two architectures preceded the functional of the main text.
+\begin{itemize}
+\item \texttt{hole} (App.~\ref{app:hole}) models the coupling-constant-averaged
+  exchange--correlation hole and imposes the exact conditions on it as linear
+  constraints.
+\item \texttt{semilocal-ac} (App.~\ref{app:ac}) takes its exchange from that hole
+  and adds a learned field between exchange and a strong-coupling limit. It was
+  the default before.
+\end{itemize}
+Both remain available in the code.
+Appendices~\ref{app:hole}--\ref{app:practice} describe them. In those appendices
+``the functional'', ``the model'' and ``this work'' mean the earlier
+architectures, and all numbers were measured on them. Six findings led to their
+replacement.
+
+\emph{The hole constraints hardly constrain the energy.} Only the moment
+$\CC\cdot\bm\mu$ of the coefficients reaches the energy,
+Eq.~\eqref{eq:energy_density}. At fixed $s_\sigma$ every imposed row is linear in
+$\CC$, so the range of enhancement factors that the rows allow follows from two
+linear programs. It is $[0,8.9]$ at $s_\sigma=0$ and reaches $10^5$ at
+$s_\sigma=1$. The rows limit how deep the hole is. They do not require it to be
+negative everywhere, so a very deep hole near the electron can be paid for with
+positive charge far away. Requiring $h_x\le0$ at every distance would give
+$[0.19,1.21]$ at $s_\sigma=0$ and $[0.19,1.45]$ at $s_\sigma=1$. What kept exchange
+reasonable was the bound $\delta$ on the network output, a hyperparameter.
+
+\emph{Exchange hardly trains.} From the zero-initialized network, gradient search
+at $\alpha_\sigma=1$ reaches $F_\sigma\le1.006$ at $s_\sigma=1$ and $1.011$ at
+$s_\sigma=1.5$. A structured search finds network outputs that give $1.57$ and
+$1.70$ there, before the Lieb--Oxford cap. Fitted to \rtscan{} on ten
+molecules, exchange closed only $10$--$20\%$ of its gap of $0.1$--$0.6\,E_h$ on
+nine of them, and correlation absorbed most of the rest.
+
+\emph{Correlation diverges at high density.} \texttt{semilocal-ac} multiplies
+Perdew--Wang correlation by a bounded factor. Perdew--Wang correlation diverges
+logarithmically under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$, so the product does too,
+for every parameter value. For He the untrained $E_c$ goes from $-112$ to
+$-654$~m$E_h$ between $\gamma=1$ and $10^4$; \rtscan{} goes from $-38$ to $-46$. In the
+\texttt{hole} architecture $E_c$ levels off, but at $-292$~m$E_h$.
+
+\emph{The adiabatic connection does not enter the energy.} Because $\Phi\in(0,1)$
+is a free field, Eq.~\eqref{eq:ac_functional} says no more than
+\begin{equation}
+  e_c=-(1-\Phi)\,\big(w_0-w_\infty^{\rm eff}\big),
+  \label{eq:ac_as_correlation}
+\end{equation}
+a correlation energy density bounded by the distance to the strong-coupling
+limit. The shape of the coupling-constant curve never enters. For He with random
+parameters the functional's own integrand $W_\lambda$ differs from the assumed
+curve by up to $121$~m$E_h$. The descriptor $\eta$ of Eq.~\eqref{eq:eta} enters as
+$\eta/(1+\eta)=1-0.2557\,[(1+\zeta)^{4/3}F_\uparrow+(1-\zeta)^{4/3}F_\downarrow]$,
+so it carries nothing beyond $\zeta$ and the exchange enhancement factors.
+
+\emph{The old Stage~1 made heavier atoms worse.} It used one- and two-electron
+densities and the uniform gas, where the exchange network is switched off. It
+corrected correlation but not exchange, and so removed a cancellation. The error of
+$E_{\rm xc}$ went from $+21$ to $+294$~m$E_h$ for Ne and from $+440$ to $+979$ for
+Ar. \rtscan's errors are $+7$ and $+28$.
+
+\emph{Cost.} Energy plus potential take $17.8~\mu$s per grid point on one thread,
+about seven times the functional of the main text.
+
+The present functional keeps what worked: exchange variables of one spin only, the
+bathtub bound, now applied to the enhancement factor itself, the per-spin
+Lieb--Oxford cap, scale-free invariants, and Stages~2 and~3 of the training.
+
+\section{The hole architecture}
+\label{app:hole}
+
 A density functional can be built in two ways. One may model the XC energy
 density directly, which is what almost every functional does, or one may model
 the XC \emph{hole} and obtain the energy from it. The second route is harder but
-has a decisive advantage: the exact conditions that constrain a functional are
+has an advantage: the exact conditions that constrain a functional are
 mostly statements about the hole, and a model that represents the hole can
 satisfy them by construction rather than by penalty.
 
-This note describes such a model. The design goal was not to add capacity but
-to remove the possibility of unphysical behaviour: every condition we can write
-as a linear statement about the hole is imposed exactly, at every point in
-space, for every value of the network parameters.
+This appendix describes such a model. Every condition that it can write as a linear
+statement about the hole is imposed exactly on the model hole, at every point in
+space and for every value of the network parameters.
+Appendix~\ref{app:replaced} shows how little of this reaches the energy.
 
 \paragraph*{Relation to prior work.} Modelling the hole rather than the energy
 density has a long history~\cite{BeckeRoussel1989,ErnzerhofPerdew1998,HJS2008}.
@@ -82,33 +953,18 @@ one-electron exactness it shares with Ref.~\cite{ZBE2015} should be read in
 that light. What is specific here is narrower: the upper endpoint is not Fock
 exchange but the exchange limit of a constraint-exact semilocal hole, so the
 whole functional uses only meta-GGA ingredients and scales linearly with the
-grid (its prefactor is large; Sec.~\ref{sec:cost}); the interpolation field is learned,
+grid (its prefactor is large; App.~\ref{app:cost}); the interpolation field is learned,
 and anchored so that the uniform-gas limit holds exactly for any parameters;
-and every condition is imposed structurally rather than fitted. Among
-machine-learned functionals, DM21~\cite{DM21} is a hybrid that is trained on
-fractional-charge and fractional-spin conditions, the closest precedent for
-imposing those conditions; Skala~\cite{Skala2025}, trained on the MSR-ACC
-atomization energies~\cite{MSRACC2025}, is the nearest in cost; and
-CIDER~\cite{CIDER2021} builds scale-covariant nonlocal density features that
-can enter exchange. Hartree-potential-dependent ingredients, used here for
-one-electron systems in Sec.~\ref{sec:vh}, were introduced by Constantin,
+and every condition is imposed structurally rather than fitted.
+Hartree-potential-dependent ingredients, used here for
+one-electron systems in App.~\ref{sec:vh}, were introduced by Constantin,
 Fabiano and Della Sala~\cite{Constantin2016}. The atom-centred nonlocal block
 used here is the factorized attention block (AttF) of Kulaev
 \emph{et al.}~\cite{Kulaev2026}, which routes nonlocal interactions through
 atom-centred coarse points as Skala does; EG-XC~\cite{EGXC2025} likewise
 compresses the density onto the nuclei before an equivariant network acts on it.
 
-Section~\ref{sec:hole} recalls the definitions. Section~\ref{sec:rep} gives the
-representation and Sec.~\ref{sec:basis} the basis. Sections~\ref{sec:equalities}
-and~\ref{sec:inequalities} derive the constraints and show how they are
-imposed. Section~\ref{sec:priors} constructs the analytic starting shapes,
-Sec.~\ref{sec:deviation} the neural deviation, and Sec.~\ref{sec:energy} the
-energy. Sections~\ref{sec:limits}--\ref{sec:context} establish the exact limits
-and describe the nonlocal context. Sections~\ref{sec:training}
-and~\ref{sec:verification} cover training and verification, and
-Sec.~\ref{sec:limitations} states the limitations.
-
-\section{The exchange--correlation hole}
+\subsection{The exchange--correlation hole}
 \label{sec:hole}
 
 Let $n_\sigma(\rr)$ be the spin densities and $n=n_\uparrow+n_\downarrow$. The
@@ -143,7 +999,7 @@ strength $\lambda$,
   \label{eq:ac}
 \end{equation}
 the monotonicity following from the Hellmann--Feynman theorem together with the
-variational principle. Section~\ref{sec:ac} builds a functional directly on
+variational principle. Appendix~\ref{sec:ac} builds a functional directly on
 this representation.
 Here $\uu=\rr'-\rr$. Because the Coulomb kernel $1/\abs\uu$ is isotropic, only
 the \emph{spherical average} of $\bar h$ over the direction of $\uu$
@@ -210,7 +1066,7 @@ For hydrogen the exact hole now satisfies the bound at every radius: the ratio
 of the exact $\langle n\rangle$ to Eq.~\eqref{eq:tangent_average} never exceeds
 one. The opposite-spin channel keeps Eq.~\eqref{eq:positivity}.
 
-\section{Representation}
+\subsection{Representation}
 \label{sec:rep}
 
 We introduce for each point $\rr$ and each source spin $\sigma$ a length scale
@@ -255,7 +1111,7 @@ with one channel makes the pair-symmetry relation
 $P^{\sigma\sigma'}(\rr,\rr')=P^{\sigma'\sigma}(\rr',\rr)$ exact rather than
 approximate.
 
-\section{The radial basis and its moments}
+\subsection{The radial basis and its moments}
 \label{sec:basis}
 
 Every basis function is normalized to carry unit charge,
@@ -322,16 +1178,16 @@ The default basis uses one Fermi element, four Gaussians, five shell Gaussians
 and three Slater elements, with exponents on geometric grids; $K=13$. The fifth
 shell Gaussian, and the extension of the shell exponents down to $0.02$, give
 the null space a direction broad enough to carry the one-electron enhancement
-of Sec.~\ref{sec:one_electron} within the positivity constraint.
+of App.~\ref{sec:one_electron} within the positivity constraint.
 
-\section{Exact conditions as linear equalities}
+\subsection{Exact conditions as linear equalities}
 \label{sec:equalities}
 
-We now write the conditions of Sec.~\ref{sec:hole} in terms of the
+We now write the conditions of App.~\ref{sec:hole} in terms of the
 coefficients. Each becomes linear, which is the central technical point of this
 work.
 
-\subsection{Hole charge}
+\subsubsection{Hole charge}
 
 Insert Eq.~\eqref{eq:rep_same} into the sum rule~\eqref{eq:sum_rule}. Changing
 variables to $x$ produces a factor $\lambda^3$ that cancels the prefactor, and
@@ -342,7 +1198,7 @@ the unit-charge normalization~\eqref{eq:unit_charge} collapses the integral:
 \end{equation}
 The sum rule is a sum of coefficients. Nothing else is required of them.
 
-\subsection{The Pauli on-top condition}
+\subsubsection{The Pauli on-top condition}
 
 Setting $u=0$ in Eq.~\eqref{eq:rep_same} and imposing Eq.~\eqref{eq:pauli},
 \begin{equation}
@@ -357,7 +1213,7 @@ We now make the choice that gives this its useful form. Take
   \label{eq:same_spin_scale}
 \end{equation}
 with $\ell_\sigma$ a dimensionless scale. The functional uses $\ell_\sigma=1$
-(Sec.~\ref{sec:ell_meaning} explains why); $\ell_\sigma$ is kept in the
+(App.~\ref{sec:ell_meaning} explains why); $\ell_\sigma$ is kept in the
 equations because it shows which quantities are density free. Then
 $n_\sigma\lambda_\sigma^3 = \ell_\sigma^3/(6\pi^2)$ and
 \begin{equation}
@@ -370,9 +1226,9 @@ dimensionless scale $\ell_\sigma$. Two consequences follow immediately. The
 same-spin coefficients remain bounded however small $n_\sigma$ becomes, and ---
 provided $\ell_\sigma$ is itself built from scaling-invariant quantities --- the
 same-spin channel obeys the uniform coordinate-scaling relation exactly
-(Sec.~\ref{sec:limits}).
+(App.~\ref{sec:limits}).
 
-\subsection{The cusp}
+\subsubsection{The cusp}
 
 For the opposite-spin channel we use a scale set by the \emph{total} density,
 \begin{equation}
@@ -384,7 +1240,7 @@ For the opposite-spin channel we use a scale set by the \emph{total} density,
 This is both physically correct --- the opposite-spin correlation hole is a
 property of the total density, not of one spin channel --- and numerically
 necessary: with $\lambda\propto 1/k_{F\sigma}$ the cusp target below diverges as
-one spin channel empties (Sec.~\ref{sec:limitations}).
+one spin channel empties (App.~\ref{app:limitations}).
 
 Kato's condition~\eqref{eq:kato} holds at each $\lambda$. Averaging over the
 coupling constant gives
@@ -420,7 +1276,7 @@ Eq.~\eqref{eq:kappa} becomes
   \label{eq:cusp_rule}
 \end{equation}
 
-\subsection{Imposing the equalities}
+\subsubsection{Imposing the equalities}
 
 The same-spin channel carries a third, exact equality. Two same-spin electrons
 cannot meet and the antisymmetric pair wavefunction vanishes linearly in $u$,
@@ -449,7 +1305,7 @@ $2\times2$ solve per grid point. The measured condition number of $AA^{\mathsf T
 same-spin block and $2.5$--$5.5\times10^2$ for the opposite-spin block, so the
 solve is unproblematic.
 
-\section{Positivity as linear inequalities}
+\subsection{Positivity as linear inequalities}
 \label{sec:inequalities}
 
 Equation~\eqref{eq:positivity} is also linear in $\mathbf C$. Using
@@ -506,11 +1362,11 @@ so its energy is non-positive, $\mathbf C^{\rm os}\cdot\bm\mu\le0$, that is
 $e_c^{\rm os}\le0$. Without this row random parameters gave $E_c=+3$~Eh for
 N$_2$.
 
-\subsection{Imposing the inequalities}
+\subsubsection{Imposing the inequalities}
 
 The feasible set $\{\mathbf C: A\mathbf C=\mathbf t,\ R\mathbf C\ge\mathbf l\}$
 is convex. We construct a starting point $\mathbf C_{\rm prior}$ that lies
-inside it (Sec.~\ref{sec:priors}) and a deviation $\Delta\mathbf C$ that lies in
+inside it (App.~\ref{sec:priors}) and a deviation $\Delta\mathbf C$ that lies in
 the null space of $A$. Every point of the segment
 $\mathbf C_{\rm prior}+s\,\Delta\mathbf C$ then satisfies the equalities exactly
 for any $s$, and the largest admissible $s$ follows in closed form. Writing
@@ -532,7 +1388,7 @@ constraint is \emph{active} at the prior, and treating a numerically zero $d_m$
 as blocking would force $s^\star=0$ and switch the neural correction off
 everywhere.
 
-\section{Analytic starting shapes}
+\subsection{Analytic starting shapes}
 \label{sec:priors}
 
 The prior must be physical, because Eq.~\eqref{eq:feasible_step} measures every
@@ -541,7 +1397,7 @@ minimum-norm solution of a constraint set carries no physical information and
 loads whichever basis elements have the largest constraint-row entries, and
 can produce a strongly negative pair factor at contact.
 
-\subsection{Same spin}
+\subsubsection{Same spin}
 
 The width-scaled Fermi form
 \begin{equation}
@@ -565,7 +1421,7 @@ representation went negative ($\bar g=-0.70$ at $\ell=0.61$) and moved the
 prior energy by up to $15\%$; this is one reason the functional fixes
 $\ell_\sigma=1$.
 
-\subsection{Opposite spin}
+\subsubsection{Opposite spin}
 
 At each coupling strength, Kato's condition is solved by
 \begin{equation}
@@ -577,7 +1433,7 @@ At each coupling strength, Kato's condition is solved by
 and averaging over the coupling-constant quadrature gives a physically shaped,
 QMC-free target for $\bar g^{\uparrow\downarrow}$ that lies in $[g_0,1]$.
 
-\subsection{Fitting the shapes to the basis}
+\subsubsection{Fitting the shapes to the basis}
 
 Both priors are mapped onto the basis by a least-squares fit, with the design
 matrix augmented by the three analytic moment conditions --- charge, on-top
@@ -593,7 +1449,7 @@ regardless of the working precision of the model; in single precision the
 ill-conditioned solve returns noise, and the resulting seed violates positivity
 by order unity even though every downstream projection remains exact.
 
-\section{The neural deviation}
+\subsection{The neural deviation}
 \label{sec:deviation}
 
 The coefficients are assembled as
@@ -612,7 +1468,6 @@ coefficient of exchange at the prior's value. Correlation deviations carry a
 further factor $1-g^\ast=r_s/(1+r_s)$, the scale of the prior's correlation
 depth, so that they vanish in the high-density limit. The inhomogeneity gate
 is
-with the inhomogeneity gate
 \begin{equation}
   G(s,\alpha) = 1-\exp\!\left[-c_g\left(s^2+(\alpha-1)^2\right)\right],
   \label{eq:gate}
@@ -622,7 +1477,7 @@ $\alpha=(\tau-\tau_W)/\tau^{\rm unif}$ the iso-orbital indicator of
 Ref.~\cite{SCAN2015}. $G$ vanishes if and only if $s=0$ and $\alpha=1$, that is
 for a uniform density and for nothing else. Since $\Pi_0$ preserves the
 equalities and $s^\star$ preserves the inequalities, every condition of
-Secs.~\ref{sec:equalities} and~\ref{sec:inequalities} holds for every $\theta$.
+Apps.~\ref{sec:equalities} and~\ref{sec:inequalities} holds for every $\theta$.
 
 The raw network output is bounded by a $\tanh$ and then rescaled twice:
 \begin{equation}
@@ -644,7 +1499,7 @@ configuration. Omitting the second factor leaves the
 deviation about a thousand times too large; the line search then clips it to
 $s^\star\sim10^{-3}$ and the model cannot learn.
 
-\section{The energy}
+\subsection{The energy}
 \label{sec:energy}
 
 Because $4\pi\int_0^\infty u\,\lambda^{-3}B_k(u/\lambda)\,du=\mu_k/\lambda$, the
@@ -676,28 +1531,30 @@ $\mathbf C^{\sigma\sigma}\!\cdot\!\bm\mu = -3/(2\pi)$ and hence
 \end{equation}
 which is spin-resolved Slater exchange~\cite{Dirac1930,Slater1951} exactly.
 
-\subsection{The uniform-gas limit}
+\subsubsection{The uniform-gas limit}
 
 The analytic priors reproduce exchange exactly but only approximate the
 uniform-gas correlation energy. The energy is therefore interpolated towards
 the local spin-density approximation with the same gate that switches off the
 neural deviation. The interpolation is applied \emph{term by term} rather than
 to the summed energy density, for the reason given in
-Sec.~\ref{sec:spin_scaling}: a single gate built from the total density,
+App.~\ref{sec:spin_scaling}: a single gate built from the total density,
 multiplying an energy already summed over channels, cannot decompose over spin
 and would destroy Eq.~\eqref{eq:oliver_perdew}. Writing the three additive
 contributions of Eq.~\eqref{eq:energy_terms} as $e^{\sigma\sigma}$ and
 $e^{\rm os}$,
 \begin{equation}
-  e_{\rm xc}=\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
-    +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]
-  +\left(1-\theta_\sharp\right)\Big[G\,e^{\rm os}
+\begin{split}
+  e_{\rm xc}={}&\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
+    +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]\\
+  &+\left(1-\theta_\sharp\right)\Big[G\,e^{\rm os}
     +\left(1-G\right)\left(e_{\rm xc}^{\rm LSDA}-e_x^{\rm S}\right)\Big],
+\end{split}
   \label{eq:uniform_blend}
 \end{equation}
 with $G_\sigma$ replaced by
 $\tilde G_\sigma=1-(1-G_\sigma)(1-e^{-(\alpha_\sigma/0.1)^2})$ in single-orbital
-channels (Sec.~\ref{sec:verification}) and $\theta_\sharp$ the sharp one-electron
+channels (App.~\ref{app:verification}) and $\theta_\sharp$ the sharp one-electron
 indicator, which removes correlation from one-electron densities,
 with $e^{\rm LSDA}_{\rm xc}$ built from Slater exchange and Perdew--Wang 1992
 correlation~\cite{PW1992} fitted to the quantum Monte Carlo data of Ceperley and
@@ -705,7 +1562,7 @@ Alder~\cite{CeperleyAlder1980}, with the parameters of libxc's
 \texttt{LDA\_C\_PW\_MOD}, which it matches to $4\times10^{-12}$. Perdew--Wang is
 preferred to Perdew--Zunger~\cite{PerdewZunger1981} because it is smooth at
 $r_s=1$ and carries spin stiffness. It also keeps the LSDA energy density above
-the strong-coupling floor of Sec.~\ref{sec:sce} for $r_s<3\times10^4$ at every
+the strong-coupling floor of App.~\ref{sec:sce} for $r_s<3\times10^4$ at every
 polarization; beyond that, at full polarization, the fit extrapolates past the
 exact Wigner limit, and there the floor is correct. Since $G$ vanishes only for a
 strictly uniform density, Eq.~\eqref{eq:uniform_blend} is active there and
@@ -720,7 +1577,7 @@ The blend is preferred to rescaling a fixed hole shape until its energy matches
 LSDA pointwise. That alternative makes the energy purely a hole integral, but
 the multiplier it requires drives the pair factor negative.
 
-\subsection{The Lieb--Oxford bound}
+\subsubsection{The Lieb--Oxford bound}
 
 Let $F=e_{\rm xc}/e^{\rm LDA}_{\rm x}$ with
 $e^{\rm LDA}_{\rm x}=-\tfrac34(3/\pi)^{1/3}n^{4/3}$. The Lieb--Oxford
@@ -739,7 +1596,7 @@ identity in the physically relevant window:
   F\mapsto\begin{cases}
     F_{\rm lo}e^{(F-F_{\rm lo})/F_{\rm lo}}, & F<F_{\rm lo},\\
     F, & F_{\rm lo}\le F\le F_0,\\
-    F_0+(F_{\max}-F_0)\tanh\dfrac{F-F_0}{F_{\max}-F_0}, & F>F_0,
+    F_0+(F_{\max}-F_0)\tanh\frac{F-F_0}{F_{\max}-F_0}, & F>F_0,
   \end{cases}
   \label{eq:lo_cap}
 \end{equation}
@@ -748,10 +1605,10 @@ follows from $\tanh'(0)=1$ and $\exp(0)=1$. Applying the bound pointwise is a
 \emph{sufficient} condition, strictly stronger than the integral theorem; this
 is the same choice PBE~\cite{PBE1996} and SCAN~\cite{SCAN2015} make.
 
-\section{Exact limits}
+\subsection{Exact limits}
 \label{sec:limits}
 
-\subsection{Uniform coordinate scaling}
+\subsubsection{Uniform coordinate scaling}
 
 Under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$ the quantities $s$, $\alpha$ and the
 spin polarization $\zeta=(n_\uparrow-n_\downarrow)/n$ are invariant, while
@@ -773,7 +1630,7 @@ Every entry lies in $[-1,1]$, so no dataset-dependent standardization is needed
 and the first linear layer is well conditioned. The same-spin channel and the
 hole scale $\ell_\sigma$ see only their own spin's
 $\bigl(s_\sigma^2/(1+s_\sigma^2),\,(1-\alpha_\sigma)/(1+\alpha_\sigma)\bigr)$,
-which is what makes spin scaling exact (Sec.~\ref{sec:spin_scaling}); the
+which is what makes spin scaling exact (App.~\ref{sec:spin_scaling}); the
 total-density $\mathbf x^{\rm scal}$, $r_s$ and any nonlocal message enter the
 correlation channel and nowhere else.
 
@@ -786,15 +1643,15 @@ $n_\sigma/\lambda_\sigma\propto n_\sigma^{4/3}$, so
 Eq.~\eqref{eq:uniform_scaling} holds exactly. The measured relative error is
 $1.4\times10^{-16}$.
 
-\subsection{Size consistency}
+\subsubsection{Size consistency}
 
 Every ingredient of Eqs.~\eqref{eq:rep_same}--\eqref{eq:energy_density} is a
 function of $\rr$ and $u$ alone. No global electron count and no global
 normalization appears anywhere. Together with a strictly local nonlocal block
-(Sec.~\ref{sec:context}) this makes size consistency exact. The measured error
+(App.~\ref{sec:context}) this makes size consistency exact. The measured error
 for two fragments separated by $5000\,a_0$ is $2\times10^{-16}\,E_h$.
 
-\subsection{Spin-label symmetry}
+\subsubsection{Spin-label symmetry}
 
 A single shared network is evaluated on both spin orderings of the descriptors.
 Under $\uparrow\leftrightarrow\downarrow$ the two same-spin channels exchange
@@ -802,7 +1659,7 @@ and the opposite-spin channel, which is driven by the average of the two
 orderings, is invariant. The energy is therefore exactly invariant; the measured
 residual is zero to machine precision.
 
-\section{One-electron exactness by construction}
+\subsection{One-electron exactness by construction}
 \label{sec:one_electron}
 
 A one-electron density has no correlation, and its exchange must cancel its
@@ -814,14 +1671,14 @@ every parameter.
 Two things are required. The energy must come out right at the correct point,
 and nothing the network controls may move it afterwards.
 
-\subsection{Why the hole scale cannot be the calibration knob}
+\subsubsection{Why the hole scale cannot be the calibration knob}
 
 It is tempting to fix the one-electron limit the way SCAN and TPSS fix theirs,
 by calibrating a single parameter in the $\alpha\to0$ limit. Here the obvious
 candidate is the same-spin hole scale $\ell$. It does not work, and the reason
 is worth stating because it is not obvious.
 
-The same-spin analytic prior of Sec.~\ref{sec:priors} is written in the reduced
+The same-spin analytic prior of App.~\ref{sec:priors} is written in the reduced
 variable $x=u/\lambda_\sigma$ as $\bar g_{\sigma\sigma}(x)=1-f(\ell x)^2$, where
 $f$ is the Fermi function of Eq.~\eqref{eq:fermi_element}. Substituting the
 definition of the scale, $\lambda_\sigma=\ell/k_{F\sigma}$ from
@@ -844,10 +1701,10 @@ needed instead is a direction in coefficient space that changes the energy while
 leaving every constraint untouched, that is, a vector in the null space
 of the equality rows.
 
-\subsection{The calibration direction}
+\subsubsection{The calibration direction}
 
 The shell-Gaussian family
-$\eta_\beta(x)\propto x^2e^{-\beta x^2}$ of Sec.~\ref{sec:basis} has
+$\eta_\beta(x)\propto x^2e^{-\beta x^2}$ of App.~\ref{sec:basis} has
 $B(0)=B'(0)=0$: it vanishes quadratically at contact, so it carries no on-top
 value and no cusp. A \emph{difference} of two shell Gaussians additionally
 carries no charge. Such a difference therefore satisfies all three equality
@@ -869,7 +1726,7 @@ one. With $\ell_\sigma=1$ the prior is the Fermi element exactly, so the two
 coincide; the absolute target keeps the calibration exact even if the prior
 were changed.
 
-\subsection{The universal enhancement constant}
+\subsubsection{The universal enhancement constant}
 
 What target? For the hydrogenic density $n^Z_{1s}=(Z^3/\pi)e^{-2Zr}$, which is
 fully polarized, the required integral is elementary. Using
@@ -904,7 +1761,7 @@ linearly under it, Eq.~\eqref{eq:uniform_scaling}. Imposing the single number
 $F_1$ therefore makes \emph{every} hydrogenic one-electron density exact at
 once, with no free parameter and nothing fitted.
 
-\subsection{A learned enhancement under one constraint}
+\subsubsection{A learned enhancement under one constraint}
 \label{sec:single_orbital}
 
 A constant $F_1$ is more than the hydrogenic condition requires, and it froze
@@ -928,17 +1785,16 @@ $F=F_1$. Since both spin channels of a two-electron hydrogenic singlet are
 hydrogenic, those stay exact too ($E_x=-5\zeta/8$), while a real He density or
 the 1s core of a molecule now carries learnable exchange.
 
-\subsection{Switching the network off}
+\subsubsection{Switching the network off}
 
 The calibration is applied where the density is genuinely one-electron. The
 indicator is the product of two Gaussians,
 \begin{equation}
   \theta_1=\exp\!\left[-\left(\frac{\alpha}{a_1}\right)^{2}\right]
            \exp\!\left[-\left(\frac{1-\abs{\zeta}}{b_1}\right)^{2}\right],
-  \qquad a_1=b_1=0.30 ,
   \label{eq:one_electron_indicator}
 \end{equation}
-and both factors are needed: a two-electron singlet also has $\alpha=0$ but
+with $a_1=b_1=0.30$. Both factors are needed: a two-electron singlet also has $\alpha=0$ but
 $\zeta=0$ and has real correlation, while a spin-polarized many-electron region
 has $\abs{\zeta}=1$ but $\alpha\neq0$.
 
@@ -968,7 +1824,148 @@ condition. Since $\theta_1$ and $1-G$ have disjoint support in practice, the
 two conditions do not in fact compete, and each is imposed with the gate that
 makes it exact.
 
-\section{The strong-coupling limit}
+\subsection{Spin scaling of exchange}
+\label{sec:spin_scaling}
+
+The exchange hole is diagonal in spin,
+$h_x^{\sigma\sigma'}=\delta_{\sigma\sigma'}h_x^{\sigma\sigma}$, so the exchange
+energy separates exactly into independent same-spin pieces,
+\begin{equation}
+  E_x[n_\uparrow,n_\downarrow]=\sum_\sigma E_x^\sigma[n_\sigma],
+  \label{eq:spin_decomposition}
+\end{equation}
+each a functional of one spin alone. Equation~\eqref{eq:spin_decomposition} is
+equivalent to the Oliver--Perdew relation
+\begin{equation}
+  E_x[n_\uparrow,n_\downarrow]
+    =\tfrac12\Big(E_x[2n_\uparrow]+E_x[2n_\downarrow]\Big),
+  \label{eq:oliver_perdew}
+\end{equation}
+with $E_x[2n_\sigma]$ the spin-unpolarized functional at total density
+$2n_\sigma$. Conventional meta-GGAs satisfy it by construction: one builds the
+unpolarized form and \emph{defines} the polarized one through
+Eq.~\eqref{eq:oliver_perdew}. This functional builds both channels directly, so
+the relation must be arranged rather than assumed, and arranging it exactly
+required three changes.
+
+\subsubsection{Every same-spin quantity reads one spin}
+
+The feature vector of Eq.~\eqref{eq:features} contains $s$, $\alpha$ and
+$\zeta$, all built from the \emph{total} density. Feeding it to a same-spin
+channel makes the up-channel coefficients depend on the down density, and
+Eq.~\eqref{eq:spin_decomposition} fails. The same-spin channels therefore use
+\begin{equation}
+  \bm x_\sigma=\left(\frac{s_\sigma^2}{1+s_\sigma^2},\;
+                     \frac{1-\alpha_\sigma}{1+\alpha_\sigma}\right),
+  \qquad
+  \alpha_\sigma=\frac{\tau_\sigma-\tau_{W,\sigma}}{\tau_{{\rm unif},\sigma}},
+  \label{eq:spin_features}
+\end{equation}
+with $\tau_{W,\sigma}=\abs{\nabla n_\sigma}^2/8n_\sigma$ and
+$\tau_{{\rm unif},\sigma}=\tfrac{3}{10}(6\pi^2)^{2/3}n_\sigma^{5/3}$. Both
+entries are scaling invariant, so exact uniform coordinate scaling survives
+untouched. The spin-resolved indicator reduces correctly in both limits the
+construction relies on: $\alpha_\sigma=1$ exactly for a uniform density, and
+$1.2\times10^{-16}$ for a hydrogenic density wherever $n>10^{-6}$.
+
+The gates follow the same rule. The hole scale $\ell_\sigma$, the shape
+deviation and the one-electron calibration of the same-spin prior are gated by
+$G_\sigma$ and $\theta_1^\sigma$ built from Eq.~\eqref{eq:spin_features}. The
+one-electron indicator loses its polarization factor in the process, and should:
+$\alpha_\sigma=0$ says the \emph{channel} holds a single orbital, which is the
+condition that channel's exchange depends on, and it is satisfied by a
+one-electron system and by each channel of a two-electron singlet alike.
+
+\subsubsection{The blend must be applied per channel}
+
+These changes alone reduce the violation from order unity to about $0.3$, not to
+zero. The residue is the uniform-gas blend. Written as a single expression,
+$e=G\,e_{\rm hole}+(1-G)e_{\rm anchor}$ multiplies an energy density
+\emph{already summed over channels} by a gate built from the total density, and
+no such product can decompose. Since the energy is already a sum of three
+additive terms,
+\begin{equation}
+  e^{\sigma\sigma}=\tfrac12\frac{n_\sigma}{\lambda_\sigma}
+    \CC^{\sigma\sigma}\!\cdot\!\bm\mu,
+  \qquad
+  e^{\rm os}=\frac{n_\uparrow n_\downarrow}{n\lambda_{\rm os}}
+    \CC^{\rm os}\!\cdot\!\bm\mu,
+  \label{eq:energy_terms}
+\end{equation}
+the blend can simply be taken term by term:
+\begin{equation}
+\begin{split}
+  e_{\rm xc}={}&\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
+      +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]\\
+    &+\left(1-\theta_\sharp\right)\Big[G\,e^{\rm os}
+      +\left(1-G\right)\left(e_{\rm anchor}-e_x^{\rm S}\right)\Big],
+\end{split}
+  \label{eq:spin_blend}
+\end{equation}
+with $G_\sigma\to\tilde G_\sigma$ in single-orbital channels, as in
+Eq.~\eqref{eq:uniform_blend}.
+Spin-Slater exchange is additive over spin to machine precision, so each
+same-spin bracket is a functional of one spin. The uniform-gas limit is
+untouched: at $s=0$, $\alpha=1$ every gate vanishes and
+Eq.~\eqref{eq:spin_blend} collapses to $e_{\rm anchor}$ identically. The
+opposite-spin bracket carries the correlation remainder, which is genuinely a
+two-spin object and correctly keeps the total-density gate.
+
+\subsubsection{The Lieb--Oxford cap, applied per spin}
+
+One coupling survives even Eq.~\eqref{eq:spin_blend}: a cap imposed on the
+summed energy density. The Lieb--Oxford theorem bounds the exchange energy of
+\emph{any} density, and in particular of the fully polarized one-channel density
+$n_\sigma$, so $E_x[n_\sigma,0]\ge-C_{\rm LO}\int n_\sigma^{4/3}$. Each channel
+is therefore capped, pointwise as elsewhere, by
+\begin{equation}
+  e^{\sigma}\;\longmapsto\;\mathcal L\!\left(e^{\sigma},\,n_\sigma\right),
+  \qquad e^\sigma\ \ge\ -C_{\rm LO}\,n_\sigma^{4/3},
+  \label{eq:spin_lo}
+\end{equation}
+with $\mathcal L$ the cap of Eq.~\eqref{eq:lo_cap} and its reference
+$e_x^{\rm LDA}$ evaluated at $n_\sigma$. This keeps each channel a functional
+of its own spin, and it implies the total bound for every polarization,
+\begin{equation}
+  e^\uparrow+e^\downarrow\ \ge\ -C_{\rm LO}\left(n_\uparrow^{4/3}+n_\downarrow^{4/3}\right)
+  \ \ge\ -C_{\rm LO}\,n^{4/3},
+\end{equation}
+the second step because $t\mapsto t^{4/3}$ is superadditive. It is the
+construction behind PBE's $\kappa$: $1+\kappa=1.804$ is $C_{\rm LO}=1.679$
+measured against polarized Slater exchange. With the Chan--Handy constant used
+here the same bound reads $F_x\le1.758$ against polarized Slater exchange.
+
+Capping $\tfrac12\mathcal L(2e^\sigma,2n_\sigma)$ instead would be weaker. The
+reference is not additive,
+$(n_\uparrow+n_\downarrow)^{4/3}\neq\tfrac12\sum_\sigma(2n_\sigma)^{4/3}$ except at
+$\zeta=0$, so that cap is weaker than Eq.~\eqref{eq:spin_lo} by $2^{1/3}$ at every
+polarization: at $\zeta=1$ it admits $F_x=2.79$ against unpolarized LDA. The test
+\texttt{tests/test\_lieb\_oxford.py} forces the cap to bind.
+
+The strong-coupling bound $e_{\rm xc}\ge w_\infty$ is irreducibly a
+total-density statement and cannot be spin-resolved. In exchange-only mode it is
+also redundant, because the adiabatic-connection functional that consumes
+$w_0$ imposes the same bound on the interpolated energy; it is therefore not
+applied there.
+
+\subsubsection{Result}
+
+With all three in place, Eq.~\eqref{eq:oliver_perdew} holds to machine
+precision. Measured as a relative error against a spin-Slater control that
+returns exactly zero, across four parameter draws and three independent random
+densities, the largest violation is $1.7\times10^{-16}$, against $4.7$ before
+the same-spin channels were resolved and $0.31$ after the features and gates
+alone. The condition is now exact rather than approximate, in the same sense as
+the uniform-gas and size-consistency limits.
+
+\section{The adiabatic-connection architecture}
+\label{app:ac}
+
+The exchange limit of the hole of App.~\ref{app:hole} is the upper endpoint of a
+local interpolation along the adiabatic connection. A network supplies the
+interpolation field.
+
+\subsection{The strong-coupling limit}
 \label{sec:sce}
 
 The adiabatic connection of Eq.~\eqref{eq:ac} runs between two limits. The
@@ -991,7 +1988,7 @@ The point-charge-plus (PC) model gives the local estimate
   \label{eq:pc_model}
 \end{equation}
 which is exactly $-9/(10\,r_s)$ per electron; the Wigner calibration replaces
-$9/10$ by $0.89593$. Both are implemented; the production functional uses
+$9/10$ by $0.89593$. Both are implemented; \texttt{semilocal-ac} uses
 the Wigner value.
 
 Equation~\eqref{eq:ac_bounds} is a statement about \emph{integrals}: the
@@ -1021,7 +2018,7 @@ one-dimensional integral. This gives exact reference values at zero cost, on
 densities generated in process --- free training data that requires no
 electronic-structure calculation at all.
 
-\section{Adiabatic-connection interpolation}
+\subsection{Adiabatic-connection interpolation}
 \label{sec:ac}
 
 Given both endpoints, the functional need not represent $E_{\rm xc}$ directly.
@@ -1064,7 +2061,7 @@ Fitting the \emph{logit} of $\Phi$ by sparse regression means that any
 expression whatsoever maps back into $(0,1)$, so a sloppy symbolic fit degrades
 accuracy but never physics.
 
-\subsection{Why there is no three-point interpolation}
+\subsubsection{Why there is no three-point interpolation}
 \label{sec:isi}
 
 The shape~\eqref{eq:ac_shape} decays with the correct strong-coupling power, and
@@ -1091,7 +2088,7 @@ learned weight stayed near zero. A three-point form would need a semilocal
 weak-coupling (GL2) ingredient; until one is built, $\Phi$ is anchored on the
 uniform gas alone.
 
-\subsection{The correlation-strength descriptor}
+\subsubsection{The correlation-strength descriptor}
 
 The natural dimensionless measure of how strongly correlated a region is is the
 relative gap between the two endpoints,
@@ -1103,14 +2100,14 @@ which is small where exchange dominates and large where the strong-coupling
 limit is far below it. It is supplied to the network alongside the bounded
 scaling features of Eq.~\eqref{eq:scaling_features}.
 
-\subsection{A semilocal upper endpoint}
+\subsubsection{A semilocal upper endpoint}
 \label{sec:semilocal_ac}
 
 Taking $w_0$ to be Fock exchange makes Eq.~\eqref{eq:ac_functional} a hybrid,
-with the cost that implies. The production path instead takes $w_0$ from the
+with the cost that implies. \texttt{semilocal-ac} instead takes $w_0$ from the
 model's own exchange hole, evaluated in the exchange-only limit of
-Sec.~\ref{sec:energy}. That object is normalized, positive, Pauli-correct,
-exactly Slater for the uniform gas, and --- by Sec.~\ref{sec:one_electron} ---
+App.~\ref{sec:energy}. That object is normalized, positive, Pauli-correct,
+exactly Slater for the uniform gas, and --- by App.~\ref{sec:one_electron} ---
 exactly $-5Z/16$ for every hydrogenic one-electron density. The entire
 functional is then semilocal and costs $O(N_g)$.
 
@@ -1129,7 +2126,7 @@ What survives is worth stating precisely.
   with the minimum rounded to $C^1$ where $\abs{w_\infty-w_0}<10^{-3}\abs{w_0}$.
   Where $w_0<w_\infty$ the floor is dropped and the span closes, so correlation
   is set to zero there. It is a model bound,
-  for the two reasons given in Sec.~\ref{sec:sce}: it is imposed pointwise, and
+  for the two reasons given in App.~\ref{sec:sce}: it is imposed pointwise, and
   $w_\infty$ is the point-charge-plus model rather than the exact
   strong-coupling energy density.
 \item \textbf{The upper bound is no longer a theorem.} With a model $w_0$,
@@ -1138,7 +2135,7 @@ What survives is worth stating precisely.
   in between.
 \end{itemize}
 
-\subsection{What semilocality costs: fractional charge}
+\subsubsection{What semilocality costs: fractional charge}
 \label{sec:fractional_charge}
 
 One condition is lost, and it is instructive to show that it \emph{cannot} be
@@ -1176,7 +2173,187 @@ $f^2$ appears because the Hartree energy is computed, not modelled. Fractional
 charge is therefore not a defect of this particular semilocal functional but a
 statement about what semilocal functionals can be.
 
-\section{Nonlocal context}
+\subsection{The on-top pair density}
+\label{sec:ontop}
+
+The opposite-spin channel is seeded with an analytic coupling-averaged pair
+factor built from
+\begin{equation}
+  g_\lambda(0)=1-\lambda\left[1-g_\star\right],
+  \qquad g_\star=\frac{1}{1+r_s},
+  \label{eq:ontop_prior}
+\end{equation}
+and App.~\ref{app:limitations} already noted that the cusp \emph{ratio} is exact
+given $g_\lambda(0)$ while $g_\lambda(0)$ itself is not. This section reports
+how wrong it is, and what replaces it.
+
+\subsubsection{Measured against full configuration interaction}
+
+For a two-electron singlet the pair density is
+\begin{equation}
+  P(\rr_1,\rr_2)=\sum_{pqrs}\Gamma_{pqrs}
+    \varphi_p(\rr_1)\varphi_q(\rr_1)\varphi_r(\rr_2)\varphi_s(\rr_2),
+  \label{eq:pair_density_fci}
+\end{equation}
+with $\Gamma$ the two-body reduced density matrix, so the opposite-spin on-top
+factor is $g_{\rm os}(0)=2P(\rr,\rr)/n(\rr)^2$: unity for an uncorrelated
+singlet, and falling to zero as the electrons localize. Evaluated from full CI
+in a cc-pVDZ basis and averaged with weight $n\,w$ (on-top densities converge
+slowly with the basis, so these values are not basis-set limits):
+
+\begin{center}
+\begin{tabular}{lrrr}
+\hline
+system & FCI/cc-pVDZ & Eq.~\eqref{eq:ontop_prior} & ratio \\
+\hline
+He              & $0.7048$ & $0.4634$ & $1.52$ \\
+H$_2$ ($R_e$)   & $0.5464$ & $0.3754$ & $1.46$ \\
+H$_2$ ($2R_e$)  & $0.3616$ & $0.3260$ & $1.11$ \\
+H$_2$ ($4\,a_0$)& $0.1671$ & $0.3169$ & $0.53$ \\
+\hline
+\end{tabular}
+\end{center}
+
+Two things follow, and the second is the important one. The prior is roughly
+$50\%$ too small at equilibrium geometries, in the direction of too much
+correlation. And \emph{the sign of the error reverses}: the FCI average falls
+from $0.55$ at $R_e$ to $0.17$ at $4\,a_0$, and continues towards zero, as the
+electrons localize on separate atoms, while a function of $r_s$ alone returns
+$0.32$ and rises.
+
+That collapse is static correlation. It is the same physics the
+symmetry-broken self-interaction-correction literature describes as electrons
+localizing on opposite sides of a trap, and Eq.~\eqref{eq:ontop_prior}, being
+local in the density, cannot see it. This is not a deficiency of one particular
+ansatz: \emph{no} local function of $n$ can supply $g(0)$ at dissociation,
+because two densities that agree locally can differ in whether the electrons
+they describe are localized apart.
+
+\subsubsection{Where the correction belongs}
+
+An obvious response is to let the network predict $g(0)$ inside the hole. In the
+adiabatic-connection functional that is the wrong place, and instructively so:
+$w_0$ is by definition the $\lambda\to0$ \emph{exchange} endpoint, its
+sub-model runs with the opposite-spin channel inactive, and a head attached
+there is inert --- correctly, since the on-top pair factor is a correlation
+quantity and in this construction correlation lives entirely in $\Phi$.
+
+The right observation is that $\Phi$ and the coupling average
+\begin{equation}
+  \left\langle g(0)\right\rangle=\int_0^1 g_\lambda(0)\,\dd\lambda
+  = 1-\tfrac12\left[1-g_\star\right]
+  = \frac{2+r_s}{2\left(1+r_s\right)}
+  \label{eq:coupling_averaged_ontop}
+\end{equation}
+are the same kind of object: dimensionless, confined to $(0,1)$, tending to one
+when the electrons are uncorrelated and to zero under strong correlation. So
+$\langle g(0)\rangle$ is a candidate \emph{anchor} for $\Phi$ rather than merely
+a descriptor of it.
+
+Taken literally, Eq.~\eqref{eq:coupling_averaged_ontop} is a function of $r_s$
+and adds nothing. The content is the nonlocal correction, which enters through
+the embedding $\bm h$ carrying the message of App.~\ref{sec:nonlocal_blocks}:
+\begin{equation}
+  \mathrm{logit}\left\langle g(0)\right\rangle_\theta
+  = \mathrm{logit}\,\frac{2+r_s}{2(1+r_s)}
+  + c\,\tanh\!\left(\bm w\cdot\bm h\right),
+  \label{eq:learned_ontop}
+\end{equation}
+which is bounded in $(0,1)$ by construction. It joins the anchor with its own
+learned weight,
+\begin{equation}
+  \mathrm{logit}\,\Phi_{\rm anchor}
+  = \mathrm{logit}\,\Phi_{\rm UEG}
+  + G\,m_{\rm ot}\Delta_{\rm ot},
+  \label{eq:three_anchor}
+\end{equation}
+where $m_{\rm ot}=2\sigma(p)-1$ with $p$ initialized to zero, so an untrained functional is exactly the
+anchored one --- the model's own exchange plus PW92 correlation --- and the LSDA
+limit is untouched. Anchoring on $e_{\rm xc}^{\rm LSDA}$ itself would not do. That
+value lies in $(0,1)$ only where $e^{\rm LSDA}<w_0$, so it clamps wherever the
+calibrated exchange is deeper than LSDA: all of He and H$_2$ and every 1s core.
+There it leaves correlation zero over $43$--$87\%$ of the XC energy of real
+molecules, and the gradients reaching the head are attenuated by about $10^{-6}$.
+
+\subsubsection{Measured effect}
+
+Held-out atomization energies on a CCSD(T)/cc-pVDZ set of ten molecules, three
+reactions never seen in training, twenty epochs, three paired seeds differing
+only in whether the head of Eq.~\eqref{eq:learned_ontop} and its weight
+$m_{\rm ot}$ are trained:
+
+\begin{center}
+\begin{tabular}{crrr}
+\hline
+seed & learned & frozen & difference \\
+\hline
+$0$ & $15.76$ & $43.70$ & $-27.94$ \\
+$1$ & $37.30$ & $46.82$ & $-9.52$ \\
+$2$ & $15.32$ & $45.17$ & $-29.85$ \\
+\hline
+mean & $22.79$ & $45.23$ & $-22.44$ \\
+\hline
+\end{tabular}
+\end{center}
+
+All in kcal/mol. The learned arm is better in three seeds of three: mean paired
+difference $-22.44$, standard error $6.5$, paired $t=-3.5$ on two degrees of
+freedom, so $p=0.07$ (two-sided) and a $95\%$ interval of $[-50,+5.5]$. With
+three pairs no sign or rank test can fall below $p=0.25$. The result is
+suggestive, not established. The learned arm also adds a global mixing weight,
+which may account for part of the gain.
+
+\paragraph{On the necessity of paired seeds.}
+That last comparison is not a formality. On this dataset the held-out error of a
+single run ranges from $11$ to $217$~kcal/mol depending only on the random
+initialization, a standard deviation of order $10^2$ against effects of order
+$10$. Two earlier comparisons in the development of this functional were
+reported as improvements and later retracted, both because they rested on
+single runs drawn from that distribution. No architectural claim here rests on
+fewer than three paired seeds, and the paired difference is the only statistic
+quoted.
+
+\subsection{The coupling-constant curve}
+\label{sec:lambda_transformer}
+
+An earlier version predicted the whole curve $W_\lambda$ at Gauss--Legendre
+nodes with a transformer over the coupling constant. Only one scalar of its
+$Q+1$ outputs reached the energy, as a gated correction to the logit of $\Phi$,
+so its monotone, bounded curve constrained an auxiliary tensor rather than the
+energy, and in paired seeds it tied an attention-free control
+($+0.31\pm0.22$~kcal/mol) at $3.2$ times the training cost. It was removed.
+
+The functional's own coupling-constant curve is in any case fixed by its
+density scaling,
+\begin{equation}
+  W_\lambda[n]=\frac{\partial}{\partial\lambda}\!\left[\lambda^2E_{\rm
+  xc}[n_{1/\lambda}]\right],
+  \qquad n_\gamma(\rr)=\gamma^3n(\gamma\rr),
+  \label{eq:own_curve}
+\end{equation}
+and on a grid $n_{1/\lambda}$ is the same set of points moved to $\lambda\rr$,
+with values $n/\lambda^3$, $\nabla n/\lambda^4$, $\tau/\lambda^5$ and weights
+$\lambda^3w$. The derivative is taken by automatic differentiation
+(\texttt{attn\_dft.adiabatic}). For pure exchange, $E_x[n_\gamma]=\gamma E_x[n]$
+makes the curve flat at $E_x$, which the tests confirm to $10^{-9}$.
+
+The exact $W_\lambda$ decreases monotonically. The untrained functional obeys
+this on every density tried, but it is not structural: random parameters of
+size $2$ broke it in $2$ of $36$ curves (He and molecule-like densities, $50$
+nodes in $(0,1]$). Stage~1 therefore adds the penalty
+$\sum_k\mathrm{relu}(W_{\lambda_{k+1}}-W_{\lambda_k})^2$ on the hydrogenic
+two-electron cases (their grids are small), at
+$\lambda\in\{0.05,0.2,0.4,0.6,0.8,1\}$. It acts on the curve that
+actually produces the energy. Its second derivatives make a Stage-1 epoch about
+six times slower, a few minutes in all.
+
+\section{Nonlocal blocks for correlation}
+\label{app:nonlocal}
+
+Both earlier architectures can take nonlocal information into their correlation.
+All of it is off by default.
+
+\subsection{Nonlocal context}
 \label{sec:context}
 
 The coefficients may be conditioned on more than the local descriptors. We use
@@ -1204,7 +2381,7 @@ than as a smooth envelope. We replace it by
 with $L$ a trainable reference length. This is dimensionless, smooth, monotone
 in the density and bounded in $(0,1]$.
 
-\subsection{Where the nonlocal message may act}
+\subsubsection{Where the nonlocal message may act}
 \label{sec:nonlocal_placement}
 
 The block above is not free to feed every part of the model, and getting this
@@ -1245,10 +2422,10 @@ has not been trained on chemistry; every number reported here comes from
 analytic conditions and randomized parameters, so its usefulness is at present a
 design argument rather than a measurement.
 
-\subsection{A Hartree-potential endpoint for one-electron systems}
+\subsubsection{A Hartree-potential endpoint for one-electron systems}
 \label{sec:vh}
 
-Section~\ref{sec:fractional_charge} showed that no semilocal functional can
+Appendix~\ref{sec:fractional_charge} showed that no semilocal functional can
 satisfy Eq.~\eqref{eq:fractional_charge}, because the exact condition needs
 $f^2$ while any functional of $n^{4/3}$ delivers $f^{4/3}$. For one-electron
 systems the Hartree potential supplies the missing nonlocality without exact
@@ -1275,7 +2452,7 @@ The Hartree potential is \emph{linear} in the density, so under $n\to fn$ both
 factors scale and the product carries the square:
 \begin{equation}
   -\tfrac12(fn)(fv_{\rm H})=-f^2\,\tfrac12nv_{\rm H}
-  \;\;\Longrightarrow\;\;
+  \;\Rightarrow\;
   E_{\rm xc}[f\,n_{1s}]=-f^2\,U[n_{1s}] ,
   \label{eq:vh_fractional}
 \end{equation}
@@ -1340,7 +2517,7 @@ molecule, the endpoint places N$_2$ $3.7\,E_h$ below LSDA. The construction is
 therefore exact for H, He$^+$, H$_2^+$ at any bond length, and fractional
 occupations of them, and for each spin channel of a two-electron singlet
 (exchange only). It does not repair the delocalization error of many-electron
-systems, and the production functional does not use it.
+systems, and it is off by default.
 
 Gating a semilocal energy density by an iso-orbital indicator to remove
 one-electron self-interaction is the Perdew--Zunger idea in orbital-free
@@ -1349,237 +2526,16 @@ the $\lambda\to0$ \emph{endpoint of an adiabatic connection} whose other endpoin
 is the strictly-correlated-electron limit, so the exactness survives the
 interpolation instead of being an additive correction that must then be damped.
 
-\section{The machine-learning architecture}
-\label{sec:ml}
-
-This section describes the network in full. The guiding idea is simple to
-state: \emph{the network is only allowed to move in directions that no exact
-condition constrains}. Everything it produces is passed through a projection
-that removes any component violating a sum rule, and is then multiplied by
-gates that vanish wherever the physics is already known. What follows makes
-each of those steps explicit.
-
-\subsection{What the network predicts}
-
-The network never predicts an energy. It predicts either
-\begin{itemize}
-\item the coefficients $\CC^{\sigma\sigma'}$ of the hole in the radial basis of
-  Sec.~\ref{sec:basis}, together with the hole widths $\ell_\sigma$; or
-\item the single bounded field $\Phi\in(0,1)$ of Sec.~\ref{sec:ac}.
-\end{itemize}
-In the second case the network output is one number per grid point. That is a
-deliberate choice: a small, bounded output is what symbolic regression can later
-turn into a closed-form expression, and a bounded output cannot break the
-adiabatic-connection inequalities however badly it is trained.
-
-\subsection{Descriptors}
-
-Everything begins with quantities that are invariant under uniform coordinate
-scaling. Writing $n=n_\uparrow+n_\downarrow$,
-\begin{align}
-  k_F &= \left(3\pi^2n\right)^{1/3}, &
-  s &= \frac{\abs{\nabla n}}{2k_Fn}, \nonumber\\
-  \alpha &= \frac{\tau-\tau_W}{\tau_{\rm unif}}, &
-  \zeta &= \frac{n_\uparrow-n_\downarrow}{n},
-  \label{eq:descriptors}
-\end{align}
-with $\tau_W=\abs{\nabla n}^2/8n$ the von Weizs\"acker kinetic energy density and
-$\tau_{\rm unif}=\tfrac{3}{10}(6\pi^2)^{2/3}\big(n_\uparrow^{5/3}
-+n_\downarrow^{5/3}\big)$. Under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$ the three
-quantities $s$, $\alpha$ and $\zeta$ are unchanged while
-$r_s\to r_s/\gamma$; this is why $r_s$ is withheld from the branch that must
-respect exchange scaling.
-
-Raw descriptors are unbounded, which makes a network hard to train and easy to
-extrapolate badly. Each is therefore squashed into $[0,1]$ or $[-1,1]$ by a
-M\"obius map, giving the five-component \emph{correlation feature vector}
-\begin{equation}
-  \bm x_\sigma=\left(
-    \frac{s^2}{1+s^2},\;
-    \frac{1-\alpha}{1+\alpha},\;
-    \zeta,\;
-    \frac{s_\sigma^2}{1+s_\sigma^2},\;
-    \frac{s_{\bar\sigma}^2}{1+s_{\bar\sigma}^2}
-  \right),
-  \label{eq:features}
-\end{equation}
-to which the correlation branch appends the density scale, giving
-$\bm y_\sigma=(\bm x_\sigma,\;r_s/(1+r_s))$.
-
-Equation~\eqref{eq:features} is used \emph{only} by the branches that drive
-correlation and the opposite-spin channel. Its entries $s$, $\alpha$ and
-$\zeta$ are built from the total density, which is appropriate there ---
-correlation is a genuinely two-spin object --- but fatal for a same-spin
-channel, which must read one spin alone if exchange is to decompose. The
-same-spin branch therefore uses the two-component vector of
-Eq.~\eqref{eq:spin_features} instead. The maps are monotone and
-invertible, so no information is discarded --- only its range is controlled. The
-correlation branch is the only place $r_s$ appears, because correlation
-genuinely is not scaling covariant while exchange is.
-
-\subsection{The encoder}
-
-Each feature vector is embedded by a small residual multilayer perceptron. With
-$L$ hidden layers of width $D$ and $\varsigma$ the SiLU nonlinearity
-$\varsigma(t)=t\,\sigma(t)$,
-\begin{equation}
-  \bm h = \mathrm{LN}\!\left[
-    W_{L+1}\,\varsigma\!\left(\cdots\varsigma\left(W_1\bm x+\bm b_1\right)\cdots\right)
-    + S\bm x
-  \right],
-  \label{eq:encoder}
-\end{equation}
-where $S$ is a linear skip (the identity when the widths match) and
-$\mathrm{LN}$ is layer normalization. SiLU is chosen over ReLU because the
-functional derivative $\delta E_{\rm xc}/\delta n$ is needed for
-self-consistency, and a ReLU network has a discontinuous derivative that shows
-up as noise in the potential.
-
-Two encoders are used, and what each may read is dictated by the physics rather
-than by convenience. The \emph{same-spin branch} drives the hole width
-$\ell_\sigma$ and the same-spin shape --- both of which enter
-$E_x^\sigma$ --- and is fed the two-component vector of
-Eq.~\eqref{eq:spin_features}, which contains only that spin's own invariants.
-The \emph{correlation branch} drives the opposite-spin channel and is fed
-$\bm y_\sigma$, which may and should contain the total-density quantities,
-because correlation between opposite spins is not a one-spin object. The
-asymmetry is not a design preference: exchange decomposes over spin exactly and
-correlation does not, and Sec.~\ref{sec:spin_scaling} shows what happens when
-the same-spin branch is allowed to see the other spin.
-
-\subsection{Spin-label symmetry, imposed by averaging}
-
-The exact functional obeys
-$E_{\rm xc}[n_\uparrow,n_\downarrow]=E_{\rm xc}[n_\downarrow,n_\uparrow]$. Rather
-than hope a network learns this, the same weights are evaluated on both spin
-orderings and the results averaged:
-\begin{equation}
-  \bm h = \tfrac12\left[\,\bm h(\bm x_\uparrow)+\bm h(\bm x_\downarrow)\,\right].
-  \label{eq:spin_symmetry}
-\end{equation}
-Because $\bm x_\downarrow$ is exactly $\bm x_\uparrow$ with $\zeta\to-\zeta$ and
-the two spin-resolved entries exchanged, the average is invariant under the swap
-by construction, and the residual is zero to machine precision.
-
-\subsection{Heads, and how their outputs are bounded}
-
-Each head is a single linear map, initialized to zero so that an untrained model
-is exactly the analytic prior. The opposite-spin correlation length
-$\lambda_{\rm os}=\ell_{\rm os}/k_F$ is produced in the exponent, which keeps it
-positive without a clamp:
-\begin{equation}
-  \ell_{\rm os}=\exp\!\left[G_{\rm net}\,\ell_{\max}\tanh\!
-    \left(\bm w_\ell\!\cdot\!\bm h_{\rm os}\right)\right],
-  \label{eq:scale_head}
-\end{equation}
-so $\ell_{\rm os}\in[e^{-\ell_{\max}},e^{+\ell_{\max}}]$ always. The shape
-deviations are bounded in the same way and then rescaled so that one unit of
-network output means the same fractional change of the hole for every basis
-element:
-\begin{equation}
-  \Delta C_k = \frac{\Lambda\,U}{\max_u\abs{B_k(u)}}\,
-  \tanh\!\left(\bm w_k\!\cdot\!\bm h\right).
-  \label{eq:deviation_head}
-\end{equation}
-Here $U$ carries the physical units of the channel --- $1/6\pi^2$ for the
-same-spin channels and $n\lambda_{\rm os}^3$ for the opposite-spin one --- and
-the division by the peak amplitude $\max_u\abs{B_k}$ matters because the peaks of
-the default basis span three orders of magnitude; without it a single bound would
-permit wildly different excursions depending on which element the network loaded.
-
-The gate $G_{\rm net}$ appearing in Eq.~\eqref{eq:scale_head} is
-\begin{equation}
-  G_{\rm net}=G(s,\alpha)\left(1-\theta_1\right),
-  \label{eq:net_gate}
-\end{equation}
-with $G$ the inhomogeneity gate of Eq.~\eqref{eq:gate} and $\theta_1$ the
-one-electron indicator of Eq.~\eqref{eq:one_electron_indicator}. It is zero for a
-uniform density and zero in a one-electron region, which is precisely why those
-two limits are exact for \emph{any} parameters.
-
-Finally the deviation is projected onto the null space of the constraint rows,
-$\CC=\CC_{\rm prior}+\Pi_0\Delta\CC$ with $\Pi_0=I-A^{\mathsf T}(AA^{\mathsf
-T})^{-1}A$ of Eq.~\eqref{eq:null_projection}, and the step is shortened if
-necessary to keep the pair density non-negative. The network therefore cannot
-violate charge, on-top or cusp conditions no matter what it outputs.
-
-\subsection{What the hole scale is, and what it is not}
-\label{sec:ell_meaning}
-
-The quantity $\ell_\sigma$ is called the hole scale throughout, and the name is
-misleading in a way worth stating plainly, because it has twice prompted
-attempts to calibrate it as though it were the width of the same-spin hole.
-
-Write the same-spin analytic prior in the reduced variable $x=u/\lambda_\sigma$
-with $\lambda_\sigma=\ell/k_{F\sigma}$:
-\begin{equation}
-  \bar g_{\sigma\sigma}(x)=1-f(\ell x)^2 .
-  \label{eq:prior_reduced}
-\end{equation}
-Substituting the definition of the scale,
-\begin{equation}
-  \ell x=\ell\cdot\frac{u}{\lambda_\sigma}
-        =\ell\cdot\frac{u\,k_{F\sigma}}{\ell}
-        =k_{F\sigma}u ,
-  \label{eq:ell_cancels_again}
-\end{equation}
-so $\ell$ \emph{cancels identically}. The prior is the same function of the
-physical separation $u$, and therefore carries the same energy, for every value
-of $\ell$; numerically the energy moment agrees to ten decimal places across a
-factor of ten in $\ell$.
-
-The apparent $1/\ell$ in the energy does not rescue it. The prefactor
-$n_\sigma/\lambda_\sigma$ scales as $1/\ell$, but the coefficients are fixed by
-constraints whose targets also carry $\ell$ --- the Pauli row is
-$\sum_kC_kb_k=-\ell^3/6\pi^2$ --- and the two dependences cancel. This is simply
-a change of variables: rescaling $u\to x=u/\lambda$ cannot alter
-$\int f(u)\,\dd u$, since the factor enters once through the Jacobian and once
-through the integrand.
-
-What $\ell$ does set is the length scale on which the \emph{learned correction}
-lives. That is deliberate, and it buys a guarantee: because
-Eq.~\eqref{eq:prior_reduced} is the exact uniform-gas hole for any $\ell$, the
-network cannot break the uniform-gas limit by driving the width --- not after
-poor training, not for adversarial parameters.
-
-Nothing is lost by this. The width of the \emph{total} hole remains a genuine
-degree of freedom: the correction carries zero net charge and zero on-top change,
-but it may freely move weight from small to large $u$, which is a widening, and
-which changes $\int u\,h\,\dd u$ and hence the energy. What is lost is only the
-possibility of using $\ell$ as a calibration knob, and that loss is total: in a
-one-electron region the correction is gated off by $1-\theta_1$, so only the
-$\ell$-independent prior survives and $\partial E/\partial\ell$ vanishes
-exactly. The one-electron condition is therefore imposed along a null-space
-direction, Sec.~\ref{sec:one_electron}, and not through the scale.
-
-This applies to the same-spin channels only. Their two constraint rows are
-density free, which is simultaneously why same-spin exchange is exactly
-scaling covariant and why $\ell$ is inert there. The opposite-spin scale is
-different and genuinely physical: its cusp target $\kappa\,n\,\lambda_{\rm os}^4$
-carries the density explicitly, so $\lambda_{\rm os}$ is a real correlation
-length rather than a coordinate label.
-
-\paragraph{Why the same-spin scale is fixed.}
-A learned $\ell_\sigma$ only stretched the learned correction, which the
-multi-width basis already spans, so the pair $(\ell,\Delta\CC)$ had a nearly
-flat direction. And the prior of Eq.~\eqref{eq:prior_reduced} lies in the basis
-only at $\ell=1$; elsewhere its least-squares fit was infeasible. The functional
-therefore uses $\ell_\sigma=1$: the same-spin prior is the Fermi element
-exactly, its equality rows and null-space projector are constants, and the
-untrained same-spin hole is the exact Fermi hole at every point. The
-opposite-spin scale is kept; \texttt{scale\_saturation} reports how close it
-sits to its bound.
-
-\section{Nonlocal blocks}
+\subsection{Nonlocal blocks}
 \label{sec:nonlocal_blocks}
 
 Semilocal descriptors know nothing beyond a point. Two blocks supply context:
 an atom-centred one, at $O(N_gN_{\rm atoms})$, and a density-only one at
 $O(N_gN_c)$. Both are exactly translation and rotation invariant and size
 consistent, and both feed the correlation branch only, for the reason given in
-Sec.~\ref{sec:nonlocal_placement}.
+App.~\ref{sec:nonlocal_placement}.
 
-\subsection{Atom-centered factorized attention}
+\subsubsection{Atom-centered factorized attention}
 
 This block follows the architecture of Kulaev \emph{et al.}~\cite{Kulaev2026},
 Eqs.~(6)--(13), to which the credit belongs; that work routes interactions
@@ -1594,12 +2550,11 @@ $\hat\uu_{iA}=\uu_{iA}/u_{iA}$. The pair carries real spherical harmonics up to
 $\ell=2$,
 $\mathbf Y(\hat\uu)=\big(Y_{00},\,Y_{1m},\,Y_{2m}\big)$, and a learned radial
 profile multiplied by a quintic cutoff,
-\begin{equation}
-  \bm R(u)=\mathrm{MLP}(u)\,f_{\rm cut}(u),
-  \qquad
+\begin{gather}
+  \bm R(u)=\mathrm{MLP}(u)\,f_{\rm cut}(u),\nonumber\\
   f_{\rm cut}(u)=1-6t^5+15t^4-10t^3,\quad t=u/R_c,
   \label{eq:quintic}
-\end{equation}
+\end{gather}
 which has $f_{\rm cut}(R_c)=f_{\rm cut}'(R_c)=f_{\rm cut}''(R_c)=0$, so the
 message and its first two derivatives go to zero smoothly at the cutoff and the
 forces stay continuous.
@@ -1653,7 +2608,7 @@ wavelength with a trainable length $L$,
 \end{equation}
 which is dimensionless, smooth and monotone in the density.
 
-\subsection{Density attention}
+\subsubsection{Density attention}
 \label{sec:density_attention}
 
 Attending to nuclei makes $E_{\rm xc}$ depend on $\{\mathbf R_A,Z_A\}$. For
@@ -1680,10 +2635,9 @@ $\bm k^h=W_k^h\bm h$, $\bm v^h=W_v^h\bm h$,
         e^{\bm q^h(\rr)\cdot\bm k^h(\rr')/\sqrt d-\gamma_hu^2}\,\bm v^h(\rr')\,\dd\rr'}
        {\displaystyle\varepsilon+\int n(\rr')\,f(u^2)\,
         e^{\bm q^h(\rr)\cdot\bm k^h(\rr')/\sqrt d-\gamma_hu^2}\,\dd\rr'},
-  \qquad u=\abs{\rr-\rr'},
   \label{eq:density_attention}
 \end{equation}
-with a learned width $\gamma_h=e^{\vartheta_h}>0$ per head and the envelope
+with $u=\abs{\rr-\rr'}$, a learned width $\gamma_h=e^{\vartheta_h}>0$ per head and the envelope
 \begin{equation}
   f(u^2)=\left(1-u^2/r_c^2\right)^3\quad(u<r_c),\qquad f=0\quad(u\ge r_c).
   \label{eq:envelope}
@@ -1693,10 +2647,9 @@ weights are
 \begin{equation}
   A^h_{ij}=\mu_j\,f(u_{ij}^2)\,
   \exp\!\left(\bm q^h_i\cdot\bm k^h_j/\sqrt d-\gamma_hu_{ij}^2\right),
-  \qquad \mu_j=w_jn_j ,
   \label{eq:attention_weights}
 \end{equation}
-the number of electrons in cell $j$ times a learned affinity, and
+the number of electrons $\mu_j=w_jn_j$ in cell $j$ times a learned affinity, and
 $\bm o^h_i=\sum_jA^h_{ij}\bm v^h_j/(\varepsilon+\sum_jA^h_{ij})$. The heads are
 concatenated and projected back to the embedding by a zero-initialized matrix,
 so an untrained block contributes nothing.
@@ -1768,44 +2721,237 @@ inside the logit, so that the kernel is a positive Gaussian times a compact
 envelope rather than a factor applied after the softmax; support compact in
 $\abs{\rr_i-\rr_j}$ itself, so that no nuclear positions enter; and the sink.
 
-\section{The coupling-constant curve}
-\label{sec:lambda_transformer}
+\section{Network, training, tests and cost of the earlier architectures}
+\label{app:practice}
 
-An earlier version predicted the whole curve $W_\lambda$ at Gauss--Legendre
-nodes with a transformer over the coupling constant. Only one scalar of its
-$Q+1$ outputs reached the energy, as a gated correction to the logit of $\Phi$,
-so its monotone, bounded curve constrained an auxiliary tensor rather than the
-energy, and in paired seeds it tied an attention-free control
-($+0.31\pm0.22$~kcal/mol) at $3.2$ times the training cost. It was removed.
+\subsection{The machine-learning architecture}
+\label{sec:ml}
 
-The functional's own coupling-constant curve is in any case fixed by its
-density scaling,
+This section describes the network in full. The guiding idea is simple to
+state: \emph{the network is only allowed to move in directions that no exact
+condition constrains}. Everything it produces is passed through a projection
+that removes any component violating a sum rule, and is then multiplied by
+gates that vanish wherever the physics is already known. What follows makes
+each of those steps explicit.
+
+\subsubsection{What the network predicts}
+
+The network never predicts an energy. It predicts either
+\begin{itemize}
+\item the coefficients $\CC^{\sigma\sigma'}$ of the hole in the radial basis of
+  App.~\ref{sec:basis}, together with the hole widths $\ell_\sigma$; or
+\item the single bounded field $\Phi\in(0,1)$ of App.~\ref{sec:ac}.
+\end{itemize}
+In the second case the network output is one number per grid point. That is a
+deliberate choice: a small, bounded output is what symbolic regression can later
+turn into a closed-form expression, and a bounded output cannot break the
+adiabatic-connection inequalities however badly it is trained.
+
+\subsubsection{Descriptors}
+
+Everything begins with quantities that are invariant under uniform coordinate
+scaling. Writing $n=n_\uparrow+n_\downarrow$,
+\begin{align}
+  k_F &= \left(3\pi^2n\right)^{1/3}, &
+  s &= \frac{\abs{\nabla n}}{2k_Fn}, \nonumber\\
+  \alpha &= \frac{\tau-\tau_W}{\tau_{\rm unif}}, &
+  \zeta &= \frac{n_\uparrow-n_\downarrow}{n},
+  \label{eq:descriptors}
+\end{align}
+with $\tau_W=\abs{\nabla n}^2/8n$ the von Weizs\"acker kinetic energy density and
+$\tau_{\rm unif}=\tfrac{3}{10}(6\pi^2)^{2/3}\big(n_\uparrow^{5/3}
++n_\downarrow^{5/3}\big)$. Under $n_\gamma(\rr)=\gamma^3n(\gamma\rr)$ the three
+quantities $s$, $\alpha$ and $\zeta$ are unchanged while
+$r_s\to r_s/\gamma$; this is why $r_s$ is withheld from the branch that must
+respect exchange scaling.
+
+Raw descriptors are unbounded, which makes a network hard to train and easy to
+extrapolate badly. Each is therefore squashed into $[0,1]$ or $[-1,1]$ by a
+M\"obius map, giving the five-component \emph{correlation feature vector}
 \begin{equation}
-  W_\lambda[n]=\frac{\partial}{\partial\lambda}\!\left[\lambda^2E_{\rm
-  xc}[n_{1/\lambda}]\right],
-  \qquad n_\gamma(\rr)=\gamma^3n(\gamma\rr),
-  \label{eq:own_curve}
+  \bm x_\sigma=\left(
+    \frac{s^2}{1+s^2},\;
+    \frac{1-\alpha}{1+\alpha},\;
+    \zeta,\;
+    \frac{s_\sigma^2}{1+s_\sigma^2},\;
+    \frac{s_{\bar\sigma}^2}{1+s_{\bar\sigma}^2}
+  \right),
+  \label{eq:features}
 \end{equation}
-and on a grid $n_{1/\lambda}$ is the same set of points moved to $\lambda\rr$,
-with values $n/\lambda^3$, $\nabla n/\lambda^4$, $\tau/\lambda^5$ and weights
-$\lambda^3w$. The derivative is taken by automatic differentiation
-(\texttt{attn\_dft.adiabatic}). For pure exchange, $E_x[n_\gamma]=\gamma E_x[n]$
-makes the curve flat at $E_x$, which the tests confirm to $10^{-9}$.
+to which the correlation branch appends the density scale, giving
+$\bm y_\sigma=(\bm x_\sigma,\;r_s/(1+r_s))$.
 
-The exact $W_\lambda$ decreases monotonically. The untrained functional obeys
-this on every density tried, but it is not structural: random parameters of
-size $2$ broke it in $2$ of $36$ curves (He and molecule-like densities, $50$
-nodes in $(0,1]$). Stage~1 therefore adds the penalty
-$\sum_k\mathrm{relu}(W_{\lambda_{k+1}}-W_{\lambda_k})^2$ on the hydrogenic
-two-electron cases (their grids are small), at
-$\lambda\in\{0.05,0.2,0.4,0.6,0.8,1\}$. It acts on the curve that
-actually produces the energy. Its second derivatives make a Stage-1 epoch about
-six times slower, a few minutes in all.
+Equation~\eqref{eq:features} is used \emph{only} by the branches that drive
+correlation and the opposite-spin channel. Its entries $s$, $\alpha$ and
+$\zeta$ are built from the total density, which is appropriate there ---
+correlation is a genuinely two-spin object --- but fatal for a same-spin
+channel, which must read one spin alone if exchange is to decompose. The
+same-spin branch therefore uses the two-component vector of
+Eq.~\eqref{eq:spin_features} instead. The maps are monotone and
+invertible, so no information is discarded --- only its range is controlled. The
+correlation branch is the only place $r_s$ appears, because correlation
+genuinely is not scaling covariant while exchange is.
 
-\section{Training}
-\label{sec:training}
+\subsubsection{The encoder}
 
-\subsection{Analytic conditions}
+Each feature vector is embedded by a small residual multilayer perceptron. With
+$L$ hidden layers of width $D$ and $\varsigma$ the SiLU nonlinearity
+$\varsigma(t)=t\,\sigma(t)$,
+\begin{equation}
+  \bm h = \mathrm{LN}\!\left[
+    W_{L+1}\,\varsigma\!\left(\cdots\varsigma\left(W_1\bm x+\bm b_1\right)\cdots\right)
+    + S\bm x
+  \right],
+  \label{eq:encoder}
+\end{equation}
+where $S$ is a linear skip (the identity when the widths match) and
+$\mathrm{LN}$ is layer normalization. SiLU is chosen over ReLU because the
+functional derivative $\delta E_{\rm xc}/\delta n$ is needed for
+self-consistency, and a ReLU network has a discontinuous derivative that shows
+up as noise in the potential.
+
+Two encoders are used, and what each may read is dictated by the physics rather
+than by convenience. The \emph{same-spin branch} drives the hole width
+$\ell_\sigma$ and the same-spin shape --- both of which enter
+$E_x^\sigma$ --- and is fed the two-component vector of
+Eq.~\eqref{eq:spin_features}, which contains only that spin's own invariants.
+The \emph{correlation branch} drives the opposite-spin channel and is fed
+$\bm y_\sigma$, which may and should contain the total-density quantities,
+because correlation between opposite spins is not a one-spin object. The
+asymmetry is not a design preference: exchange decomposes over spin exactly and
+correlation does not, and App.~\ref{sec:spin_scaling} shows what happens when
+the same-spin branch is allowed to see the other spin.
+
+\subsubsection{Spin-label symmetry, imposed by averaging}
+
+The exact functional obeys
+$E_{\rm xc}[n_\uparrow,n_\downarrow]=E_{\rm xc}[n_\downarrow,n_\uparrow]$. Rather
+than hope a network learns this, the same weights are evaluated on both spin
+orderings and the results averaged:
+\begin{equation}
+  \bm h = \tfrac12\left[\,\bm h(\bm x_\uparrow)+\bm h(\bm x_\downarrow)\,\right].
+  \label{eq:spin_symmetry}
+\end{equation}
+Because $\bm x_\downarrow$ is exactly $\bm x_\uparrow$ with $\zeta\to-\zeta$ and
+the two spin-resolved entries exchanged, the average is invariant under the swap
+by construction, and the residual is zero to machine precision.
+
+\subsubsection{Heads, and how their outputs are bounded}
+
+Each head is a single linear map, initialized to zero so that an untrained model
+is exactly the analytic prior. The opposite-spin correlation length
+$\lambda_{\rm os}=\ell_{\rm os}/k_F$ is produced in the exponent, which keeps it
+positive without a clamp:
+\begin{equation}
+  \ell_{\rm os}=\exp\!\left[G_{\rm net}\,\ell_{\max}\tanh\!
+    \left(\bm w_\ell\!\cdot\!\bm h_{\rm os}\right)\right],
+  \label{eq:scale_head}
+\end{equation}
+so $\ell_{\rm os}\in[e^{-\ell_{\max}},e^{+\ell_{\max}}]$ always. The shape
+deviations are bounded in the same way and then rescaled so that one unit of
+network output means the same fractional change of the hole for every basis
+element:
+\begin{equation}
+  \Delta C_k = \frac{\Lambda\,U}{\max_u\abs{B_k(u)}}\,
+  \tanh\!\left(\bm w_k\!\cdot\!\bm h\right).
+  \label{eq:deviation_head}
+\end{equation}
+Here $U$ carries the physical units of the channel --- $1/6\pi^2$ for the
+same-spin channels and $n\lambda_{\rm os}^3$ for the opposite-spin one --- and
+the division by the peak amplitude $\max_u\abs{B_k}$ matters because the peaks of
+the default basis span three orders of magnitude; without it a single bound would
+permit wildly different excursions depending on which element the network loaded.
+
+The gate $G_{\rm net}$ appearing in Eq.~\eqref{eq:scale_head} is
+\begin{equation}
+  G_{\rm net}=G(s,\alpha)\left(1-\theta_1\right),
+  \label{eq:net_gate}
+\end{equation}
+with $G$ the inhomogeneity gate of Eq.~\eqref{eq:gate} and $\theta_1$ the
+one-electron indicator of Eq.~\eqref{eq:one_electron_indicator}. It is zero for a
+uniform density and zero in a one-electron region, which is precisely why those
+two limits are exact for \emph{any} parameters.
+
+Finally the deviation is projected onto the null space of the constraint rows,
+$\CC=\CC_{\rm prior}+\Pi_0\Delta\CC$ with $\Pi_0=I-A^{\mathsf T}(AA^{\mathsf
+T})^{-1}A$ of Eq.~\eqref{eq:null_projection}, and the step is shortened if
+necessary to keep the pair density non-negative. The network therefore cannot
+violate charge, on-top or cusp conditions no matter what it outputs.
+
+\subsubsection{What the hole scale is, and what it is not}
+\label{sec:ell_meaning}
+
+The quantity $\ell_\sigma$ is called the hole scale throughout, and the name is
+misleading in a way worth stating plainly, because it has twice prompted
+attempts to calibrate it as though it were the width of the same-spin hole.
+
+Write the same-spin analytic prior in the reduced variable $x=u/\lambda_\sigma$
+with $\lambda_\sigma=\ell/k_{F\sigma}$:
+\begin{equation}
+  \bar g_{\sigma\sigma}(x)=1-f(\ell x)^2 .
+  \label{eq:prior_reduced}
+\end{equation}
+Substituting the definition of the scale,
+\begin{equation}
+  \ell x=\ell\cdot\frac{u}{\lambda_\sigma}
+        =\ell\cdot\frac{u\,k_{F\sigma}}{\ell}
+        =k_{F\sigma}u ,
+  \label{eq:ell_cancels_again}
+\end{equation}
+so $\ell$ \emph{cancels identically}. The prior is the same function of the
+physical separation $u$, and therefore carries the same energy, for every value
+of $\ell$; numerically the energy moment agrees to ten decimal places across a
+factor of ten in $\ell$.
+
+The apparent $1/\ell$ in the energy does not rescue it. The prefactor
+$n_\sigma/\lambda_\sigma$ scales as $1/\ell$, but the coefficients are fixed by
+constraints whose targets also carry $\ell$ --- the Pauli row is
+$\sum_kC_kb_k=-\ell^3/6\pi^2$ --- and the two dependences cancel. This is simply
+a change of variables: rescaling $u\to x=u/\lambda$ cannot alter
+$\int f(u)\,\dd u$, since the factor enters once through the Jacobian and once
+through the integrand.
+
+What $\ell$ does set is the length scale on which the \emph{learned correction}
+lives. That is deliberate, and it buys a guarantee: because
+Eq.~\eqref{eq:prior_reduced} is the exact uniform-gas hole for any $\ell$, the
+network cannot break the uniform-gas limit by driving the width --- not after
+poor training, not for adversarial parameters.
+
+Nothing is lost by this. The width of the \emph{total} hole remains a genuine
+degree of freedom: the correction carries zero net charge and zero on-top change,
+but it may freely move weight from small to large $u$, which is a widening, and
+which changes $\int u\,h\,\dd u$ and hence the energy. What is lost is only the
+possibility of using $\ell$ as a calibration knob, and that loss is total: in a
+one-electron region the correction is gated off by $1-\theta_1$, so only the
+$\ell$-independent prior survives and $\partial E/\partial\ell$ vanishes
+exactly. The one-electron condition is therefore imposed along a null-space
+direction, App.~\ref{sec:one_electron}, and not through the scale.
+
+This applies to the same-spin channels only. Their two constraint rows are
+density free, which is simultaneously why same-spin exchange is exactly
+scaling covariant and why $\ell$ is inert there. The opposite-spin scale is
+different and genuinely physical: its cusp target $\kappa\,n\,\lambda_{\rm os}^4$
+carries the density explicitly, so $\lambda_{\rm os}$ is a real correlation
+length rather than a coordinate label.
+
+\paragraph{Why the same-spin scale is fixed.}
+A learned $\ell_\sigma$ only stretched the learned correction, which the
+multi-width basis already spans, so the pair $(\ell,\Delta\CC)$ had a nearly
+flat direction. And the prior of Eq.~\eqref{eq:prior_reduced} lies in the basis
+only at $\ell=1$; elsewhere its least-squares fit was infeasible. The functional
+therefore uses $\ell_\sigma=1$: the same-spin prior is the Fermi element
+exactly, its equality rows and null-space projector are constants, and the
+untrained same-spin hole is the exact Fermi hole at every point. The
+opposite-spin scale is kept; \texttt{scale\_saturation} reports how close it
+sits to its bound.
+
+\subsection{The older Stage~1}
+\label{app:training}
+
+Section~\ref{sec:stage1} describes the current first stage. This is the one it
+replaced, which fitted no atom heavier than He.
+
+\subsubsection{Analytic conditions}
 
 The first stage uses only densities whose XC energy is known in closed form, on
 genuine three-dimensional quadratures (a Gauss--Legendre radial rule under
@@ -1842,11 +2988,11 @@ is $-5\zeta/8+E_c$ with the exact correlation energies of the real systems
 H density at radius $r$ has exactly the semilocal variables of a two-electron
 hydrogenic singlet at $r+\tfrac12\ln2$, yet asks for $-65$~m$E_h$ of
 correlation where the singlets need about $-40$. For an untrained functional of
-the production width, $300$ epochs give:
+the default width, $300$ epochs give:
 \begin{center}
 \begin{tabular}{lrrr}
 \hline
-Stage-1 fit & $E_c$(He) & $E_c$(H$^-$) & fractional-spin error \\
+Stage-1 fit & $E_c$(He) & $E_c$(H$^-$) & frac.-spin error \\
 \hline
 untrained               & $-114$ & $-77$  & \\
 fractional spin alone   & $-193$ & $-121$ & $0.0$ \\
@@ -1861,7 +3007,7 @@ alone, fractional spin more than quadruples the error in He; fitted jointly, the
 optimizer trades the two.
 
 Hydrogenic singlets are exact for any learned single-orbital exchange $F(s)$
-(Sec.~\ref{sec:single_orbital}), so they cannot teach it. When PySCF is
+(App.~\ref{sec:single_orbital}), so they cannot teach it. When PySCF is
 available Stage~1 therefore adds He, H$^-$ and H$_2$ ($R=1.4011$) at their
 Hartree--Fock densities (aug-cc-pVQZ, PySCF grid level~2). For a two-electron
 singlet $E_x=-E_{\rm H}/2$ at any density, so the target $-E_{\rm H}/2+E_c$ is
@@ -1882,7 +3028,7 @@ Conditions that the architecture satisfies by construction --- the uniform-gas
 limit, spin-label symmetry, size consistency --- are \emph{verified}, not fitted.
 Optimizing an identity can only inject noise.
 
-\subsection{The feasibility penalty}
+\subsubsection{The feasibility penalty}
 
 The loss carries a term $(1-s^\star)^2$ on the positivity step. The hard
 projection alone is not enough for reliable optimization: once the raw deviation
@@ -1894,33 +3040,7 @@ $\sim\!6$~m$E_h$. With the penalty, all three learning rates converge and the
 step returns to unity. The penalty is soft and never relaxes the hard
 constraint.
 
-\subsection{Later stages}
-
-The second stage fits reaction energies at frozen parent densities, with
-molecular total energies $E^{\rm tot}=E^{\rm base}+E_{\rm xc,\theta}$ where
-$E^{\rm base}$ collects the one-electron, Hartree and nuclear terms evaluated on
-the parent density. The reaction-energy objective and its
-inverse-magnitude-weighted variant follow the form used by
-Skala~\cite{Skala2025}. The third stage accepts self-consistent energy, density
-and force targets where such reference observables exist; energy-only labels
-never generate fabricated density or force targets.
-
-For self-consistent use the functional derivatives $v_\rho^\sigma$,
-$\mathbf v_{\nabla\rho}^\sigma$ and $v_\tau^\sigma$ are obtained by
-differentiating the full-grid energy, and assembled into the generalized
-Kohn--Sham matrix
-\begin{align}
-  V^{\sigma}_{\mu\nu} = \sum_iw_i\Big[
-  &v^\sigma_{\rho,i}\chi_\mu\chi_\nu
-  + \mathbf v^\sigma_{\nabla\rho,i}\cdot\nabla(\chi_\mu\chi_\nu)
-  \nonumber\\
-  &+ \tfrac12 v^\sigma_{\tau,i}\nabla\chi_\mu\cdot\nabla\chi_\nu\Big],
-  \label{eq:gks_matrix}
-\end{align}
-following the convention
-$\tau^\sigma=\tfrac12\sum_pf_{p\sigma}\abs{\nabla\psi_{p\sigma}}^2$.
-
-\section{Numerical stabilization}
+\subsection{Numerical stabilization}
 \label{sec:stabilization}
 
 Logarithms, fractional powers and divisions use a small stabilizer
@@ -1942,13 +3062,23 @@ never enters the backward pass. With Eq.~\eqref{eq:screened_power} the LSDA
 exchange energy of the hydrogenic $1s$ density is $-0.26804\,E_h$ against the
 analytic $-0.268053\,E_h$.
 
-\section{Verification}
-\label{sec:verification}
+\subsection{What the network is asked to predict}
 
-The implementation is tested at the equation level and at every seam between
-stages; the suite contains $205$ tests, including one that runs the documented
-pipeline --- dataset construction, Stages~1--3 and evaluation --- end to end on
-a real PySCF dataset. Tests of the exact conditions deliberately randomize the parameters to a
+It is worth restating how little the network outputs. In the
+adiabatic-connection form it produces a single number per grid point, the
+interpolation field $\Phi\in(0,1)$ of Eq.~\eqref{eq:ac_functional}, together
+with a small number of bounded corrections: the hole shape deviation, the hole
+width, the on-top pair factor of App.~\ref{sec:ontop}, and the weights mixing
+the candidate anchors. Every one of these is passed through a bounded map ---
+a sigmoid or a hyperbolic tangent --- and multiplied by gates that vanish where
+the physics is already known. The exact limits are imposed by construction; the
+uncertain interpolation between them is what is learned.
+
+\subsection{Verification}
+\label{app:verification}
+
+The earlier architectures are tested at the equation level. Tests of the exact
+conditions deliberately randomize the parameters to a
 large scale, because those properties are claimed for \emph{every} parameter
 value and not merely at initialization or after training.
 
@@ -1966,7 +3096,7 @@ positivity, Eq.~\eqref{eq:positivity} & $\ge-1\times10^{-14}$ \\
 on-top bound, Eq.~\eqref{eq:on_top_bound} & satisfied \\
 exchange scaling, Eq.~\eqref{eq:uniform_scaling} & $\le10^{-14}$ rel. \\
 \quad hydrogenic density with its tail & $\le10^{-14}$ rel. \\
-local Lieb--Oxford, per spin, Eq.~\eqref{eq:spin_lo} & enforced \\
+Lieb--Oxford, per spin, Eq.~\eqref{eq:spin_lo} & enforced \\
 spin-label symmetry & $0$ \\
 spin scaling, Eq.~\eqref{eq:oliver_perdew} & $\le1.7\times10^{-16}$ rel. \\
 $e_{\rm xc}\le0$ & satisfied \\
@@ -1986,7 +3116,7 @@ $\alpha_\sigma=0$, which cost $0.125\,Z$~m$E_h$ for every hydrogenic density and
 same in every single-orbital channel. The blend gate therefore opens fully there,
 $\tilde G_\sigma=1-(1-G_\sigma)\bigl(1-e^{-(\alpha_\sigma/0.1)^2}\bigr)$, which
 differs from $G_\sigma$ by less than $4\times10^{-44}$ at the uniform gas. The
-construction of Sec.~\ref{sec:one_electron} fixes the energy \emph{moment} of the
+construction of App.~\ref{sec:one_electron} fixes the energy \emph{moment} of the
 hole exactly, and the hydrogen energy is exact to rounding for every
 parameter draw, for the hole and the adiabatic-connection functional alike.
 
@@ -2000,9 +3130,9 @@ $d_s=\tfrac12[(1+\zeta)^{5/3}+(1-\zeta)^{5/3}]$, evaluated on the true densities
 down to a vacuum floor set by the working precision. In a one-orbital tail
 $\alpha$ is a difference of two equal quantities of size
 $\tau/\tau_{\rm unif}\propto n^{-2/3}$, so its absolute rounding error is about
-$\epsilon_{\rm mach}\tau/\tau_{\rm unif}$: below $4\times10^{-6}$ for
-$n>10^{-15}$, and of order one only near $n\sim10^{-23}$, where the energy
-density is under $10^{-30}$.
+$\epsilon_{\rm mach}\tau/\tau_{\rm unif}$: in double precision below $10^{-6}$ for
+$n>10^{-15}$, and of order one only near $n\sim10^{-24}$, where the energy
+density is under $10^{-31}$.
 
 The hole model had a second, physical defect in the same place. Its
 correlation was blended as $Ge^{\rm os}+(1-G)e_c^{\rm LSDA}$, and for a
@@ -2025,8 +3155,8 @@ functional & $E_{\rm xc}$ ($E_h$) & error (m$E_h$) \\
 \hline
 TPSS~\cite{TPSS2003}        & $-0.312500$ & $0.00$ \\
 SCAN~\cite{SCAN2015}        & $-0.312499$ & $0.00$ \\
-this work, hole             & $-0.312500$ & $0.00$ \\
-this work, semilocal AC     & $-0.312500$ & $0.00$ \\
+\texttt{hole}               & $-0.312500$ & $0.00$ \\
+\texttt{semilocal-ac}       & $-0.312500$ & $0.00$ \\
 PBE~\cite{PBE1996}          & $-0.311917$ & $0.58$ \\
 M06-L                       & $-0.316052$ & $-3.55$ \\
 LSDA                        & $-0.290180$ & $22.32$ \\
@@ -2037,7 +3167,7 @@ LSDA                        & $-0.290180$ & $22.32$ \\
 SCAN and TPSS are exact for this density by construction; this functional is
 constructed to be, and now meets it to rounding. PBE, M06-L
 and LSDA are not. The comparison shows only that the
-construction of Sec.~\ref{sec:one_electron} works, not that the functional is
+construction of App.~\ref{sec:one_electron} works, not that the functional is
 accurate for chemistry, which is untested.
 
 Two numerical failures found by these tests are worth recording, since both
@@ -2063,255 +3193,8 @@ permutation and refinement of the grid, that the module is internally consistent
 in both single and double precision, and that the opposite-spin coefficients
 remain bounded as one spin channel empties.
 
-\section{The on-top pair density}
-\label{sec:ontop}
-
-The opposite-spin channel is seeded with an analytic coupling-averaged pair
-factor built from
-\begin{equation}
-  g_\lambda(0)=1-\lambda\left[1-g_\star\right],
-  \qquad g_\star=\frac{1}{1+r_s},
-  \label{eq:ontop_prior}
-\end{equation}
-and Sec.~\ref{sec:limitations} already noted that the cusp \emph{ratio} is exact
-given $g_\lambda(0)$ while $g_\lambda(0)$ itself is not. This section reports
-how wrong it is, and what replaces it.
-
-\subsection{Measured against full configuration interaction}
-
-For a two-electron singlet the pair density is
-\begin{equation}
-  P(\rr_1,\rr_2)=\sum_{pqrs}\Gamma_{pqrs}
-    \varphi_p(\rr_1)\varphi_q(\rr_1)\varphi_r(\rr_2)\varphi_s(\rr_2),
-  \label{eq:pair_density_fci}
-\end{equation}
-with $\Gamma$ the two-body reduced density matrix, so the opposite-spin on-top
-factor is $g_{\rm os}(0)=2P(\rr,\rr)/n(\rr)^2$: unity for an uncorrelated
-singlet, and falling to zero as the electrons localize. Evaluated from full CI
-in a cc-pVDZ basis and averaged with weight $n\,w$ (on-top densities converge
-slowly with the basis, so these values are not basis-set limits):
-
-\begin{center}
-\begin{tabular}{lrrr}
-\hline
-system & FCI/cc-pVDZ & Eq.~\eqref{eq:ontop_prior} & ratio \\
-\hline
-He              & $0.7048$ & $0.4634$ & $1.52$ \\
-H$_2$ ($R_e$)   & $0.5464$ & $0.3754$ & $1.46$ \\
-H$_2$ ($2R_e$)  & $0.3616$ & $0.3260$ & $1.11$ \\
-H$_2$ ($4\,a_0$)& $0.1671$ & $0.3169$ & $0.53$ \\
-\hline
-\end{tabular}
-\end{center}
-
-Two things follow, and the second is the important one. The prior is roughly
-$50\%$ too small at equilibrium geometries, in the direction of too much
-correlation. And \emph{the sign of the error reverses}: the FCI average falls
-from $0.55$ at $R_e$ to $0.17$ at $4\,a_0$, and continues towards zero, as the
-electrons localize on separate atoms, while a function of $r_s$ alone returns
-$0.32$ and rises.
-
-That collapse is static correlation. It is the same physics the
-symmetry-broken self-interaction-correction literature describes as electrons
-localizing on opposite sides of a trap, and Eq.~\eqref{eq:ontop_prior}, being
-local in the density, cannot see it. This is not a deficiency of one particular
-ansatz: \emph{no} local function of $n$ can supply $g(0)$ at dissociation,
-because two densities that agree locally can differ in whether the electrons
-they describe are localized apart.
-
-\subsection{Where the correction belongs}
-
-An obvious response is to let the network predict $g(0)$ inside the hole. In the
-adiabatic-connection functional that is the wrong place, and instructively so:
-$w_0$ is by definition the $\lambda\to0$ \emph{exchange} endpoint, its
-sub-model runs with the opposite-spin channel inactive, and a head attached
-there is inert --- correctly, since the on-top pair factor is a correlation
-quantity and in this construction correlation lives entirely in $\Phi$.
-
-The right observation is that $\Phi$ and the coupling average
-\begin{equation}
-  \left\langle g(0)\right\rangle=\int_0^1 g_\lambda(0)\,\dd\lambda
-  = 1-\tfrac12\left[1-g_\star\right]
-  = \frac{2+r_s}{2\left(1+r_s\right)}
-  \label{eq:coupling_averaged_ontop}
-\end{equation}
-are the same kind of object: dimensionless, confined to $(0,1)$, tending to one
-when the electrons are uncorrelated and to zero under strong correlation. So
-$\langle g(0)\rangle$ is a candidate \emph{anchor} for $\Phi$ rather than merely
-a descriptor of it.
-
-Taken literally, Eq.~\eqref{eq:coupling_averaged_ontop} is a function of $r_s$
-and adds nothing. The content is the nonlocal correction, which enters through
-the embedding $\bm h$ carrying the message of Sec.~\ref{sec:nonlocal_blocks}:
-\begin{equation}
-  \mathrm{logit}\left\langle g(0)\right\rangle_\theta
-  = \mathrm{logit}\,\frac{2+r_s}{2(1+r_s)}
-  + c\,\tanh\!\left(\bm w\cdot\bm h\right),
-  \label{eq:learned_ontop}
-\end{equation}
-which is bounded in $(0,1)$ by construction. It joins the anchor with its own
-learned weight,
-\begin{equation}
-  \mathrm{logit}\,\Phi_{\rm anchor}
-  = \mathrm{logit}\,\Phi_{\rm UEG}
-  + G\,m_{\rm ot}\Delta_{\rm ot},
-  \qquad m_{\rm ot}=2\sigma(p)-1 ,
-  \label{eq:three_anchor}
-\end{equation}
-with $p$ initialized to zero, so an untrained functional is exactly the
-anchored one --- the model's own exchange plus PW92 correlation --- and the LSDA
-limit is untouched. Anchoring on $e_{\rm xc}^{\rm LSDA}$ itself would not do. That
-value lies in $(0,1)$ only where $e^{\rm LSDA}<w_0$, so it clamps wherever the
-calibrated exchange is deeper than LSDA: all of He and H$_2$ and every 1s core.
-There it leaves correlation zero over $43$--$87\%$ of the XC energy of real
-molecules, and the gradients reaching the head are attenuated by about $10^{-6}$.
-
-\subsection{Measured effect}
-
-Held-out atomization energies on a CCSD(T)/cc-pVDZ set of ten molecules, three
-reactions never seen in training, twenty epochs, three paired seeds differing
-only in whether the head of Eq.~\eqref{eq:learned_ontop} and its weight
-$m_{\rm ot}$ are trained:
-
-\begin{center}
-\begin{tabular}{crrr}
-\hline
-seed & learned & frozen & difference \\
-\hline
-$0$ & $15.76$ & $43.70$ & $-27.94$ \\
-$1$ & $37.30$ & $46.82$ & $-9.52$ \\
-$2$ & $15.32$ & $45.17$ & $-29.85$ \\
-\hline
-mean & $22.79$ & $45.23$ & $-22.44$ \\
-\hline
-\end{tabular}
-\end{center}
-
-All in kcal/mol. The learned arm is better in three seeds of three: mean paired
-difference $-22.44$, standard error $6.5$, paired $t=-3.5$ on two degrees of
-freedom, so $p=0.07$ (two-sided) and a $95\%$ interval of $[-50,+5.5]$. With
-three pairs no sign or rank test can fall below $p=0.25$. The result is
-suggestive, not established. The learned arm also adds a global mixing weight,
-which may account for part of the gain.
-
-\paragraph{On the necessity of paired seeds.}
-That last comparison is not a formality. On this dataset the held-out error of a
-single run ranges from $11$ to $217$~kcal/mol depending only on the random
-initialization, a standard deviation of order $10^2$ against effects of order
-$10$. Two earlier comparisons in the development of this functional were
-reported as improvements and later retracted, both because they rested on
-single runs drawn from that distribution. No architectural claim here rests on
-fewer than three paired seeds, and the paired difference is the only statistic
-quoted.
-
-\section{How the functional is trained}
-\label{sec:how_trained}
-
-This section describes the training procedure in ordinary language, because the
-procedure is as much a part of the method as the equations are.
-
-\subsection{The problem, stated plainly}
-
-A functional is not used once. It is used inside a self-consistent loop: the
-functional produces a potential, the potential produces new orbitals, the
-orbitals produce a new density, and the cycle repeats until nothing changes.
-Training must therefore produce a functional that is accurate \emph{at the
-density it itself generates}, which is a harder requirement than being accurate
-at some density handed to it.
-
-Doing that naively is very expensive. One would have to run a full
-self-consistent calculation for every training example at every optimization
-step, and differentiate through the whole loop. The three stages below avoid
-that, each solving one part of the problem.
-
-\subsection{Stage 1: conditions with no data at all}
-
-The first stage uses densities whose exchange--correlation energy is known in
-closed form --- hydrogenic one-electron densities and uniform gas cells. No
-reference calculation is needed, because the answer is a formula.
-
-Two remarks matter here. First, most of the exact conditions in this work are
-\emph{not} trained at this stage; they hold by construction for any parameter
-values and are merely \emph{verified}. Optimizing an identity can only inject
-noise. Second, the fitted conditions are fractional-spin constancy and the
-correlation energies of He and H$^-$. They are fitted together because, in the
-semilocal variables, they ask for incompatible correlation in the same kind of
-region; fitting fractional spin alone more than quadrupled the error in He.
-
-\subsection{Stage 2: reaction energies at a fixed density}
-
-The second stage is ordinary regression. A conventional functional --- B3LYP by
-default, following common practice for machine-learned functionals --- provides
-a density and orbitals for every molecule. Everything except the
-exchange--correlation energy is computed once from that fixed density: the
-kinetic energy, the electron--nucleus attraction, the classical
-electron--electron repulsion and the nuclear repulsion. Their sum is stored as
-$E_{\rm base}$, and the total energy of a molecule is then
-\begin{equation}
-  E_{\rm total} = E_{\rm base} + E_{\rm xc}^\theta[n],
-  \label{eq:total_from_base}
-\end{equation}
-with every parameter $\theta$ confined to the second term. Training is then a
-single forward pass per molecule, with no self-consistent loop anywhere.
-
-The loss is on \emph{reaction} energies, not total energies. High-accuracy
-wavefunction methods are far more reliable for differences than for absolute
-energies, so fitting total energies would partly fit the reference method's own
-error.
-
-\subsection{Stage 3: the model's own densities}
-
-Stage 2 never asks the model to produce a good density. A functional can be
-accurate at a B3LYP density while being poor inside its own self-consistent
-loop, with an error in the energy quietly cancelling an error in the density.
-The third stage closes that gap by training on self-consistent densities the
-model generates itself.
-
-The reason this is affordable is worth spelling out. Write the converged energy
-as $E(\theta)=E[n_\theta;\theta]$, where $n_\theta$ is the self-consistent
-density of the current model. Differentiating,
-\begin{equation}
-  \frac{\mathrm dE}{\mathrm d\theta}
-  = \underbrace{\frac{\partial E}{\partial\theta}\bigg|_{n}}_{\text{explicit}}
-  + \underbrace{\int\frac{\delta E}{\delta n(\rr)}
-      \frac{\partial n(\rr)}{\partial\theta}\,\dd\rr}_{\text{implicit}} .
-  \label{eq:scf_derivative}
-\end{equation}
-At self-consistency the Kohn--Sham solution makes the total energy
-\emph{stationary} with respect to exactly the density variations that
-occupied-orbital rotations can generate, and every $\partial n/\partial\theta$
-is such a variation. The implicit term therefore vanishes, and
-\begin{equation}
-  \frac{\mathrm dE}{\mathrm d\theta}
-  = \frac{\partial E}{\partial\theta}\bigg|_{n=n_\theta} .
-  \label{eq:scf_derivative_final}
-\end{equation}
-This is the same argument that makes Hellmann--Feynman forces cheap. In
-practice: converge the self-consistent field, freeze the resulting density, and
-differentiate the energy with respect to the parameters at that frozen density.
-The cost of one training step is one self-consistent calculation plus one
-ordinary forward and backward pass --- not one backward pass per iteration of
-the loop.
-
-Equation~\eqref{eq:scf_derivative_final} is exact only \emph{at} convergence, so
-a loosely converged calculation leaves a residual implicit term first order in
-the density error. Reactions involving any species that failed to converge are
-therefore discarded rather than used.
-
-\subsection{What the network is asked to predict}
-
-It is worth restating how little the network outputs. In the
-adiabatic-connection form it produces a single number per grid point, the
-interpolation field $\Phi\in(0,1)$ of Eq.~\eqref{eq:ac_functional}, together
-with a small number of bounded corrections: the hole shape deviation, the hole
-width, the on-top pair factor of Sec.~\ref{sec:ontop}, and the weights mixing
-the candidate anchors. Every one of these is passed through a bounded map ---
-a sigmoid or a hyperbolic tangent --- and multiplied by gates that vanish where
-the physics is already known. The exact limits are imposed by construction; the
-uncertain interpolation between them is what is learned.
-
-\section{Computational cost}
-\label{sec:cost}
+\subsection{Computational cost}
+\label{app:cost}
 
 The functional is evaluated at every point of the integration grid, so the
 question that matters is how the cost grows with the number of grid points.
@@ -2324,7 +3207,7 @@ sixty-four thousand points, and fitting a straight line through the logarithms:
 configuration & $4$k & $16$k & $64$k & exponent \\
 \hline
 radial hole, local                & $51$ & $132$ & $492$  & $0.83$ \\
-radial hole, atom-centred attention & $83$ & $250$ & $815$  & $0.83$ \\
+radial hole, atom attention & $83$ & $250$ & $815$  & $0.83$ \\
 interpolation, local              & $49$ & $158$ & $687$  & $0.95$ \\
 \hline
 \end{tabular}
@@ -2335,24 +3218,25 @@ reflect fixed costs being amortized as the grid grows, not sublinear work. The
 functional therefore scales linearly in the grid, which is the same complexity
 class as any semilocal approximation. It does \emph{not} follow that the matrix
 algebra dominates a calculation. Measured on a CPU for H$_2$O in def2-SVP on a level-3 grid, with a
-network far smaller than the production one, the evaluation of the functional
+network far smaller than the default one, the evaluation of the functional
 and its derivative takes $99\%$ of the time of a self-consistent calculation.
 At molecular sizes the prefactor of the functional, not the cubic step, sets
 the cost.
 
-The prefactor is large. On N$_2$/def2-SVP at grid level~3 ($45\,248$ points),
+The prefactor is large. In an earlier run than that of
+Table~\ref{tab:cost}, on N$_2$/def2-SVP at grid level~3 ($45\,248$ points),
 energy plus potential cost, per grid point:
 
 \begin{center}
 \begin{tabular}{lrr}
 \hline
- & $\mu$s per point & relative to PBE \\
+ & $\mu$s/point & vs.\ PBE \\
 \hline
 libxc PBE (1 thread)                      & $0.25$ & $1$ \\
 libxc SCAN (1 thread)                     & $0.46$ & $1.9$ \\
-this work, \texttt{local} (1 thread)      & $18.4$ & $70$ \\
-this work, \texttt{local} (6 threads)     & $9.7$  & $37$ \\
-this work, \texttt{attf} (6 threads)      & $15.6$ & $59$ \\
+\texttt{semilocal-ac}, \texttt{local} (1 thread)  & $18.4$ & $70$ \\
+\texttt{semilocal-ac}, \texttt{local} (6 threads) & $9.7$  & $37$ \\
+\texttt{semilocal-ac}, \texttt{attf} (6 threads)  & $15.6$ & $59$ \\
 \hline
 \end{tabular}
 \end{center}
@@ -2377,149 +3261,17 @@ table's times were measured on a loaded machine and are not comparable with
 earlier runs. An H$_2$O/def2-SVP SCF with the untrained functional converges in
 the same seven cycles as PBE, but takes $6.0$~s against $0.4$~s on one thread
 (\texttt{experiments/benchmark\_libxc.py}). The density attention of
-Sec.~\ref{sec:density_attention} costs $O(N_gN_c)$; one forward pass for N$_2$ on
+App.~\ref{sec:density_attention} costs $O(N_gN_c)$; one forward pass for N$_2$ on
 a CPU takes $7.6$~s. The functional derivative, obtained here by
 automatic differentiation, accounts for between $53$ and $69$ per cent of the
 cost of a self-consistent step; a hand-coded potential would recover most of
 that, and is not attempted in this work.
 
-\section{Spin scaling of exchange}
-\label{sec:spin_scaling}
+\subsection{Limitations}
+\label{app:limitations}
 
-The exchange hole is diagonal in spin,
-$h_x^{\sigma\sigma'}=\delta_{\sigma\sigma'}h_x^{\sigma\sigma}$, so the exchange
-energy separates exactly into independent same-spin pieces,
-\begin{equation}
-  E_x[n_\uparrow,n_\downarrow]=\sum_\sigma E_x^\sigma[n_\sigma],
-  \label{eq:spin_decomposition}
-\end{equation}
-each a functional of one spin alone. Equation~\eqref{eq:spin_decomposition} is
-equivalent to the Oliver--Perdew relation
-\begin{equation}
-  E_x[n_\uparrow,n_\downarrow]
-    =\tfrac12\Big(E_x[2n_\uparrow]+E_x[2n_\downarrow]\Big),
-  \label{eq:oliver_perdew}
-\end{equation}
-with $E_x[2n_\sigma]$ the spin-unpolarized functional at total density
-$2n_\sigma$. Conventional meta-GGAs satisfy it by construction: one builds the
-unpolarized form and \emph{defines} the polarized one through
-Eq.~\eqref{eq:oliver_perdew}. This functional builds both channels directly, so
-the relation must be arranged rather than assumed, and arranging it exactly
-required three changes.
-
-\subsection{Every same-spin quantity reads one spin}
-
-The feature vector of Eq.~\eqref{eq:features} contains $s$, $\alpha$ and
-$\zeta$, all built from the \emph{total} density. Feeding it to a same-spin
-channel makes the up-channel coefficients depend on the down density, and
-Eq.~\eqref{eq:spin_decomposition} fails. The same-spin channels therefore use
-\begin{equation}
-  \bm x_\sigma=\left(\frac{s_\sigma^2}{1+s_\sigma^2},\;
-                     \frac{1-\alpha_\sigma}{1+\alpha_\sigma}\right),
-  \qquad
-  \alpha_\sigma=\frac{\tau_\sigma-\tau_{W,\sigma}}{\tau_{{\rm unif},\sigma}},
-  \label{eq:spin_features}
-\end{equation}
-with $\tau_{W,\sigma}=\abs{\nabla n_\sigma}^2/8n_\sigma$ and
-$\tau_{{\rm unif},\sigma}=\tfrac{3}{10}(6\pi^2)^{2/3}n_\sigma^{5/3}$. Both
-entries are scaling invariant, so exact uniform coordinate scaling survives
-untouched. The spin-resolved indicator reduces correctly in both limits the
-construction relies on: $\alpha_\sigma=1$ exactly for a uniform density, and
-$1.2\times10^{-16}$ for a hydrogenic density wherever $n>10^{-6}$.
-
-The gates follow the same rule. The hole scale $\ell_\sigma$, the shape
-deviation and the one-electron calibration of the same-spin prior are gated by
-$G_\sigma$ and $\theta_1^\sigma$ built from Eq.~\eqref{eq:spin_features}. The
-one-electron indicator loses its polarization factor in the process, and should:
-$\alpha_\sigma=0$ says the \emph{channel} holds a single orbital, which is the
-condition that channel's exchange depends on, and it is satisfied by a
-one-electron system and by each channel of a two-electron singlet alike.
-
-\subsection{The blend must be applied per channel}
-
-These changes alone reduce the violation from order unity to about $0.3$, not to
-zero. The residue is the uniform-gas blend. Written as a single expression,
-$e=G\,e_{\rm hole}+(1-G)e_{\rm anchor}$ multiplies an energy density
-\emph{already summed over channels} by a gate built from the total density, and
-no such product can decompose. Since the energy is already a sum of three
-additive terms,
-\begin{equation}
-  e^{\sigma\sigma}=\tfrac12\frac{n_\sigma}{\lambda_\sigma}
-    \CC^{\sigma\sigma}\!\cdot\!\bm\mu,
-  \qquad
-  e^{\rm os}=\frac{n_\uparrow n_\downarrow}{n\lambda_{\rm os}}
-    \CC^{\rm os}\!\cdot\!\bm\mu,
-  \label{eq:energy_terms}
-\end{equation}
-the blend can simply be taken term by term:
-\begin{equation}
-  e_{\rm xc}=\sum_\sigma\Big[G_\sigma e^{\sigma\sigma}
-      +\left(1-G_\sigma\right)e_x^{{\rm S},\sigma}\Big]
-    +\left(1-\theta_\sharp\right)\Big[G\,e^{\rm os}
-      +\left(1-G\right)\left(e_{\rm anchor}-e_x^{\rm S}\right)\Big],
-  \label{eq:spin_blend}
-\end{equation}
-with $G_\sigma\to\tilde G_\sigma$ in single-orbital channels, as in
-Eq.~\eqref{eq:uniform_blend}.
-Spin-Slater exchange is additive over spin to machine precision, so each
-same-spin bracket is a functional of one spin. The uniform-gas limit is
-untouched: at $s=0$, $\alpha=1$ every gate vanishes and
-Eq.~\eqref{eq:spin_blend} collapses to $e_{\rm anchor}$ identically. The
-opposite-spin bracket carries the correlation remainder, which is genuinely a
-two-spin object and correctly keeps the total-density gate.
-
-\subsection{The Lieb--Oxford cap, applied per spin}
-
-One coupling survives even Eq.~\eqref{eq:spin_blend}: a cap imposed on the
-summed energy density. The Lieb--Oxford theorem bounds the exchange energy of
-\emph{any} density, and in particular of the fully polarized one-channel density
-$n_\sigma$, so $E_x[n_\sigma,0]\ge-C_{\rm LO}\int n_\sigma^{4/3}$. Each channel
-is therefore capped, pointwise as elsewhere, by
-\begin{equation}
-  e^{\sigma}\;\longmapsto\;\mathcal L\!\left(e^{\sigma},\,n_\sigma\right),
-  \qquad e^\sigma\ \ge\ -C_{\rm LO}\,n_\sigma^{4/3},
-  \label{eq:spin_lo}
-\end{equation}
-with $\mathcal L$ the cap of Eq.~\eqref{eq:lo_cap} and its reference
-$e_x^{\rm LDA}$ evaluated at $n_\sigma$. This keeps each channel a functional
-of its own spin, and it implies the total bound for every polarization,
-\begin{equation}
-  e^\uparrow+e^\downarrow\ \ge\ -C_{\rm LO}\left(n_\uparrow^{4/3}+n_\downarrow^{4/3}\right)
-  \ \ge\ -C_{\rm LO}\,n^{4/3},
-\end{equation}
-the second step because $t\mapsto t^{4/3}$ is superadditive. It is the
-construction behind PBE's $\kappa$: $1+\kappa=1.804$ is $C_{\rm LO}=1.679$
-measured against polarized Slater exchange. With the Chan--Handy constant used
-here the same bound reads $F_x\le1.758$ against polarized Slater exchange.
-
-Capping $\tfrac12\mathcal L(2e^\sigma,2n_\sigma)$ instead would be weaker. The
-reference is not additive,
-$(n_\uparrow+n_\downarrow)^{4/3}\neq\tfrac12\sum_\sigma(2n_\sigma)^{4/3}$ except at
-$\zeta=0$, so that cap is weaker than Eq.~\eqref{eq:spin_lo} by $2^{1/3}$ at every
-polarization: at $\zeta=1$ it admits $F_x=2.79$ against unpolarized LDA. The test
-\texttt{tests/test\_lieb\_oxford.py} forces the cap to bind.
-
-The strong-coupling bound $e_{\rm xc}\ge w_\infty$ is irreducibly a
-total-density statement and cannot be spin-resolved. In exchange-only mode it is
-also redundant, because the adiabatic-connection functional that consumes
-$w_0$ imposes the same bound on the interpolated energy; it is therefore not
-applied there.
-
-\subsection{Result}
-
-With all three in place, Eq.~\eqref{eq:oliver_perdew} holds to machine
-precision. Measured as a relative error against a spin-Slater control that
-returns exactly zero, across four parameter draws and three independent random
-densities, the largest violation is $1.7\times10^{-16}$, against $4.7$ before
-the same-spin channels were resolved and $0.31$ after the features and gates
-alone. The condition is now exact rather than approximate, in the same sense as
-the uniform-gas and size-consistency limits.
-
-\section{Limitations}
-\label{sec:limitations}
-
-This is a trainable functional core, not a trained production functional.
-Nothing here is a benchmark result.
+The earlier architectures were never trained on production data, and nothing in
+these appendices is a benchmark result.
 
 \emph{One electron.} What is exact is the \emph{energy}, through the single
 universal constant $F_1$ of Eq.~\eqref{eq:F1}, for every hydrogenic density. The
@@ -2530,11 +3282,11 @@ nothing makes the model reach it: the learned deviation is bounded, and the
 per-spin Lieb--Oxford cap compresses large enhancements, so the exchange energy
 density still has no $-n/2r$ tail and the potential no $-1/r$ tail.
 
-\emph{Fractional charge and delocalization error.} The production functional is
-semilocal and follows $E_{\rm xc}[fn_{1s}]=-\tfrac{5Z}{16}f^{4/3}$, in error by up
-to $46$~m$E_h$ (Sec.~\ref{sec:fractional_charge}). Barrier heights,
+\emph{Fractional charge and delocalization error.} Both architectures are
+semilocal and follow $E_{\rm xc}[fn_{1s}]=-\tfrac{5Z}{16}f^{4/3}$, in error by up
+to $46$~m$E_h$ (App.~\ref{sec:fractional_charge}). Barrier heights,
 charge-transfer energies and gaps should be expected to suffer accordingly. The
-Hartree-potential endpoint of Sec.~\ref{sec:vh} repairs this only for systems
+Hartree-potential endpoint of App.~\ref{sec:vh} repairs this only for systems
 with at most one electron per spin. It is off by default, and enabled for a
 many-electron molecule it places N$_2$ $3.7\,E_h$ below LSDA. The exact-exchange
 form of Eq.~\eqref{eq:ac_functional} satisfies fractional charge to
@@ -2550,12 +3302,14 @@ function satisfies both. Stage~1 therefore fits it jointly with He and H$^-$
 
 \emph{What the network can learn.} The learned terms enter the energy at
 $O(G)=O(s^2)$, so the second-order gradient coefficient of exchange is
-learnable. The untrained hole gives $0$, Slater exchange (exact
-$10/81=0.1235$), and the
-exchange-sign row and positivity confine it to about $[-4,1.2]$. Correlation
-deviations scale with $r_s/(1+r_s)$, so their energy stays bounded as the
-density is compressed. One-electron exactness still holds for every parameter
-value, through the factor $1-\theta_1$.
+learnable. The untrained hole gives $0$, that of Slater exchange (exact:
+$10/81=0.1235$). What limits it is the bound $\delta$ on the network output, not the
+constraint rows (App.~\ref{app:replaced}). In the \texttt{hole} architecture
+correlation deviations scale with $r_s/(1+r_s)$, so their energy stays bounded as
+the density is compressed. \texttt{semilocal-ac} has no such factor: its anchor is
+Perdew--Wang correlation, and $E_c[n_\gamma]$ diverges for every parameter value.
+One-electron exactness still holds for every parameter value, through the factor
+$1-\theta_1$.
 
 \emph{Model constraints.} The cusp ratio comes from a linear model of
 $g_\lambda(0)$, and $\bar g_{\rm os}(0)\le1$ is a model bound: the Heitler--London
@@ -2576,7 +3330,7 @@ training penalty on two-electron densities, not a property of the
 parametrization.
 
 \emph{Evidence.} Nothing has been trained on a production dataset. The
-atomization energies of Secs.~\ref{sec:ontop} and~\ref{sec:lambda_transformer} come
+atomization energies of Apps.~\ref{sec:ontop} and~\ref{sec:lambda_transformer} come
 from a ten-molecule set with CCSD(T)/cc-pVDZ references, which lie
 $6$--$34$~kcal/mol below the basis-set limit. Each ablation ran twenty optimizer
 steps, with three paired seeds and three held-out reactions. Against those
@@ -2587,7 +3341,7 @@ training~\cite{MSRACC2025}, held-out test sets, and self-consistent benchmarks
 against SCAN, r2SCAN, B97M-V and Skala.
 
 \emph{Unvalidated options.} The density attention of
-Sec.~\ref{sec:density_attention} keeps $E_{\rm xc}$ a functional of $n$ alone and
+App.~\ref{sec:density_attention} keeps $E_{\rm xc}$ a functional of $n$ alone and
 extends to systems with no nuclei, but it costs several times the atom-centred
 block, and no ablation has shown either nonlocal block more accurate than none.
 The logarithmic feature map failed its three-seed test. Both remain options;
@@ -2609,40 +3363,104 @@ does not remove.
 
 \begin{thebibliography}{99}
 
-\bibitem{SPK2000ISI} M.~Seidl, J.~P.~Perdew and S.~Kurth,
-  Phys. Rev. Lett. \textbf{84}, 5070 (2000).
-\bibitem{GoriGiorgiVignaleSeidl2009} P.~Gori-Giorgi, G.~Vignale and M.~Seidl,
-  J. Chem. Theory Comput. \textbf{5}, 743 (2009).
-\bibitem{SeidlGoriGiorgiSavin2007} M.~Seidl, P.~Gori-Giorgi and A.~Savin,
-  Phys. Rev. A \textbf{75}, 042511 (2007).
-\bibitem{LevyPerdew1993} M.~Levy and J.~P.~Perdew,
-  Phys. Rev. B \textbf{48}, 11638 (1993).
-\bibitem{LewinLiebSeiringer2022} M.~Lewin, E.~H.~Lieb and R.~Seiringer,
-  ``Improved Lieb--Oxford bound on the indirect and exchange energies'',
-  Lett. Math. Phys. \textbf{112}, 92 (2022).
-\bibitem{Constantin2016} L.~A.~Constantin, E.~Fabiano and F.~Della Sala,
-  ``Hartree potential dependent exchange functional'',
-  J. Chem. Phys. \textbf{145}, 084110 (2016).
-\bibitem{MSRACC2025} T.~Ehlert \emph{et al.}, ``Accurate Chemistry Collection:
-  coupled cluster atomization energies for broad chemical space'',
-  arXiv:2506.14492 (2025).
+\bibitem{SCAN2015} J.~Sun, A.~Ruzsinszky and J.~P. Perdew,
+  Phys. Rev. Lett. \textbf{115}, 036402 (2015).
+\bibitem{r2SCAN2020} J.~W. Furness, A.~D. Kaplan, J.~Ning, J.~P. Perdew and
+  J.~Sun, J. Phys. Chem. Lett. \textbf{11}, 8208 (2020); \textbf{11}, 9248 (2020).
+\bibitem{GMTKN55} L.~Goerigk, A.~Hansen, C.~Bauer, S.~Ehrlich, A.~Najibi and
+  S.~Grimme, Phys. Chem. Chem. Phys. \textbf{19}, 32184 (2017).
+\bibitem{Ehlert2021} S.~Ehlert, U.~Huniar, J.~Ning, J.~W. Furness, J.~Sun,
+  A.~D. Kaplan, J.~P. Perdew and J.~G. Brandenburg,
+  J. Chem. Phys. \textbf{154}, 061101 (2021).
+\bibitem{Nagai2022} R.~Nagai, R.~Akashi and O.~Sugino,
+  Phys. Rev. Research \textbf{4}, 013106 (2022).
+\bibitem{Dick2021} S.~Dick and M.~Fernandez-Serra,
+  Phys. Rev. B \textbf{104}, L161109 (2021).
+\bibitem{Pokharel2022} K.~Pokharel, J.~W. Furness, Y.~Yao, V.~Blum,
+  T.~J.~P. Irons, A.~M. Teale and J.~Sun,
+  J. Chem. Phys. \textbf{157}, 174106 (2022).
+\bibitem{DM21} J.~Kirkpatrick \emph{et al.},
+  Science \textbf{374}, 1385 (2021).
+\bibitem{Skala2025} G.~Luise \emph{et al.},
+  ``Accurate and scalable exchange--correlation with deep learning'',
+  arXiv:2506.14665 (2025).
 \bibitem{CIDER2021} K.~Bystrom and B.~Kozinsky, ``CIDER: an expressive,
   nonlocal feature set for machine learning density functionals with exact
   constraints'', arXiv:2109.02788 (2021).
-\bibitem{Seidl1999} M.~Seidl,
-  Phys. Rev. A \textbf{60}, 4387 (1999).
-\bibitem{Harris1974} J.~Harris and R.~O. Jones,
-  J. Phys. F \textbf{4}, 1170 (1974).
-\bibitem{Langreth1975} D.~C. Langreth and J.~P. Perdew,
-  Solid State Commun. \textbf{17}, 1425 (1975).
-\bibitem{Gunnarsson1976} O.~Gunnarsson and B.~I. Lundqvist,
-  Phys. Rev. B \textbf{13}, 4274 (1976).
+\bibitem{OliverPerdew1979} G.~L. Oliver and J.~P. Perdew,
+  Phys. Rev. A \textbf{20}, 397 (1979).
+\bibitem{PW1992} J.~P. Perdew and Y.~Wang,
+  Phys. Rev. B \textbf{45}, 13244 (1992).
+\bibitem{Lehtola2018} S.~Lehtola, C.~Steigemann, M.~J.~T. Oliveira and
+  M.~A.~L. Marques, SoftwareX \textbf{7}, 1 (2018).
+\bibitem{LiebLoss} E.~H. Lieb and M.~Loss, \emph{Analysis}, 2nd ed.
+  (American Mathematical Society, Providence, 2001), Theorem~1.14.
+\bibitem{Perdew2014} J.~P. Perdew, A.~Ruzsinszky, J.~Sun and K.~Burke,
+  J. Chem. Phys. \textbf{140}, 18A533 (2014).
+\bibitem{LiebOxford1981} E.~H. Lieb and S.~Oxford,
+  Int. J. Quantum Chem. \textbf{19}, 427 (1981).
+\bibitem{ChanHandy1999} G.~K.-L. Chan and N.~C. Handy,
+  Phys. Rev. A \textbf{59}, 3075 (1999).
+\bibitem{PBE1996} J.~P. Perdew, K.~Burke and M.~Ernzerhof,
+  Phys. Rev. Lett. \textbf{77}, 3865 (1996).
+\bibitem{Levy1991} M.~Levy, Phys. Rev. A \textbf{43}, 4637 (1991).
+\bibitem{GorlingLevy1993} A.~G\"orling and M.~Levy,
+  Phys. Rev. B \textbf{47}, 13105 (1993).
+\bibitem{LewinLiebSeiringer2022} M.~Lewin, E.~H.~Lieb and R.~Seiringer,
+  ``Improved Lieb--Oxford bound on the indirect and exchange energies'',
+  Lett. Math. Phys. \textbf{112}, 92 (2022).
+\bibitem{LevyPerdew1985} M.~Levy and J.~P. Perdew,
+  Phys. Rev. A \textbf{32}, 2010 (1985).
+\bibitem{PPLB1982} J.~P. Perdew, R.~G. Parr, M.~Levy and J.~L. Balduz,
+  Phys. Rev. Lett. \textbf{49}, 1691 (1982).
+\bibitem{CohenMoriYang2008} A.~J. Cohen, P.~Mori-S\'anchez and W.~Yang,
+  Science \textbf{321}, 792 (2008).
+\bibitem{PySCF2020} Q.~Sun \emph{et al.},
+  J. Chem. Phys. \textbf{153}, 024109 (2020).
+\bibitem{Hai2024} G.-Q. Hai, L.~C\^andido, B.~G.~A. Brito and Y.~Liu,
+  arXiv:2404.16759 (2024).
+\bibitem{Chakravorty1996} S.~J. Chakravorty and E.~R. Davidson,
+  J. Phys. Chem. \textbf{100}, 6167 (1996).
+\bibitem{MSRACC2025} T.~Ehlert \emph{et al.}, ``Accurate Chemistry Collection:
+  coupled cluster atomization energies for broad chemical space'',
+  arXiv:2506.14492 (2025).
 \bibitem{BeckeRoussel1989} A.~D. Becke and M.~R. Roussel,
   Phys. Rev. A \textbf{39}, 3761 (1989).
 \bibitem{ErnzerhofPerdew1998} M.~Ernzerhof and J.~P. Perdew,
   J. Chem. Phys. \textbf{109}, 3313 (1998).
 \bibitem{HJS2008} T.~M. Henderson, B.~G. Janesko and G.~E. Scuseria,
   J. Chem. Phys. \textbf{128}, 194105 (2008).
+\bibitem{SeidlPerdewLevy1999} M.~Seidl, J.~P.~Perdew and M.~Levy,
+  Phys. Rev. A \textbf{59}, 51 (1999).
+  \emph{The strictly-correlated-electron limit and the point-charge-plus model
+  used for $w_\infty$ in App.~\ref{sec:sce}.}
+\bibitem{SPK2000} M.~Seidl, J.~P.~Perdew and S.~Kurth,
+  Phys. Rev. A \textbf{62}, 012502 (2000).
+  \emph{The point-charge-plus model of $W_\infty$ and $W_\infty'$, including
+  the coefficient of Eq.~\eqref{eq:w_inf_prime}.}
+\bibitem{ZBE2015} Y.~Zhou, H.~Bahmann and M.~Ernzerhof,
+  J. Chem. Phys. \textbf{143}, 124103 (2015).
+\bibitem{Vuckovic2016} S.~Vuckovic, T.~J.~P.~Irons, A.~Savin, A.~M.~Teale and
+  P.~Gori-Giorgi, J. Chem. Theory Comput. \textbf{12}, 2598 (2016).
+\bibitem{Constantin2016} L.~A.~Constantin, E.~Fabiano and F.~Della Sala,
+  ``Hartree potential dependent exchange functional'',
+  J. Chem. Phys. \textbf{145}, 084110 (2016).
+\bibitem{Kulaev2026} K.~Kulaev, B.~Protsenko, A.~Ryabov, A.~Guda, E.~Burnaev
+  and V.~Vanovskiy, ``Towards data-driven nonlocal density functionals: deep
+  learning DFT with attention to approach chemical accuracy'', AI4X 2026,
+  Singapore (2026), \url{https://openreview.net/forum?id=mC818000qd}.
+  \emph{The atom-centered factorized attention block of
+  App.~\ref{sec:context} is a scalar specialization of its Eqs.~(6)--(13).}
+\bibitem{EGXC2025} N.~Gao, E.~Eberhard and S.~G\"unnemann,
+  ``Learning equivariant non-local electron density functionals'',
+  in \emph{International Conference on Learning Representations} (2025),
+  arXiv:2410.07972.
+\bibitem{Harris1974} J.~Harris and R.~O. Jones,
+  J. Phys. F \textbf{4}, 1170 (1974).
+\bibitem{Langreth1975} D.~C. Langreth and J.~P. Perdew,
+  Solid State Commun. \textbf{17}, 1425 (1975).
+\bibitem{Gunnarsson1976} O.~Gunnarsson and B.~I. Lundqvist,
+  Phys. Rev. B \textbf{13}, 4274 (1976).
 \bibitem{Kato1957} T.~Kato,
   Commun. Pure Appl. Math. \textbf{10}, 151 (1957).
 \bibitem{Kimball1973} J.~C. Kimball,
@@ -2655,69 +3473,34 @@ does not remove.
   Phys. Rev. Lett. \textbf{45}, 566 (1980).
 \bibitem{PerdewZunger1981} J.~P. Perdew and A.~Zunger,
   Phys. Rev. B \textbf{23}, 5048 (1981).
-\bibitem{PW1992} J.~P. Perdew and Y.~Wang,
-  Phys. Rev. B \textbf{45}, 13244 (1992).
-\bibitem{LiebOxford1981} E.~H. Lieb and S.~Oxford,
-  Int. J. Quantum Chem. \textbf{19}, 427 (1981).
-\bibitem{ChanHandy1999} G.~K.-L. Chan and N.~C. Handy,
-  Phys. Rev. A \textbf{59}, 3075 (1999).
-\bibitem{LevyPerdew1985} M.~Levy and J.~P. Perdew,
-  Phys. Rev. A \textbf{32}, 2010 (1985).
-\bibitem{PPLB1982} J.~P. Perdew, R.~G. Parr, M.~Levy and J.~L. Balduz,
-  Phys. Rev. Lett. \textbf{49}, 1691 (1982).
-\bibitem{CohenMoriYang2008} A.~J. Cohen, P.~Mori-S\'anchez and W.~Yang,
-  Science \textbf{321}, 792 (2008).
-\bibitem{PBE1996} J.~P. Perdew, K.~Burke and M.~Ernzerhof,
-  Phys. Rev. Lett. \textbf{77}, 3865 (1996).
-\bibitem{TPSS2003} J.~Tao, J.~P. Perdew, V.~N. Staroverov and G.~E. Scuseria,
-  Phys. Rev. Lett. \textbf{91}, 146401 (2003).
-\bibitem{SCAN2015} J.~Sun, A.~Ruzsinszky and J.~P. Perdew,
-  Phys. Rev. Lett. \textbf{115}, 036402 (2015).
+\bibitem{OTDFT} G.~Buttazzo, L.~De Pascale and P.~Gori-Giorgi,
+  Phys. Rev. A \textbf{85}, 062502 (2012).
+\bibitem{LevyPerdew1993} M.~Levy and J.~P.~Perdew,
+  Phys. Rev. B \textbf{48}, 11638 (1993).
+\bibitem{Seidl1999} M.~Seidl,
+  Phys. Rev. A \textbf{60}, 4387 (1999).
+\bibitem{SeidlGoriGiorgiSavin2007} M.~Seidl, P.~Gori-Giorgi and A.~Savin,
+  Phys. Rev. A \textbf{75}, 042511 (2007).
+\bibitem{SPK2000ISI} M.~Seidl, J.~P.~Perdew and S.~Kurth,
+  Phys. Rev. Lett. \textbf{84}, 5070 (2000).
+\bibitem{GoriGiorgiVignaleSeidl2009} P.~Gori-Giorgi, G.~Vignale and M.~Seidl,
+  J. Chem. Theory Comput. \textbf{5}, 743 (2009).
+\bibitem{e3nn} M.~Geiger and T.~Smidt,
+  ``e3nn: Euclidean neural networks'', arXiv:2207.09453 (2022).
 \bibitem{Becke1988grid} A.~D. Becke,
   J. Chem. Phys. \textbf{88}, 2547 (1988).
-\bibitem{DM21} J.~Kirkpatrick \emph{et al.},
-  Science \textbf{374}, 1385 (2021).
-\bibitem{Skala2025} G.~Luise \emph{et al.},
-  ``Accurate and scalable exchange--correlation with deep learning'',
-  arXiv:2506.14665 (2025).
-\bibitem{Kulaev2026} K.~Kulaev, B.~Protsenko, A.~Ryabov, A.~Guda, E.~Burnaev
-  and V.~Vanovskiy, ``Towards data-driven nonlocal density functionals: deep
-  learning DFT with attention to approach chemical accuracy'', AI4X 2026,
-  Singapore (2026), \url{https://openreview.net/forum?id=mC818000qd}.
-  \emph{The atom-centered factorized attention block of
-  Sec.~\ref{sec:context} is a scalar specialization of its Eqs.~(6)--(13).}
 \bibitem{Kulaev2025} K.~Kulaev, B.~Protsenko, A.~Ryabov, A.~Guda, E.~Burnaev
   and V.~Vanovskiy, ``Distance weighted self-attention for nonlocal density
   functional approximation by artificial neural network'', AI4X 2025,
   Singapore (2025), \url{https://openreview.net/forum?id=WCKeq3QW3k}.
-\bibitem{EGXC2025} N.~Gao, E.~Eberhard and S.~G\"unnemann,
-  ``Learning equivariant non-local electron density functionals'',
-  in \emph{International Conference on Learning Representations} (2025),
-  arXiv:2410.07972.
 \bibitem{Kovachki2023} N.~Kovachki, Z.~Li, B.~Liu, K.~Azizzadenesheli,
   K.~Bhattacharya, A.~Stuart and A.~Anandkumar, ``Neural operator: learning
   maps between function spaces with applications to PDEs'',
   J. Mach. Learn. Res. \textbf{24}(89), 1--97 (2023).
 \bibitem{Cao2021} S.~Cao, ``Choose a transformer: Fourier or Galerkin'',
   Adv. Neural Inf. Process. Syst. \textbf{34} (2021), arXiv:2105.14995.
-\bibitem{e3nn} M.~Geiger and T.~Smidt,
-  ``e3nn: Euclidean neural networks'', arXiv:2207.09453 (2022).
-\bibitem{SeidlPerdewLevy1999} M.~Seidl, J.~P.~Perdew and M.~Levy,
-  Phys. Rev. A \textbf{59}, 51 (1999).
-  \emph{The strictly-correlated-electron limit and the point-charge-plus model
-  used for $w_\infty$ in Sec.~\ref{sec:sce}.}
-
-\bibitem{SPK2000} M.~Seidl, J.~P.~Perdew and S.~Kurth,
-  Phys. Rev. A \textbf{62}, 012502 (2000).
-  \emph{The point-charge-plus model of $W_\infty$ and $W_\infty'$, including
-  the coefficient of Eq.~\eqref{eq:w_inf_prime}.}
-\bibitem{ZBE2015} Y.~Zhou, H.~Bahmann and M.~Ernzerhof,
-  J. Chem. Phys. \textbf{143}, 124103 (2015).
-\bibitem{Vuckovic2016} S.~Vuckovic, T.~J.~P.~Irons, A.~Savin, A.~M.~Teale and
-  P.~Gori-Giorgi, J. Chem. Theory Comput. \textbf{12}, 2598 (2016).
-
-\bibitem{OTDFT} G.~Buttazzo, L.~De Pascale and P.~Gori-Giorgi,
-  Phys. Rev. A \textbf{85}, 062502 (2012).
+\bibitem{TPSS2003} J.~Tao, J.~P. Perdew, V.~N. Staroverov and G.~E. Scuseria,
+  Phys. Rev. Lett. \textbf{91}, 146401 (2003).
 
 \end{thebibliography}
 

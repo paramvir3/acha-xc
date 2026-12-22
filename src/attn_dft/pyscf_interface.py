@@ -154,6 +154,28 @@ def check_grid_electron_count(
     return on_grid, expected
 
 
+def _usable_points(weights: Any, dtype: torch.dtype) -> Any:
+    """Mask of the grid points whose weight is nonzero in the working precision.
+
+    Only exactly zero weights are removed; they carry no quadrature cell.  The
+    test is made in ``dtype`` because Becke weights can be far below the float32
+    range: 24 of the 45,912 points of benzene's level-1 grid, down to 7e-70, are
+    nonzero in float64 and zero in float32.
+
+    NEGATIVE weights are kept.  PySCF's default NWChem pruning uses Lebedev
+    rules with negative weights at grid levels 2-3, and discarding them biased
+    every integral: He integrated to 2.016 electrons, H2O to 10.10, and E_xc
+    moved by up to 81 mEh.
+    """
+
+    import numpy as np
+
+    usable = torch.as_tensor(np.asarray(weights), dtype=dtype).ne(0.0).numpy()
+    if not np.any(usable):
+        raise ValueError("PySCF grid has no nonzero quadrature weights")
+    return usable
+
+
 def pyscf_mgga_grid_inputs(
     mol: Any,
     grids: Any,
@@ -186,16 +208,9 @@ def pyscf_mgga_grid_inputs(
     ni = numint if numint is not None else pyscf_numint
     coords = np.asarray(grids.coords)
     weights = np.asarray(grids.weights)
-    # Only exactly-zero weights are removed; they carry no quadrature cell.
-    # NEGATIVE weights are kept.  PySCF's default NWChem pruning uses Lebedev
-    # rules with negative weights at grid levels 2-3, and discarding them
-    # biased every integral: He integrated to 2.016 electrons, H2O to 10.10,
-    # and E_xc moved by up to 81 mEh.
-    nonzero = weights != 0.0
-    if not np.any(nonzero):
-        raise ValueError("PySCF grid has no nonzero quadrature weights")
-    coords = coords[nonzero]
-    weights = weights[nonzero]
+    usable = _usable_points(weights, dtype)
+    coords = coords[usable]
+    weights = weights[usable]
     dm_spin = _as_spin_density_matrix(dm)
     ao = ni.eval_ao(mol, coords, deriv=1)
     rho_up = ni.eval_rho(mol, ao, dm_spin[0], xctype="MGGA", hermi=1)
@@ -241,9 +256,10 @@ class _GridCache:
     The grid and the basis do not change during an SCF, so the AO values and
     their gradients -- ``[4, n_grid, n_ao]``, by far the largest array in the
     XC build -- are evaluated once.  The cache is keyed on the identity of the
-    grid arrays and on the geometry, so rebuilding the grid or moving an atom
-    invalidates it.  AO arrays larger than ``max_memory_mb`` are not cached;
-    they are evaluated block by block on every call instead.
+    grid arrays, on the geometry and on the working precision, so rebuilding the
+    grid or moving an atom invalidates it.  AO arrays larger than
+    ``max_memory_mb`` are not cached; they are evaluated block by block on
+    every call instead.
     """
 
     def __init__(self, max_memory_mb: float) -> None:
@@ -253,7 +269,7 @@ class _GridCache:
         self.weights: Any = None
         self.ao: Any = None
 
-    def prepare(self, mol: Any, grids: Any, ni: Any) -> None:
+    def prepare(self, mol: Any, grids: Any, ni: Any, dtype: torch.dtype) -> None:
         import numpy as np
 
         if getattr(grids, "coords", None) is None or getattr(grids, "weights", None) is None:
@@ -264,18 +280,15 @@ class _GridCache:
             np.asarray(grids.coords).shape,
             mol.atom_coords().tobytes(),
             mol.nao_nr(),
+            dtype,
         )
         if key == self.key:
             return
         coords = np.asarray(grids.coords)
         weights = np.asarray(grids.weights)
-        # Only exactly-zero weights are removed; negative ones are legitimate
-        # (see pyscf_mgga_grid_inputs).
-        nonzero = weights != 0.0
-        if not np.any(nonzero):
-            raise ValueError("PySCF grid has no nonzero quadrature weights")
-        self.coords = np.ascontiguousarray(coords[nonzero])
-        self.weights = np.ascontiguousarray(weights[nonzero])
+        usable = _usable_points(weights, dtype)
+        self.coords = np.ascontiguousarray(coords[usable])
+        self.weights = np.ascontiguousarray(weights[usable])
         size_mb = 4 * self.coords.shape[0] * mol.nao_nr() * 8 / 1.0e6
         self.ao = ni.eval_ao(mol, self.coords, deriv=1) if size_mb <= self.max_memory_mb else None
         self.key = key
@@ -284,6 +297,24 @@ class _GridCache:
         if self.ao is not None:
             return self.ao[:, block]
         return ni.eval_ao(mol, self.coords[block], deriv=1)
+
+
+def _block_energy(part: GridFunctionalDerivatives, weights: Any) -> float:
+    """``E_xc`` of one block, summed over its grid points in float64.
+
+    Summed in float32, an energy of -10 Eh moves in steps of 1e-6 Eh.  That is
+    above the SCF threshold, so the iterations stopped only by chance.  The terms
+    are still float32 numbers; only their sum is not.
+    """
+
+    import numpy as np
+
+    if part.xc_energy_density is None:
+        return float(part.total_xc_energy.detach().cpu())
+    energy = float(np.dot(weights, part.xc_energy_density.detach().cpu().double().numpy()))
+    if part.dispersion_energy is not None:
+        energy += float(part.dispersion_energy.detach().cpu())
+    return energy
 
 
 def evaluate_acha_xc_on_pyscf_grid(
@@ -317,7 +348,7 @@ def evaluate_acha_xc_on_pyscf_grid(
     ni = numint if numint is not None else pyscf_numint
     if cache is None:
         cache = _GridCache(max_memory_mb=float(getattr(mol, "max_memory", 4000)) / 2.0)
-    cache.prepare(mol, grids, ni)
+    cache.prepare(mol, grids, ni, dtype)
     dm_spin = np.asarray(_as_spin_density_matrix(dm))
     n_grid = cache.coords.shape[0]
     pointwise = bool(getattr(model, "pointwise", False))
@@ -357,7 +388,7 @@ def evaluate_acha_xc_on_pyscf_grid(
             atom_positions=atom_positions if (whole_grid or start == 0) else None,
             atomic_numbers=atomic_numbers if (whole_grid or start == 0) else None,
         )
-        energy += float(part.total_xc_energy.detach().cpu())
+        energy += _block_energy(part, weights)
         for spin, (v_rho, v_grad, v_tau) in enumerate((
             (part.v_rho_up, part.v_grad_rho_up, part.v_tau_up),
             (part.v_rho_down, part.v_grad_rho_down, part.v_tau_down),
@@ -399,6 +430,10 @@ def evaluate_acha_xc_on_pyscf_grid(
             v_grad_rho_down=joined("v_grad_rho_down"),
             v_tau_up=joined("v_tau_up"),
             v_tau_down=joined("v_tau_down"),
+            xc_energy_density=(
+                None if parts[0].xc_energy_density is None else joined("xc_energy_density")
+            ),
+            dispersion_energy=parts[0].dispersion_energy,
         )
     return energy, vxc, derivatives
 
@@ -408,7 +443,7 @@ def make_acha_uks(
     model: torch.nn.Module,
     *,
     grid_level: int = 3,
-    conv_tol: float = 1.0e-8,
+    conv_tol: float | None = None,
     max_cycle: int = 50,
     damping: float = 0.0,
     diis: bool = True,
@@ -423,6 +458,12 @@ def make_acha_uks(
     while they fit in half of ``mol.max_memory``.  A pointwise model is
     evaluated ``block_size`` points at a time (see
     :func:`evaluate_acha_xc_on_pyscf_grid`).
+
+    ``conv_tol`` defaults to 1e-8 Eh in float64 and 1e-7 in float32.  The energy
+    of a float32 calculation fluctuates by a few 1e-8 Eh between iterations, so
+    a tighter threshold there costs iterations and gains nothing: over eight
+    small systems 1e-8 took 59 iterations and 1e-7 took 44, against 45 in
+    float64, with the same energies.
 
     PySCF still owns the SCF loop, initial guesses, damping, DIIS, convergence
     checks, and Coulomb build.  This function replaces the effective-potential
@@ -441,6 +482,8 @@ def make_acha_uks(
     model.eval()
     mf = dft.UKS(mol)
     mf.grids.level = grid_level
+    if conv_tol is None:
+        conv_tol = 1.0e-8 if torch.finfo(dtype).bits > 32 else 1.0e-7
     mf.conv_tol = conv_tol
     mf.max_cycle = max_cycle
     mf.damp = damping

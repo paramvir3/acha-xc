@@ -32,10 +32,26 @@ class XCResult:
 VACUUM_DENSITY_FLOOR = 1.0e-30
 
 
+def vacuum_floor(dtype: torch.dtype) -> float:
+    r"""The smallest density treated as occupied, in the working precision.
+
+    :data:`VACUUM_DENSITY_FLOOR` (``1e-30``) in float64 and ``1e-15`` in
+    float32.  The semilocal invariants need :math:`|\nabla n|^2` and their
+    derivatives need :math:`\tau/n^2`.  At the float32 floor
+    :math:`n^2=10^{-30}`, so the first stays above the float32 minimum of
+    :math:`10^{-38}` and the second below its maximum of
+    :math:`3\times10^{38}`, also near a nodal plane, where :math:`\tau` stays
+    finite while :math:`n` vanishes.  Both floors are physical vacuum: the
+    energy density there is :math:`\lesssim n^{4/3}`, under :math:`10^{-20}`.
+    """
+
+    return VACUUM_DENSITY_FLOOR if torch.finfo(dtype).bits > 32 else 1.0e-15
+
+
 def screened_power(
     rho: torch.Tensor,
     exponent: float,
-    floor: float = VACUUM_DENSITY_FLOOR,
+    floor: float | None = None,
 ) -> torch.Tensor:
     r"""Return ``rho**exponent``, exactly zero in vacuum, with finite gradients.
 
@@ -48,9 +64,12 @@ def screened_power(
 
     The correct behaviour is that a vacuum point contributes nothing.  Masking
     with :func:`torch.where` also blocks the ``rho^{-2/3} -> inf`` gradient that
-    a bare ``0**(4/3)`` would produce in the backward pass.
+    a bare ``0**(4/3)`` would produce in the backward pass.  ``floor`` defaults
+    to :func:`vacuum_floor` of the working precision.
     """
 
+    if floor is None:
+        floor = vacuum_floor(rho.dtype)
     positive = rho > floor
     safe = torch.where(positive, rho, torch.full_like(rho, floor))
     return torch.where(positive, safe.pow(exponent), torch.zeros_like(rho))
@@ -137,7 +156,7 @@ def lda_correlation_per_particle_pw92(
     """
 
     rho = rho_up + rho_down
-    occupied = rho > VACUUM_DENSITY_FLOOR
+    occupied = rho > vacuum_floor(rho.dtype)
     safe = torch.where(occupied, rho, torch.ones_like(rho))
     rs = (3.0 / (4.0 * PI * safe)).pow(1.0 / 3.0)
     zeta = ((rho_up - rho_down) / safe).clamp(min=-1.0, max=1.0)

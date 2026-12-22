@@ -60,7 +60,7 @@ import math
 import torch
 
 from .constants import PI
-from .energy import VACUUM_DENSITY_FLOOR, screened_power
+from .energy import screened_power, vacuum_floor
 
 #: ``-(9/10)(4 pi/3)^(1/3)``: the point-charge-plus coefficient of ``n^(4/3)``.
 PC_COEFFICIENT = 0.9 * (4.0 * PI / 3.0) ** (1.0 / 3.0)
@@ -111,7 +111,7 @@ def sce_energy_density(
     return -coefficient * screened_power(rho, 4.0 / 3.0)
 
 
-def sce_hole_radius(rho: torch.Tensor, floor: float = VACUUM_DENSITY_FLOOR) -> torch.Tensor:
+def sce_hole_radius(rho: torch.Tensor, floor: float | None = None) -> torch.Tensor:
     r"""Radius of the fully depleted SCE hole, ``R = r_s = (3/4 pi n)^{1/3}``.
 
     The density is floored at the vacuum floor only, so ``R`` is the true
@@ -119,6 +119,8 @@ def sce_hole_radius(rho: torch.Tensor, floor: float = VACUUM_DENSITY_FLOOR) -> t
     at 13.4 bohr.
     """
 
+    if floor is None:
+        floor = vacuum_floor(rho.dtype)
     return (3.0 / (4.0 * PI * torch.clamp(rho, min=floor))).pow(1.0 / 3.0)
 
 
@@ -438,7 +440,7 @@ ZERO_POINT_COEFFICIENT = 0.75 * (4.0 * PI / 3.0) ** 0.5
 def sce_zero_point_energy_density(
     rho: torch.Tensor,
     coefficient: float = ZERO_POINT_COEFFICIENT,
-    floor: float = 1.0e-30,
+    floor: float | None = None,
 ) -> torch.Tensor:
     r"""Return :math:`w_\infty'`, the leading correction to the SCE limit.
 

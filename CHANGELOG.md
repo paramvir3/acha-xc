@@ -5,7 +5,7 @@
 ### Phase A of the December 2026 review: r2SCAN-anchored production functional
 - New default architecture `bounded-mgga` (`attn_dft.bounded_mgga.BoundedMetaGGA`).
   Untrained it is r2SCAN: within 3e-14 Eh of libxc on H₂O, N₂, CO, OH, O₂ and
-  NO, and within 5e-10 on LiH, Li and H.  Training moves it only inside exact
+  NO, and within 5e-10 on LiH, Li and H.  Training moves it only inside fixed
   walls:
   - exchange per spin, `F_σ = F^r2 / (1 + (1 − F^r2/U)(e^{−δ} − 1))`, which is
     `U σ(logit(F^r2/U) + δ)`: `0 < F ≤ U(s_σ)`, the bathtub bound of a
@@ -38,6 +38,45 @@
   kcal/mol. Fractional spin is now a diagnostic.
 - `scripts/pretrain_exact_conditions.py` takes `--seed` (it never set one, so
   no earlier Stage 1 run was reproducible) and `--case-cache`.
+- README and `docs/methods.tex` now describe `bounded-mgga`.  The paper's main
+  text and title are new.  The derivations of `hole` and `semilocal-ac` moved to
+  appendices, after one that says why they were replaced.
+- `experiments/check_bounded_mgga.py` measures the conditions in the paper's
+  Table I and compares exact exchange with the wall `U(s)`.
+  `experiments/benchmark_libxc.py` now times `bounded-mgga`.
+- Limits found on the way: `U(s)`, the pointwise Lieb–Oxford cap and the
+  strong-coupling floor are model constraints, not theorems.  `T_c ≥ 0` is not
+  guaranteed: one of 100 random parameter sets violates it for H⁻, none for He.
+- Known defect: used self-consistently, all three Stage 1 functionals collapse
+  for Li and Be⁺.  Where one spin is much sparser than the other, the learned
+  correlation still reads its `s_σ` and `α_σ` at full strength, and their
+  derivatives diverge.  `v_τ` falls below −1, where the kinetic energy operator
+  changes sign.  With the learned correlation switched off both converge.  The
+  other 14 systems of `experiments/check_bounded_mgga.py --scf` converge, and the
+  untrained functional converges for all 16.  The likely remedy, a damped `α` as
+  in r2SCAN and a spin-share weight on those inputs, needs a retraining.
+- Fixed: self-consistent runs in float32, for all three architectures.  They
+  stopped at the first Fock matrix, because `∂α/∂n` was formed through
+  `(τ/n^{5/3})/n^{5/3}`, which overflows below n ≈ 1e-17.  The invariants are now
+  evaluated from `|∇n|/n`, `τ/n` and `n^{-1/3}`, and the float32 vacuum floor is
+  1e-15.  Grid weights that round to zero in float32 (benzene has some on every
+  grid) no longer raise an error, the energy is summed over the grid in float64,
+  and `conv_tol` defaults to 1e-7 in float32.  Energies agree with float64 to
+  2 µEh, except for C, O and F atoms, which scatter by 3 to 15 µEh in any
+  precision.
+- Fixed, in every precision and architecture: where a spin channel holds one
+  orbital, `α_σ` is zero up to rounding, and a clamp dropped its derivative at the
+  half of the grid points where rounding made it negative.  Energies and occupied
+  levels were right.  Virtual levels of He, H₂ and Li came out 0.01–0.08 Eh too
+  low; they now match libxc's r2SCAN.
+- Fixed, in float64 too: noise in a density matrix can make one spin density
+  slightly negative in a tail, and the potential of `bounded-mgga` was then NaN.
+  Li stopped from a starting guess with errors of 1e-9.  A negative spin density
+  now counts as zero, as in libxc.
+- Corrections to two entries below.  In the older architectures the bound on the
+  network output, not the constraint rows, limits the gradient coefficient of
+  exchange.  The finite high-density limit holds for `hole` only: in
+  `semilocal-ac`, `E_c` diverges logarithmically for every parameter value.
 
 ### Changed (Phase 1 of the November 2026 review)
 - The learned terms are gated by `(1 − θ)` only; the energy blend's `G` already

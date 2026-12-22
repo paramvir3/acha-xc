@@ -95,6 +95,7 @@ import torch
 from torch import nn
 
 from .constants import DEFAULT_EPS, PI
+from .energy import vacuum_floor
 
 # Fermi-hole shape in the scaled variable x = k_F u:
 #
@@ -578,20 +579,19 @@ def project_onto_constraint_null_space(
 # ----------------------------------------------------------------------
 # dimensionless descriptors
 # ----------------------------------------------------------------------
-def vacuum_floor(dtype: torch.dtype) -> float:
-    r"""The smallest density treated as occupied, in the working precision.
+def nonnegative(value: torch.Tensor) -> torch.Tensor:
+    r""":math:`\max(x,0)`, with the derivative of :math:`x` everywhere.
 
-    :data:`~attn_dft.energy.VACUUM_DENSITY_FLOOR` (``1e-30``) in float64.  In
-    float32 that is below where :math:`n^{5/3}` underflows, so the floor is
-    ``1e-20``: :math:`n^{5/3}=2\times10^{-34}` is representable and the
-    derivative :math:`\partial s/\partial n\sim s/n` stays below the float32
-    maximum.  Both are physical vacuum: the energy below them is
-    :math:`\lesssim n^{4/3}`, under :math:`10^{-26}`.
+    For a quantity that is non-negative except for rounding, such as
+    :math:`\alpha\ge0`, which :math:`\tau\ge\tau_W` makes exact.  Where a spin
+    channel holds one orbital :math:`\alpha=0`, and rounding puts about half of
+    the grid points below it.  A plain clamp dropped the derivative at those
+    points.  The occupied orbital does not notice, since :math:`\alpha` stays zero
+    whatever that orbital does, but the virtual levels do: those of He and
+    H\ :sub:`2` came out 0.01 to 0.03 Eh below r\ :sup:`2`\ SCAN's.
     """
 
-    from .energy import VACUUM_DENSITY_FLOOR
-
-    return VACUUM_DENSITY_FLOOR if torch.finfo(dtype).bits > 32 else 1.0e-20
+    return torch.where(value > 0.0, value, value - value.detach())
 
 
 def semilocal_invariants(
@@ -625,9 +625,24 @@ def semilocal_invariants(
 
     The forms for :math:`\alpha` are exact rewritings of
     :math:`(\tau-\tau_W)/\tau_{\rm unif}`, since
-    :math:`\tau_W/\tau_{\rm unif}=\tfrac53s^2/d_s` identically.  Written as
-    ratios they never square a tiny gradient, so they hold in single precision
-    too.
+    :math:`\tau_W/\tau_{\rm unif}=\tfrac53s^2/d_s` identically.
+
+    They are evaluated from quantities per electron, the decay rate
+    :math:`b=|\nabla n|/n` and :math:`\tau/n`:
+
+    .. math::
+
+        s=\frac{b}{2(3\pi^2)^{1/3}}\,n^{-1/3},\qquad
+        \alpha=\frac{\tau/n-b^2/8}{\tfrac3{10}(3\pi^2)^{2/3}d_s}\,n^{-2/3},
+
+    and likewise per spin.  Both stay of ordinary size in a density tail, so no
+    intermediate quantity leaves the float32 range.  Dividing by
+    :math:`\tau_{\rm unif}\propto n^{5/3}` in one step does not have this
+    property: its derivative contains :math:`(\tau/\tau_{\rm unif})/\tau_{\rm unif}`,
+    which overflows float32 below :math:`n\approx10^{-17}`, although
+    :math:`\partial\alpha/\partial n` itself does not.  The potential was then
+    not finite there, and a float32 SCF of water stopped at its first Fock
+    matrix.
 
     Every ratio is evaluated on the true densities wherever they exceed the
     vacuum floor of :func:`vacuum_floor`, and below it the invariants take their
@@ -644,10 +659,13 @@ def semilocal_invariants(
     Precision.  In a one-orbital tail :math:`\alpha` is a difference of two
     equal quantities of size :math:`\tau/\tau_{\rm unif}\propto n^{-2/3}`, so in
     any algebraic form its absolute rounding error is about
-    :math:`\epsilon_{\rm mach}\tau/\tau_{\rm unif}`.  Measured on a hydrogenic
-    tail in float64: below :math:`4\times10^{-13}` for :math:`n>10^{-5}`,
-    :math:`4\times10^{-6}` for :math:`n>10^{-15}`, and of order one only near
-    :math:`n\sim10^{-23}`, where the energy density is below :math:`10^{-30}`.
+    :math:`\epsilon_{\rm mach}\tau/\tau_{\rm unif}`.  Measured on exponential
+    one-orbital tails with decay rates 1 to 3: in float64 below
+    :math:`2\times10^{-13}` for :math:`n>10^{-5}` and :math:`10^{-6}` for
+    :math:`n>10^{-15}`, and of order one only near :math:`n\sim10^{-24}`, where
+    the energy density is below :math:`10^{-31}`; in float32 below
+    :math:`10^{-4}` for :math:`n>10^{-5}`, and of order one from
+    :math:`n\sim10^{-11}`, where the energy density is below :math:`10^{-14}`.
 
     The returned ``rho``, ``rho_up``, ``rho_down`` and the Fermi wavevectors are
     floored at the vacuum floor, so a consumer may divide by them.
@@ -664,65 +682,63 @@ def semilocal_invariants(
     zeta = zeta.clamp(min=-1.0, max=1.0)
 
     # One cube root per density; every other fractional power is a product of
-    # it.  A fractional pow costs about six multiplications on the CPU, in the
-    # forward pass and again in the backward, and this function ran eighteen of
-    # them per point.  All three densities are floored above zero here, so the
-    # cube roots and their derivatives are finite.
+    # it or of its reciprocal.  A fractional pow costs about six multiplications
+    # on the CPU, in the forward pass and again in the backward, and this
+    # function ran eighteen of them per point.  All three densities are floored
+    # above zero here, so the cube roots and their derivatives are finite.
     cbrt = rho.pow(1.0 / 3.0)
     cbrt_up = up.pow(1.0 / 3.0)
     cbrt_down = down.pow(1.0 / 3.0)
-    kf = (3.0 * PI**2) ** (1.0 / 3.0) * cbrt
-    kf_up = (6.0 * PI**2) ** (1.0 / 3.0) * cbrt_up
-    kf_down = (6.0 * PI**2) ** (1.0 / 3.0) * cbrt_down
 
-    grad_norm = torch.linalg.norm(grad_rho_up + grad_rho_down, dim=-1)
-    s = torch.where(occupied, grad_norm / (2.0 * kf * rho), torch.zeros_like(rho))
+    inverse_cbrt = 1.0 / cbrt
+    decay = torch.linalg.norm(grad_rho_up + grad_rho_down, dim=-1) / rho    # |grad n| / n
+    s = torch.where(
+        occupied, 0.5 / (3.0 * PI**2) ** (1.0 / 3.0) * decay * inverse_cbrt, torch.zeros_like(rho)
+    )
     # (1 +- zeta) reaches zero for a fully polarized point, where only the
     # direct power has the finite derivative; keep it.
     d_s = 0.5 * ((1.0 + zeta).pow(5.0 / 3.0) + (1.0 - zeta).pow(5.0 / 3.0))
-    tau_uniform = 0.3 * (3.0 * PI**2) ** (2.0 / 3.0) * rho * cbrt * cbrt * d_s
-    alpha = torch.where(
+    alpha = nonnegative(torch.where(
         occupied,
-        (tau_up + tau_down) / tau_uniform - (5.0 / 3.0) * s * s / d_s,
+        ((tau_up + tau_down) / rho - 0.125 * decay * decay)
+        * inverse_cbrt * inverse_cbrt / (0.3 * (3.0 * PI**2) ** (2.0 / 3.0) * d_s),
         torch.ones_like(rho),
-        # alpha >= 0 is exact (tau >= tau_W); the clamp only removes rounding
-    ).clamp(min=0.0)
+    ))
 
     spin = {}
-    uniform_scale = 0.3 * (6.0 * PI**2) ** (2.0 / 3.0)
-    for name, raw_grad, tau, density, cbrt_sigma, kf_sigma, present in (
-        ("up", grad_rho_up, tau_up, up, cbrt_up, kf_up, occupied_up),
-        ("down", grad_rho_down, tau_down, down, cbrt_down, kf_down, occupied_down),
+    for name, raw_grad, tau, density, cbrt_sigma, present in (
+        ("up", grad_rho_up, tau_up, up, cbrt_up, occupied_up),
+        ("down", grad_rho_down, tau_down, down, cbrt_down, occupied_down),
     ):
         # Exchange is diagonal in spin, so a same-spin channel may only see its
         # own spin's variables; using the total-density invariants there breaks
         # the Oliver-Perdew relation.  alpha_sigma = 1 for a uniform density and
         # 0 wherever the channel holds a single orbital -- a one-electron system
         # and each channel of a two-electron singlet alike.
-        s_sigma = torch.where(
+        inverse_sigma = 1.0 / cbrt_sigma
+        decay_sigma = torch.linalg.norm(raw_grad, dim=-1) / density
+        spin[f"s_{name}"] = torch.where(
             present,
-            torch.linalg.norm(raw_grad, dim=-1) / (2.0 * kf_sigma * density),
+            0.5 / (6.0 * PI**2) ** (1.0 / 3.0) * decay_sigma * inverse_sigma,
             torch.zeros_like(density),
         )
-        alpha_sigma = torch.where(
+        spin[f"alpha_{name}"] = nonnegative(torch.where(
             present,
-            tau / (uniform_scale * density * cbrt_sigma * cbrt_sigma)
-            - (5.0 / 3.0) * s_sigma * s_sigma,
+            (tau / density - 0.125 * decay_sigma * decay_sigma)
+            * inverse_sigma * inverse_sigma / (0.3 * (6.0 * PI**2) ** (2.0 / 3.0)),
             torch.ones_like(density),
-        ).clamp(min=0.0)
-        spin[f"s_{name}"] = s_sigma
-        spin[f"alpha_{name}"] = alpha_sigma
+        ))
     return {
         **spin,
         "rho": rho,
         "rho_up": up,
         "rho_down": down,
         "zeta": zeta,
-        "rs": (3.0 / (4.0 * PI)) ** (1.0 / 3.0) / cbrt,
+        "rs": (3.0 / (4.0 * PI)) ** (1.0 / 3.0) * inverse_cbrt,
         "s": s,
         "alpha": alpha,
-        "kf_up": kf_up,
-        "kf_down": kf_down,
+        "kf_up": (6.0 * PI**2) ** (1.0 / 3.0) * cbrt_up,
+        "kf_down": (6.0 * PI**2) ** (1.0 / 3.0) * cbrt_down,
     }
 
 
@@ -2650,7 +2666,6 @@ class LocalRadialHoleTransport(nn.Module):
             # constant multiple of the LDA exchange energy density by the
             # physically correct, density-dependent bound.  A smooth max keeps
             # it differentiable.
-            from .energy import VACUUM_DENSITY_FLOOR
             from .sce import sce_energy_density
 
             total = rho_up + rho_down
@@ -2662,7 +2677,7 @@ class LocalRadialHoleTransport(nn.Module):
             # that has bitten this code three times before, arriving by a fourth
             # route.  The softness is set by the magnitude of the bound itself,
             # so where the bound is zero there is nothing to smooth anyway.
-            occupied = total > VACUUM_DENSITY_FLOOR
+            occupied = total > vacuum_floor(total.dtype)
             softness = 1.0e-4 * floor.abs()
             safe = torch.where(occupied, softness, torch.ones_like(softness))
             bounded = floor + torch.nn.functional.softplus(

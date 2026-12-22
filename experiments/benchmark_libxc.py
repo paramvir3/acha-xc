@@ -1,5 +1,8 @@
-# Cost per grid point of SemilocalACFunctional against libxc PBE and SCAN on the
-# same grid, and an H2O SCF through make_acha_uks against PBE.
+# Cost per grid point of the functionals against libxc PBE, SCAN and r2SCAN on the
+# same grid, and an H2O SCF of the untrained default functional through
+# make_acha_uks, in float64 and float32, against PBE and libxc's r2SCAN, which it
+# should reproduce.
+# Single-thread numbers: set OMP_NUM_THREADS=1.
 # Usage: PYTHONPATH=src python experiments/benchmark_libxc.py
 import time, numpy as np, torch
 from pyscf import gto, dft, lib
@@ -26,21 +29,32 @@ rg = np.stack([np.vstack([ru, gu.T]), np.vstack([rd, gd.T])])
 rm = np.stack([np.vstack([ru, gu.T, z, tu]), np.vstack([rd, gd.T, z, td])])
 t_pbe = best(lambda: libxc.eval_xc("PBE,PBE", rg, spin=1, deriv=1))
 t_scan = best(lambda: libxc.eval_xc("SCAN,SCAN", rm, spin=1, deriv=1))
-print(f"libxc PBE  e+v: {1e6*t_pbe/N:8.3f} us/pt   libxc SCAN e+v: {1e6*t_scan/N:8.3f} us/pt")
-for mode in ["local", "attf"]:
-    model = build_model({"architecture": "semilocal-ac", "nonlocal_mode": mode}).double().eval()
+t_r2 = best(lambda: libxc.eval_xc("MGGA_X_R2SCAN,MGGA_C_R2SCAN", rm, spin=1, deriv=1))
+print(f"libxc e+v, us/pt: PBE {1e6*t_pbe/N:.3f}   SCAN {1e6*t_scan/N:.3f}   r2SCAN {1e6*t_r2/N:.3f}")
+CASES = [("bounded-mgga", "local", torch.float64, 7), ("bounded-mgga", "local", torch.float32, 7),
+         ("semilocal-ac", "local", torch.float64, 2), ("semilocal-ac", "attf", torch.float64, 2)]
+for name, mode, dtype, repeats in CASES:
+    model = build_model({"architecture": name, "nonlocal_mode": mode}).to(dtype).eval()
+    data = {k: v.to(dtype) if v.is_floating_point() else v for k, v in kw.items()}
     with torch.no_grad():
-        t_f = best(lambda: model(**kw), k=2)
-    t_fb = best(lambda: grid_functional_derivatives(model, **kw), k=2)
-    print(f"semilocal-ac {mode:5s} (production size): fwd {1e6*t_f/N:8.2f} us/pt   fwd+v_xc {1e6*t_fb/N:8.2f} us/pt   "
-          f"ratio to PBE {t_fb/t_pbe:7.0f}x, to SCAN {t_fb/t_scan:6.0f}x")
-# SCF: H2O / def2-SVP, untrained production model, package adapter defaults (level 3, pruned grid, w>0 filter)
+        t_f = best(lambda: model(**data), k=repeats)
+    t_fb = best(lambda: grid_functional_derivatives(model, **data), k=repeats)
+    print(f"{name} {mode:5s} {str(dtype)[6:]} (default size): fwd {1e6*t_f/N:6.2f} us/pt   fwd+v_xc {1e6*t_fb/N:6.2f} us/pt   "
+          f"ratio to PBE {t_fb/t_pbe:5.1f}x, to SCAN {t_fb/t_scan:5.1f}x, to r2SCAN {t_fb/t_r2:5.1f}x")
+# SCF: H2O / def2-SVP, untrained default model, package adapter defaults (level 3, pruned grid, w>0 filter)
 h2o = gto.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp", verbose=0)
-ref = dft.UKS(h2o); ref.xc = "pbe"; ref.grids.level = 3
-t0 = time.perf_counter(); e_pbe = ref.kernel(); t_ref = time.perf_counter() - t0
-cyc_ref = getattr(ref, "cycles", None)
-model = build_model({}).double()
-acha = make_acha_uks(h2o, model)
-t0 = time.perf_counter(); e_acha = acha.kernel(); t_acha = time.perf_counter() - t0
-print(f"H2O SCF  PBE: E={e_pbe:.8f} converged={ref.converged} cycles={cyc_ref} time={t_ref:.1f}s")
-print(f"H2O SCF ACHA: E={e_acha:.8f} converged={acha.converged} cycles={getattr(acha, 'cycles', None)} time={t_acha:.1f}s  ({t_acha/max(t_ref,1e-9):.0f}x PBE)")
+def reference(xc):
+    ref = dft.UKS(h2o); ref.xc = xc; ref.grids.level = 3
+    return ref
+runs = {"PBE": reference("pbe"), "r2SCAN": reference("r2scan"),
+        "ACHA": make_acha_uks(h2o, build_model({}).double()),
+        "ACHA32": make_acha_uks(h2o, build_model({}).float())}
+energies, seconds = {}, {}
+for name, mean_field in runs.items():
+    t0 = time.perf_counter(); energies[name] = mean_field.kernel(); seconds[name] = time.perf_counter() - t0
+    print(f"H2O SCF {name:6s}: E={energies[name]:.8f} converged={mean_field.converged} "
+          f"cycles={getattr(mean_field, 'cycles', None)} time={seconds[name]:.2f}s")
+print(f"ACHA against libxc r2SCAN: {energies['ACHA'] - energies['r2SCAN']:+.1e} Eh, "
+      f"{seconds['ACHA'] / seconds['r2SCAN']:.1f}x the time; {seconds['ACHA'] / seconds['PBE']:.1f}x PBE")
+print(f"ACHA in float32 against float64: {energies['ACHA32'] - energies['ACHA']:+.1e} Eh, "
+      f"{seconds['ACHA32'] / seconds['ACHA']:.2f}x the time")

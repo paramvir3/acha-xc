@@ -140,6 +140,35 @@ class R2SCANMatchesLibxc(unittest.TestCase):
                 self.assertLess(float((got - want).abs().max() / want.abs().max()), 1e-10)
 
 
+@unittest.skipIf(libxc is None, "pyscf not installed")
+class UntrainedMatrixMatchesPySCF(unittest.TestCase):
+    def test_one_orbital_channels(self):
+        """alpha = 0 up to rounding: the derivative must not depend on its sign.
+
+        A clamp dropped d alpha/d tau at the points where rounding made alpha
+        negative.  Energies and occupied levels were right, and the virtual
+        levels of He and H2 were 0.01 to 0.03 Eh too low.
+        """
+
+        from pyscf import dft, gto
+
+        from attn_dft.pyscf_interface import evaluate_acha_xc_on_pyscf_grid
+
+        torch.manual_seed(0)
+        model = BoundedMetaGGA().double()
+        for atom, spin in (("He 0 0 0", 0), ("H 0 0 0; H 0 0 0.74", 0), ("Li 0 0 0", 1)):
+            mol = gto.M(atom=atom, spin=spin, basis="def2-svp", verbose=0)
+            mf = dft.UKS(mol, xc="r2scan")
+            mf.grids.level = 1
+            mf.kernel()
+            dm = mf.make_rdm1()
+            _, energy, matrix = mf._numint.nr_uks(mol, mf.grids, "r2scan", dm)
+            ours = evaluate_acha_xc_on_pyscf_grid(mol, mf.grids, dm, model)
+            self.assertLess(abs(ours[0] - energy), 1e-9, atom)
+            # libxc's r2SCAN is zero below n = 1e-11, which Li notices at 5e-9
+            self.assertLess(float(abs(ours[1] - matrix).max()), 1e-7, atom)
+
+
 class R2SCANLimits(unittest.TestCase):
     def test_uniform_gas_and_one_electron(self):
         rs = torch.logspace(-2, 2, 50, dtype=torch.float64)
@@ -316,6 +345,32 @@ class Precision(unittest.TestCase):
                 self.assertEqual(float(out.xc_energy_density[0]), 0.0)
                 grads = torch.autograd.grad(out.xc_energy, list(variables.values()))
                 self.assertTrue(all(bool(torch.isfinite(g).all()) for g in grads))
+
+    def test_a_negative_spin_density_counts_as_zero(self):
+        """A noisy density matrix makes a spin density slightly negative in a tail.
+
+        The total was then smaller than the other spin density, and the potential
+        was nan: Li stopped if its starting density matrix had errors of 1e-9.
+        """
+
+        pairs = [(1.12e-26, -1.05e-26), (-2.0e-18, 2.1e-18), (3.0e-12, -2.9e-12),
+                 (-1.0e-9, 1.0e-6), (1.0e-6, -1.0e-9), (-1.0e-9, -2.0e-9)]
+        for dtype in (torch.float64, torch.float32):
+            up, down = torch.tensor(pairs, dtype=dtype).T
+            x = torch.tensor([[1.0, 0.0, 0.0]], dtype=dtype)
+            inp = dict(rho_up=up, rho_down=down, grad_rho_up=2.0 * up[:, None] * x,
+                       grad_rho_down=2.5 * down[:, None] * x, tau_up=0.6 * up, tau_down=0.9 * down,
+                       quadrature_weights=torch.ones(len(pairs), dtype=dtype))
+            for model in models(dtype, draws=2):
+                results = []
+                for source in (inp, dict(inp, rho_up=up.clamp(min=0.0), rho_down=down.clamp(min=0.0))):
+                    variables = {k: source[k].clone().requires_grad_(True) for k in KEYS}
+                    out = model(**dict(source, **variables))
+                    results.append((out.xc_energy_density,
+                                    *torch.autograd.grad(out.xc_energy, list(variables.values()))))
+                for negative, zero in zip(*results):
+                    self.assertTrue(bool(torch.isfinite(negative).all()))
+                    self.assertTrue(torch.equal(negative, zero))    # the derivative as well
 
 
 if __name__ == "__main__":

@@ -56,6 +56,17 @@ below :math:`w_\infty`, the strictly correlated limit
 (:func:`attn_dft.sce.sce_energy_density`):
 :math:`e_{\rm xc}\ge\min(w_\infty,\,e_x+e_c^{\rm r2})`.  The bound is not
 imposed on r2SCAN itself, which crosses it at low density.
+
+**Known defect.**  A trained functional can make a self-consistent calculation
+collapse; all three Stage 1 models do for Li and Be\ :sup:`+`
+(``experiments/check_bounded_mgga.py --scf``).  The learned terms read
+:math:`s_\sigma` and the undamped :math:`\alpha_\sigma`, whose derivatives diverge as
+:math:`n_\sigma\to0`, and ``net_c`` reads both spins at full strength however sparse
+one of them is.  Where :math:`1+v_\tau^\sigma<0` the kinetic energy operator
+:math:`-\frac12\nabla\cdot(1+v_\tau^\sigma)\nabla` changes sign.  The likely
+remedy is to damp :math:`\alpha_\sigma` as r2SCAN does and to weight the spin-resolved
+inputs of ``net_c`` by the share of that spin.  It changes the functional, so it
+needs a retraining.  The untrained functional is not affected.
 """
 
 from __future__ import annotations
@@ -66,9 +77,9 @@ import torch
 from torch import nn
 
 from .constants import PI
-from .energy import XCResult
+from .energy import XCResult, vacuum_floor
 from .r2scan import POLARIZED_SLATER, correlation_per_particle, exchange_enhancement
-from .radial_hole import LIEB_OXFORD_FACTOR, semilocal_invariants, vacuum_floor
+from .radial_hole import LIEB_OXFORD_FACTOR, nonnegative, semilocal_invariants
 from .sce import WIGNER_PER_ELECTRON
 
 #: Per-spin Lieb--Oxford cap on :math:`F_\sigma` and the start of its bend:
@@ -101,6 +112,10 @@ FLOOR_ONSET = 0.8
 #: :math:`s^2/(1+s^2)` is then 1 to working precision, and :math:`s^2` cannot
 #: overflow float32 (it would above :math:`1.8\times10^{19}`).
 S_CLAMP = 1.0e6
+#: The same for :math:`\alpha_\sigma` in :math:`w=\alpha^2/(\alpha^2+a^2)`, which is 1 to
+#: working precision far below this.  Near a nodal plane :math:`\alpha_\sigma` exceeds
+#: :math:`10^{19}`, whose square is infinite in float32.
+ALPHA_CLAMP = 1.0e15
 
 _SLATER_PER_KF = POLARIZED_SLATER / (6.0 * PI**2) ** (1.0 / 3.0)
 
@@ -254,6 +269,10 @@ class BoundedMetaGGA(nn.Module):
         atomic_numbers: torch.Tensor | None = None,
         v_hartree: torch.Tensor | None = None,
     ) -> BoundedMetaGGAResult:
+        # A density contracted from a noisy density matrix can be slightly negative
+        # in a tail.  Left in, it makes the other spin's 2 n_sigma / n exceed 2,
+        # where r2SCAN is nan.  Like libxc, evaluate at zero and keep the derivative.
+        rho_up, rho_down = nonnegative(rho_up), nonnegative(rho_down)
         inv = semilocal_invariants(rho_up, rho_down, grad_rho_up, grad_rho_down, tau_up, tau_down)
         floor = vacuum_floor(rho_up.dtype)
 
@@ -270,7 +289,7 @@ class BoundedMetaGGA(nn.Module):
         mapped_s_spin = s2_spin / (1.0 + s2_spin)
         mapped_alpha_spin = _mobius(alpha_spin)
         raw = self.exchange_network(torch.stack((mapped_s_spin, mapped_alpha_spin), dim=-1))
-        alpha2 = alpha_spin * alpha_spin
+        alpha2 = alpha_spin.clamp(max=ALPHA_CLAMP).pow(2)
         single_orbital = alpha2 / (alpha2 + SINGLE_ORBITAL_WIDTH**2)
         shift = self._gate(s2_spin, alpha_spin) * single_orbital * raw.squeeze(-1)
         shift = EXCHANGE_LOGIT_BOUND * torch.tanh(shift / EXCHANGE_LOGIT_BOUND)
@@ -289,7 +308,7 @@ class BoundedMetaGGA(nn.Module):
         # 1 +- zeta as 2 n_sigma / n from the unmasked spin densities (both may
         # lie below the vacuum floor while their sum does not); in vacuum, 1.
         spin_fractions = tuple(
-            torch.where(occupied, 2.0 * part.clamp(min=0.0) / inv["rho"], 1.0 + sign * zeta)
+            torch.where(occupied, 2.0 * part / inv["rho"], 1.0 + sign * zeta)
             for part, sign in ((rho_up, 1.0), (rho_down, -1.0))
         )
         anchor_correlation = density * correlation_per_particle(

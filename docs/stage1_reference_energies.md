@@ -153,7 +153,9 @@ Absolute atomic energies are not thermochemistry. With the penalty the
 atomization energies are r2SCAN's to about 1 kcal/mol, errors included, so this
 model is better than r2SCAN on atoms and about equal to it on molecules.
 Improving molecules needs CBS-quality reaction energies: Stage 2. All energies
-here are non-self-consistent, on Hartree–Fock or PBE densities.
+here are non-self-consistent, on Hartree–Fock or PBE densities. Used
+self-consistently, the trained models collapse for Li and Be⁺ (Limitations in
+[`methods.tex`](methods.tex)).
 
 ## Reproduce
 
