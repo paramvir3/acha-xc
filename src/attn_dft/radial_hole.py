@@ -734,6 +734,7 @@ def semilocal_invariants(
         "rho_up": up,
         "rho_down": down,
         "zeta": zeta,
+        "d_s": d_s,
         "rs": (3.0 / (4.0 * PI)) ** (1.0 / 3.0) * inverse_cbrt,
         "s": s,
         "alpha": alpha,

@@ -26,7 +26,7 @@ The default functional, `bounded-mgga`, has 802 parameters in two small networks
   density, as in H, He and H₂.
 
 It reads the density, its gradient and the kinetic energy density, and uses no
-exact exchange. Energy and potential take about 2.4 µs per grid point on one CPU
+exact exchange. Energy and potential take about 2.6 µs per grid point on one CPU
 thread, four times libxc's r²SCAN.
 
 Learning a correction to SCAN is not new.
@@ -39,7 +39,7 @@ to reproduce it. What differs here, and all derivations, are in
 
 ```bash
 python -m pip install -e ".[pyscf]"      # PySCF needed for SCF and datasets
-python -m unittest discover -s tests     # 262 tests, just over a minute on a laptop CPU
+python -m unittest discover -s tests     # 267 tests, just over a minute on a laptop CPU
 ```
 
 ## What is imposed
@@ -65,9 +65,9 @@ Stage 1 fits the exchange and correlation energies of atoms. Mean over three see
 
 | | r²SCAN | after Stage 1 |
 | --- | --- | --- |
-| RMS error of `E_xc`, fitted species (He–Ar, H⁻, H₂) | 14.3 mEh | 5.3 mEh |
-| RMS error of `E_xc`, held-out cations (Li⁺–Ar⁺) | 18.1 mEh | 9.4 mEh |
-| mean change of atomization energy, held-out H₂O, N₂, C₂H₂ | 0 | 1.3 kcal/mol |
+| RMS error of `E_xc`, fitted species (He–Ar, H⁻, H₂) | 14.3 mEh | 5.4 mEh |
+| RMS error of `E_xc`, held-out cations (Li⁺–Ar⁺) | 18.1 mEh | 9.5 mEh |
+| mean change of atomization energy, held-out H₂O, N₂, C₂H₂ | 0 | 1.4 kcal/mol |
 
 These are errors on fixed densities. Stage 1 holds atomization energies near
 r²SCAN's; it does not improve them. That needs accurate reaction energies
@@ -95,8 +95,8 @@ correlation energy densities, r²SCAN's values of both, and the per-spin
 `exchange_enhancement`.
 
 - `model.float()` runs the functional in `float32`. A self-consistent run then
-  takes about 0.8 of the time, and its energy stays within 2 µEh of `float64`,
-  apart from C, O and F atoms, which scatter by 3 to 15 µEh in any precision.
+  takes about 0.8 of the time, and its energy stays within 3 µEh of `float64`,
+  apart from C, O and F atoms, which scatter by 6 to 22 µEh in any precision.
 - For small molecules set `OMP_NUM_THREADS=2` before starting Python. The
   functional gains nothing from more threads in an SCF, and on a busy ten-core
   laptop the default was 2 to 15 times slower.
@@ -156,10 +156,12 @@ were replaced.
 
 ## Limitations
 
-- Trained functionals are not yet safe to use self-consistently. All three
-  Stage 1 functionals collapse for Li and Be⁺: where one spin is much sparser
-  than the other, the learned correlation gives it a very large potential. The
-  other 14 systems tested converge. The untrained functional is not affected.
+- Self-consistent convergence is tested, not guaranteed. The three Stage 1
+  functionals converge for all 24 atoms, ions and small molecules tried, Li and
+  Be⁺ included. Parameters far from theirs may not. After any new training, run
+  `experiments/check_bounded_mgga.py --scf --checkpoint ...`.
+- Better total energies of atoms do not mean better differences. Some atoms get
+  worse (Li from −1.3 to −7.9 mEh), and ionization energies hardly change.
 - Not trained on molecules, and no thermochemical benchmark has been run.
 - Semilocal, so delocalization error and static correlation remain. Expect
   barrier heights and charge transfer at about r²SCAN's level.

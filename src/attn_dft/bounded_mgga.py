@@ -4,6 +4,30 @@ Architecture ``"bounded-mgga"``.  Every parameter starts at zero deviation, so
 the untrained functional *is* r2SCAN (:mod:`attn_dft.r2scan`), and training
 moves it only inside boxes whose walls are exact conditions.
 
+**Indicator.**  The learned terms do not read :math:`\alpha` but
+
+.. math::
+
+    \tilde\alpha=\frac{\tau-\tau_W}{\tau_{\rm unif}+\eta\,\tau_W}
+        =\frac{\alpha}{1+\eta\,\tau_W/\tau_{\rm unif}},\qquad \eta=0.3,
+
+per spin in exchange and for the total density in correlation.  This is the form of
+r2SCAN's :math:`\bar\alpha`, which has :math:`\eta=10^{-3}`.  Like :math:`\alpha` it
+is zero for a single orbital and one for the uniform gas.
+
+The reason is the potential.  :math:`v_\tau^\sigma=\partial e_{\rm xc}/\partial\tau_\sigma`
+adds to the kinetic energy operator, :math:`-\frac12\nabla\cdot(1+v_\tau^\sigma)\nabla`,
+and where :math:`1+v_\tau^\sigma<0` the orbital energies have no lower bound.
+Since :math:`\partial\alpha/\partial\tau=1/\tau_{\rm unif}\propto n^{-5/3}`, a
+learned term that reads :math:`\alpha` makes :math:`v_\tau` grow without limit in
+a tail.  With :math:`\tilde\alpha` it vanishes there: the learned dependence of
+:math:`F_\sigma` on :math:`\tilde\alpha_\sigma` contributes at most
+:math:`(0.62/\sqrt\eta)\,|\partial F_\sigma/\partial\tilde\alpha_\sigma|\,
+n_\sigma/|\nabla n_\sigma|` to :math:`|v_\tau^\sigma|`, at any density.  A larger
+:math:`\eta` lowers that further, but it also moves :math:`\tilde\alpha` towards zero at
+large :math:`s`, where :math:`w(\tilde\alpha)` below switches the learned exchange off:
+fitted to atomic exchange, :math:`\eta=1` leaves twice the error of 0.3.
+
 **Exchange**, per spin channel, as an enhancement over polarized Slater exchange
 :math:`e_x=\sum_\sigma e_x^S(n_\sigma)F_\sigma`:
 
@@ -11,7 +35,8 @@ moves it only inside boxes whose walls are exact conditions.
 
     F_\sigma=C_{\rm LO}\!\left(\frac{F^{\rm r2}_\sigma}
         {1+(1-F^{\rm r2}_\sigma/U)\,(e^{-\delta_\sigma}-1)}\right),\qquad
-    \delta_\sigma=G_x\,w(\alpha_\sigma)\,\mathrm{net}_x(s_\sigma,\alpha_\sigma).
+    \delta_\sigma=G_x\,w(\tilde\alpha_\sigma)\,
+        \mathrm{net}_x(s_\sigma,\tilde\alpha_\sigma).
 
 This is :math:`U\sigma(\ell+\delta)` with :math:`\ell=\mathrm{logit}(F^{\rm r2}/U)`,
 written so that :math:`\delta=0` returns :math:`F^{\rm r2}` to the last bit.
@@ -26,47 +51,42 @@ written so that :math:`\delta=0` returns :math:`F^{\rm r2}` to the last bit.
   one-channel density :math:`n_\sigma`, which implies it for the total
   (:mod:`attn_dft.radial_hole`, ``smooth_lieb_oxford_bound``).  r2SCAN never
   exceeds 1.174, so the cap never touches the anchor.
-* :math:`G_x=1-e^{-c(s_\sigma^4+(\alpha_\sigma-1)^2)}` vanishes to fourth order
-  in the gradient for a slowly varying density
-  (:math:`\alpha_\sigma-1=O(\nabla^2)`), so the uniform gas and the
+* :math:`G_x=1-e^{-c(s_\sigma^4+(\tilde\alpha_\sigma-1)^2)}` vanishes to fourth
+  order in the gradient for a slowly varying density
+  (:math:`\tilde\alpha_\sigma-1=O(\nabla^2)`), so the uniform gas and the
   gradient coefficient :math:`\mu=10/81` hold for any parameters.
-* :math:`w(\alpha)=\alpha^2/(\alpha^2+a^2)` vanishes for a single orbital
-  (:math:`\alpha_\sigma=0`), where :math:`F` is r2SCAN's
+* :math:`w(\tilde\alpha)=\tilde\alpha^2/(\tilde\alpha^2+a^2)` vanishes for a single
+  orbital (:math:`\tilde\alpha_\sigma=0`), where :math:`F` is r2SCAN's
   :math:`h_x^0g_x(s)`.  This keeps the one-electron exchange of r2SCAN and the
   tightened two-electron bound :math:`F_x\le1.174` for every parameter.
-* Exchange sees :math:`(s_\sigma,\alpha_\sigma)` only: spin scaling and uniform
-  coordinate scaling are exact.
+* Exchange sees :math:`(s_\sigma,\tilde\alpha_\sigma)` only: spin scaling and
+  uniform coordinate scaling are exact.
 
 **Correlation**, multiplicative about r2SCAN:
 
 .. math::
 
-    e_c=e_c^{\rm r2}\exp\!\bigl(D\,G_c\tanh\mathrm{net}_c\bigr),
+    e_c=e_c^{\rm r2}\exp\!\Bigl(D\,\frac{G_c}{1+(s/s_t)^4}\tanh\mathrm{net}_c\Bigr),
 
 with :math:`G_c` the same fourth-order gate on the total-density :math:`s` and
-:math:`\alpha`.  For every parameter value this gives :math:`e_c\le0`;
+:math:`\tilde\alpha`.  The denominator returns r2SCAN's correlation in a tail.
+Outside the core of an alkali-like atom r2SCAN's own :math:`v_\tau` is negative
+and can approach :math:`-1`, so a learned factor above one there could make the
+kinetic operator negative.  For every parameter value the form gives :math:`e_c\le0`;
 :math:`E_c=0` for one electron (:math:`e_c^{\rm r2}=0` there); PW92 for the
 uniform gas; the gradient coefficient :math:`\beta`; a finite high-density limit
 and linear low-density scaling, since the factor stays in
 :math:`[e^{-D},e^D]`.  ``net_c`` reads ten features invariant under the spin
-swap, so it runs once per point.
+swap, so it runs once per point.  Inputs that belong to one spin are weighted by
+its share of :math:`\tau_{\rm unif}`,
+:math:`p_\sigma=n_\sigma^{5/3}/(n_\uparrow^{5/3}+n_\downarrow^{5/3})`, so the
+potential they give a spin vanishes with the density of that spin.
 
 **Floor.**  The learned part of correlation may not take :math:`e_{\rm xc}`
 below :math:`w_\infty`, the strictly correlated limit
 (:func:`attn_dft.sce.sce_energy_density`):
 :math:`e_{\rm xc}\ge\min(w_\infty,\,e_x+e_c^{\rm r2})`.  The bound is not
 imposed on r2SCAN itself, which crosses it at low density.
-
-**Known defect.**  A trained functional can make a self-consistent calculation
-collapse; all three Stage 1 models do for Li and Be\ :sup:`+`
-(``experiments/check_bounded_mgga.py --scf``).  The learned terms read
-:math:`s_\sigma` and the undamped :math:`\alpha_\sigma`, whose derivatives diverge as
-:math:`n_\sigma\to0`, and ``net_c`` reads both spins at full strength however sparse
-one of them is.  Where :math:`1+v_\tau^\sigma<0` the kinetic energy operator
-:math:`-\frac12\nabla\cdot(1+v_\tau^\sigma)\nabla` changes sign.  The likely
-remedy is to damp :math:`\alpha_\sigma` as r2SCAN does and to weight the spin-resolved
-inputs of ``net_c`` by the share of that spin.  It changes the functional, so it
-needs a retraining.  The untrained functional is not affected.
 """
 
 from __future__ import annotations
@@ -78,7 +98,12 @@ from torch import nn
 
 from .constants import PI
 from .energy import XCResult, vacuum_floor
-from .r2scan import POLARIZED_SLATER, correlation_per_particle, exchange_enhancement
+from .r2scan import (
+    POLARIZED_SLATER,
+    correlation_per_particle,
+    exchange_enhancement,
+    regularized_alpha,
+)
 from .radial_hole import LIEB_OXFORD_FACTOR, nonnegative, semilocal_invariants
 from .sce import WIGNER_PER_ELECTRON
 
@@ -99,7 +124,11 @@ BATHTUB_DENOMINATOR = (
 )
 BATHTUB_TOLERANCE = 2.3e-4
 
-#: Width :math:`a` of the single-orbital switch :math:`w=\alpha^2/(\alpha^2+a^2)`.
+#: :math:`\eta` in :math:`\tilde\alpha=(\tau-\tau_W)/(\tau_{\rm unif}+\eta\tau_W)`, the
+#: indicator the learned terms read.
+DAMPING = 0.3
+#: Width :math:`a` of the single-orbital switch
+#: :math:`w=\tilde\alpha^2/(\tilde\alpha^2+a^2)`.
 SINGLE_ORBITAL_WIDTH = 0.3
 #: Soft bound on the exchange logit shift, far outside any useful value; it only
 #: keeps :math:`e^{-\delta}` finite in float32.
@@ -112,10 +141,15 @@ FLOOR_ONSET = 0.8
 #: :math:`s^2/(1+s^2)` is then 1 to working precision, and :math:`s^2` cannot
 #: overflow float32 (it would above :math:`1.8\times10^{19}`).
 S_CLAMP = 1.0e6
-#: The same for :math:`\alpha_\sigma` in :math:`w=\alpha^2/(\alpha^2+a^2)`, which is 1 to
-#: working precision far below this.  Near a nodal plane :math:`\alpha_\sigma` exceeds
-#: :math:`10^{19}`, whose square is infinite in float32.
+#: The same for :math:`\tilde\alpha_\sigma` in :math:`w`, which is 1 to working
+#: precision far below this.  Where a sparse density has no gradient,
+#: :math:`\tilde\alpha_\sigma` can exceed :math:`10^{19}`, whose square is infinite in
+#: float32.
 ALPHA_CLAMP = 1.0e15
+#: Reduced gradient at which the learned part of correlation has faded to half,
+#: as :math:`1/(1+(s/s_t)^4)`.  At most 0.9 mEh of r2SCAN's correlation energy of
+#: any Stage 1 species lies beyond it.
+CORRELATION_FADE = 4.0
 
 _SLATER_PER_KF = POLARIZED_SLATER / (6.0 * PI**2) ** (1.0 / 3.0)
 
@@ -226,6 +260,12 @@ class BoundedMetaGGA(nn.Module):
     ``gate_scale`` is :math:`c` in both gates.
     """
 
+    #: Raised when parameters change their meaning but not their shapes; PyTorch
+    #: writes it into every state dict.  Version 1 read :math:`\alpha` undamped and
+    #: the spin-resolved inputs of ``net_c`` unweighted; once trained, it collapsed
+    #: self-consistently for Li and Be\ :sup:`+`.
+    _version = 2
+
     def __init__(
         self,
         hidden_dim: int = 16,
@@ -252,8 +292,20 @@ class BoundedMetaGGA(nn.Module):
 
         return True
 
-    def _gate(self, s2: torch.Tensor, alpha: torch.Tensor) -> torch.Tensor:
-        return -torch.expm1(-self.gate_scale * (s2 * s2 + (alpha - 1.0) ** 2))
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        version = local_metadata.get("version", self._version)
+        if version != self._version:
+            error_msgs.append(
+                f"these parameters were trained for version {version} of bounded-mgga, whose "
+                f"inputs differ from those of version {self._version}; run Stage 1 again "
+                "(scripts/pretrain_exact_conditions.py)"
+            )
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
+                                      missing_keys, unexpected_keys, error_msgs)
+
+    def _gate(self, s2: torch.Tensor, damped_alpha: torch.Tensor) -> torch.Tensor:
+        return -torch.expm1(-self.gate_scale * (s2 * s2 + (damped_alpha - 1.0) ** 2))
 
     def forward(
         self,
@@ -279,19 +331,21 @@ class BoundedMetaGGA(nn.Module):
         # ---- exchange, both spins in one pass ------------------------------
         s_spin = torch.stack((inv["s_up"], inv["s_down"]))
         alpha_spin = torch.stack((inv["alpha_up"], inv["alpha_down"]))
+        kf_spin = torch.stack((inv["kf_up"], inv["kf_down"]))
         density_spin = torch.stack((rho_up, rho_down))
         density_spin = torch.where(density_spin > floor, density_spin, torch.zeros_like(density_spin))
         # e_x^S(n_sigma) = C n_sigma^{4/3}, through the invariants' cube root
-        slater = _SLATER_PER_KF * density_spin * torch.stack((inv["kf_up"], inv["kf_down"]))
+        slater = _SLATER_PER_KF * density_spin * kf_spin
 
         anchor_enhancement = exchange_enhancement(s_spin, alpha_spin)
         s2_spin = s_spin.clamp(max=S_CLAMP).pow(2)
         mapped_s_spin = s2_spin / (1.0 + s2_spin)
-        mapped_alpha_spin = _mobius(alpha_spin)
+        damped_spin = regularized_alpha(alpha_spin, (5.0 / 3.0) * s2_spin, eta=DAMPING)
+        mapped_alpha_spin = _mobius(damped_spin)
         raw = self.exchange_network(torch.stack((mapped_s_spin, mapped_alpha_spin), dim=-1))
-        alpha2 = alpha_spin.clamp(max=ALPHA_CLAMP).pow(2)
-        single_orbital = alpha2 / (alpha2 + SINGLE_ORBITAL_WIDTH**2)
-        shift = self._gate(s2_spin, alpha_spin) * single_orbital * raw.squeeze(-1)
+        damped2 = damped_spin.clamp(max=ALPHA_CLAMP).pow(2)
+        single_orbital = damped2 / (damped2 + SINGLE_ORBITAL_WIDTH**2)
+        shift = self._gate(s2_spin, damped_spin) * single_orbital * raw.squeeze(-1)
         shift = EXCHANGE_LOGIT_BOUND * torch.tanh(shift / EXCHANGE_LOGIT_BOUND)
         headroom = 1.0 - anchor_enhancement / _bathtub_of_t(mapped_s_spin)
         enhancement = anchor_enhancement / (1.0 + headroom * torch.expm1(-shift))
@@ -316,26 +370,32 @@ class BoundedMetaGGA(nn.Module):
         )
 
         s2 = s.clamp(max=S_CLAMP).pow(2)
-        difference_s = mapped_s_spin[0] - mapped_s_spin[1]
-        difference_alpha = mapped_alpha_spin[0] - mapped_alpha_spin[1]
+        damped = regularized_alpha(alpha, (5.0 / 3.0) * s2 / inv["d_s"], eta=DAMPING)
+        # Share of each spin in tau_unif, which is proportional to n_sigma k_F^2.
+        # Unweighted, a spin with few electrons would steer the correlation of
+        # them all, and its potential would diverge as its density vanishes.
+        uniform = torch.stack((inv["rho_up"], inv["rho_down"])) * kf_spin * kf_spin
+        share = uniform / uniform.sum(dim=0)
+        s_up, s_down = share * mapped_s_spin
+        alpha_up, alpha_down = share * mapped_alpha_spin
         features = torch.stack(
             (
                 zeta * zeta,
                 s2 / (1.0 + s2),
-                _mobius(alpha),
+                _mobius(damped),
                 rs / (1.0 + rs),
-                mapped_s_spin[0] + mapped_s_spin[1],
-                zeta * difference_s,
-                difference_s * difference_s,
-                mapped_alpha_spin[0] + mapped_alpha_spin[1],
-                zeta * difference_alpha,
-                difference_alpha * difference_alpha,
+                s_up + s_down,
+                zeta * (s_up - s_down),
+                (s_up - s_down).pow(2),
+                alpha_up + alpha_down,
+                zeta * (alpha_up - alpha_down),
+                (alpha_up - alpha_down).pow(2),
             ),
             dim=-1,
         )
         log_factor = (
             self.deviation_scale
-            * self._gate(s2, alpha)
+            * self._gate(s2, damped) / (1.0 + s2 * s2 / CORRELATION_FADE**4)
             * torch.tanh(self.correlation_network(features).squeeze(-1))
         )
         extra = anchor_correlation * torch.expm1(log_factor)

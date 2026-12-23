@@ -7,18 +7,18 @@
 5. how far random and trained parameters move the functional, and the float32 error;
 6. where r2SCAN itself lies below the strong-coupling floor.
 
-With --scf it prints instead, for the untrained and the trained models, the lowest
-v_tau of each of 16 atoms, ions and small molecules at its r2SCAN density, whether
-the self-consistent calculation converges, and its energy in float32 against
-float64.  Then Li and Be+, where the trained models fail, again with the learned
-part of correlation switched off.  One to two minutes per model.
+With --scf it prints instead, for each model and each of 24 atoms, ions and small
+molecules, the lowest v_tau at the r2SCAN density next to r2SCAN's own, whether the
+self-consistent calculation converges, and its energy in float32 against float64.
+One to two minutes per model.  --noise SIZE runs three random parameter sets instead,
+with noise N(0, SIZE) on every weight.
 
 Random parameters: the network initialized with seed 0, plus N(0, 1) noise on
 every weight (seeds 1-10; 1-100 for T_c).  Trained models can be added with
 --checkpoint.  About a minute on a laptop.
 
 Usage: PYTHONPATH=src python experiments/check_bounded_mgga.py [--checkpoint stage1.pt ...]
-           [--scf [--basis def2-svp]]
+           [--scf [--basis def2-svp] [--noise 0.3]]
 """
 
 import argparse
@@ -55,22 +55,27 @@ SYSTEMS = {
     "F2": ("F 0 0 0; F 0 0 1.4119", 0, 0),
     "H2O": ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", 0, 0),
 }
-#: Self-consistent runs: open shells above all, since a sparse spin channel is the hard case.
+#: Self-consistent runs: open shells above all, since a sparse spin channel is the hard
+#: case.  The second half are the alkali-like tails, where r2SCAN's own v_tau is lowest,
+#: and the diffuse ones.
 SCF_SYSTEMS = {
     "He": SYSTEMS["He"], "Ne": SYSTEMS["Ne"], "H2O": SYSTEMS["H2O"], "O2": SYSTEMS["O2"],
     "H": ("H 0 0 0", 0, 1), "Li": ("Li 0 0 0", 0, 1), "Be+": ("Be 0 0 0", 1, 1), "B": ("B 0 0 0", 0, 1),
     "C": ("C 0 0 0", 0, 2), "N": SYSTEMS["N"], "O": ("O 0 0 0", 0, 2), "F": ("F 0 0 0", 0, 1),
     "Na": ("Na 0 0 0", 0, 1), "P": ("P 0 0 0", 0, 3), "LiH": ("Li 0 0 0; H 0 0 1.595", 0, 0),
     "CH3": ("C 0 0 0; H 0 1.079 0; H 0.9344 -0.5395 0; H -0.9344 -0.5395 0", 0, 1),
+    "Mg+": ("Mg 0 0 0", 1, 1), "K": ("K 0 0 0", 0, 1), "Ca+": ("Ca 0 0 0", 1, 1),
+    "Be*": ("Be 0 0 0", 0, 2), "BeH": ("Be 0 0 0; H 0 0 1.343", 0, 1),
+    "Li2": ("Li 0 0 0; Li 0 0 2.673", 0, 0), "H-": SYSTEMS["H-"], "Li-": ("Li 0 0 0", -1, 0),
 }
 
 
-def randomized(base, seed):
+def randomized(base, seed, size=1.0):
     model = copy.deepcopy(base)
     torch.manual_seed(seed)
     with torch.no_grad():
         for p in model.parameters():
-            p.add_(torch.randn_like(p))
+            p.add_(size * torch.randn_like(p))
     return model
 
 
@@ -185,7 +190,7 @@ def conditions(models):
             note(f"order in s of the learned change, {part}", math.log10(large / small), min)
     print("Exact conditions: worst case over all models")
     for name, value in worst.items():
-        print(f"  {name:46s} {value:.3g}")
+        print(f"  {name:46s} {value:.4g}")
 
 
 def wall_at(s):
@@ -261,17 +266,13 @@ def hartree_fock_inputs(name, level=3):
     return {k: inp[k] for k in KEYS}, inp["grid_positions"]
 
 
-def without_learned_correlation(model):
-    """The trained model with r2SCAN's correlation: N_c = 0."""
-
-    model = copy.deepcopy(model)
-    with torch.no_grad():
-        for parameter in model.correlation_network[-1].parameters():
-            parameter.zero_()
-    return model
+def lowest_v_tau(model, inp):
+    potential = grid_functional_derivatives(model, **inp)
+    v_tau = torch.stack((potential.v_tau_up, potential.v_tau_down))
+    return float(v_tau[torch.stack((inp["rho_up"], inp["rho_down"])) > 1e-9].min())
 
 
-def self_consistent(model, basis, names=tuple(SCF_SYSTEMS)):
+def self_consistent(model, base, basis):
     """Self-consistent runs of one model.
 
     v_tau adds to the kinetic energy operator, -1/2 div (1 + v_tau) grad.  Where
@@ -279,21 +280,18 @@ def self_consistent(model, basis, names=tuple(SCF_SYSTEMS)):
     energies from below.
     """
 
-    for name in names:
-        atom, charge, spin = SCF_SYSTEMS[name]
+    for name, (atom, charge, spin) in SCF_SYSTEMS.items():
         mol = gto.M(atom=atom, charge=charge, spin=spin, basis=basis, verbose=0)
         reference = dft.UKS(mol, xc="r2scan")
         reference.grids.level = 3
         reference.kernel()
         inp = pyscf_mgga_grid_inputs(mol, reference.grids, reference.make_rdm1())
         inp.pop("ao")
-        potential = grid_functional_derivatives(model.double(), **inp)
-        v_tau = torch.stack((potential.v_tau_up, potential.v_tau_down))
-        lowest = float(v_tau[torch.stack((inp["rho_up"], inp["rho_down"])) > 1e-9].min())
-        energies, line = [], f"  {name:4s} lowest v_tau {lowest:10.2f}"
+        energies = []
+        line = f"  {name:4s} lowest v_tau {lowest_v_tau(model, inp):6.2f}, r2SCAN's {lowest_v_tau(base, inp):6.2f}"
         for dtype in (torch.float64, torch.float32):
             cycles = []
-            mf = make_acha_uks(mol, model.to(dtype), grid_level=3)
+            mf = make_acha_uks(mol, copy.deepcopy(model).to(dtype), grid_level=3)
             mf.callback = lambda _: cycles.append(1)
             try:
                 energies.append(mf.kernel())
@@ -313,18 +311,19 @@ def main():
     parser.add_argument("--checkpoint", nargs="*", default=[], help="trained bounded-mgga checkpoints to include")
     parser.add_argument("--scf", action="store_true", help="self-consistent runs only")
     parser.add_argument("--basis", default="def2-svp", help="basis of the self-consistent runs")
+    parser.add_argument("--noise", type=float, help="with --scf: size of the noise of three random parameter sets")
     args = parser.parse_args()
 
     torch.manual_seed(0)
     base = BoundedMetaGGA()
     trained = [load_model(path)[0].double() for path in args.checkpoint]
     if args.scf:
-        for label, model in [("r2SCAN", base)] * (not trained) + list(zip(args.checkpoint, trained)):
+        models = [("r2SCAN", base)] * (not trained) + list(zip(args.checkpoint, trained))
+        if args.noise is not None:
+            models = [(f"noise {args.noise}, seed {seed}", randomized(base, seed, args.noise)) for seed in (1, 2, 3)]
+        for label, model in models:
             print(f"Self-consistent runs, {args.basis}, {label}")
-            self_consistent(model, args.basis)
-            if trained:
-                print(" The same with the learned part of correlation switched off")
-                self_consistent(without_learned_correlation(model), args.basis, ("Li", "Be+"))
+            self_consistent(model, base, args.basis)
         return
     draws = [randomized(base, seed) for seed in range(1, 11)]
     conditions([(True, base)] + [(False, m) for m in draws + trained])

@@ -42,8 +42,10 @@ functional uses no exact exchange and costs about four times libxc's \rtscan{}
 per grid point. Fitted to the exchange and correlation energies of light atoms,
 with a penalty that holds atomization energies near \rtscan's, it lowers the
 root-mean-square error of $E_{\rm xc}$ for sixteen cations left out of the fit
-from $18.1$ to $9.4$~m$E_h$ at fixed density. Used self-consistently, the fitted
-functional still fails for Li and Be$^+$. It has not been trained on molecular
+from $18.1$ to $9.5$~m$E_h$ at fixed density. The learned terms read a damped
+kinetic energy indicator. Without the damping the fitted functional collapses in
+self-consistent calculations of Li and Be$^+$; with it, all $24$ atoms, ions and
+small molecules tested converge. It has not been trained on molecular
 reference data, and we claim no thermochemical accuracy. Like other semilocal
 functionals it violates the fractional-charge and fractional-spin conditions. The
 appendices describe two earlier architectures and explain why they were replaced.
@@ -81,7 +83,7 @@ enhancement factors over the uniform gas, squash them into fixed intervals
 ($[0,1.174]$ for exchange), and pre-train them to SCAN before optimizing through
 the self-consistent loop. Pokharel \emph{et al.}~\cite{Pokharel2022} use exact
 constraints and appropriate norms to train a network that reproduces SCAN
-without the kinetic energy density. The present functional differs in five
+without the kinetic energy density. The present functional differs in six
 respects:
 \begin{itemize}
 \item the anchor is \rtscan{} itself, which the untrained model reproduces to
@@ -91,7 +93,9 @@ respects:
 \item the gates vanish to fourth order in the gradient, so the second-order
   gradient coefficients are kept, not only the uniform gas;
 \item exchange of single-orbital densities is kept as \rtscan's;
-\item correlation is bounded on both sides and has a strong-coupling floor.
+\item correlation is bounded on both sides and has a strong-coupling floor;
+\item the inputs are damped and weighted so that the learned potential stays
+  bounded in density tails.
 \end{itemize}
 
 Several functionals trained on larger data use information that a semilocal
@@ -104,7 +108,8 @@ governed by delocalization error.
 
 Section~\ref{sec:anchor} defines the variables and the anchor.
 Sections~\ref{sec:exchange} and~\ref{sec:correlation} construct exchange and
-correlation, and Sec.~\ref{sec:conditions} collects the exact conditions.
+correlation, Sec.~\ref{sec:stability} explains what keeps the potential bounded, and
+Sec.~\ref{sec:conditions} collects the exact conditions.
 Sections~\ref{sec:network}--\ref{sec:cost} cover the networks, training,
 verification and cost, and Sec.~\ref{sec:limitations} the limitations.
 Appendix~\ref{app:replaced} explains why two earlier architectures were
@@ -136,6 +141,20 @@ $r_s=(3/4\pi n)^{1/3}$, $\zeta=(n_\uparrow-n_\downarrow)/n$ and
 \end{equation}
 with $\tau=\tau_\uparrow+\tau_\downarrow$ and
 $d_s=\tfrac12[(1+\zeta)^{5/3}+(1-\zeta)^{5/3}]$.
+
+Both indicators have the form $\alpha=(\tau-\tau_W)/\tau_{\rm unif}$ with
+$\tau_W=\abs{\nabla n}^2/(8n)$. The learned terms read a damped version of them,
+\begin{equation}
+  \tilde\alpha=\frac{\tau-\tau_W}{\tau_{\rm unif}+\eta_\theta\tau_W}
+  =\frac{\alpha}{1+\eta_\theta\tau_W/\tau_{\rm unif}},\qquad\eta_\theta=0.3 .
+  \label{eq:damped_alpha}
+\end{equation}
+Like $\alpha$, it is zero where a single orbital carries the density and one for
+the uniform gas. \rtscan{} damps $\alpha$ in the same way, but with
+$\eta=10^{-3}$. With $\eta_\theta=1$, $\tilde\alpha$ would be a function of the
+indicator $\beta=(\tau-\tau_W)/(\tau+\tau_{\rm unif})$ of Furness and
+Sun~\cite{FurnessSun2019}. Section~\ref{sec:stability} explains why the learned
+terms need the stronger damping.
 
 \emph{Exchange of the anchor.} Exchange decomposes over
 spin~\cite{OliverPerdew1979}, so it is written with one enhancement factor per
@@ -294,24 +313,24 @@ $\delta=0$. For any $\delta$,
 
 The shift is a network $N_x$ (Sec.~\ref{sec:network}) times two factors,
 \begin{gather}
-  \delta_\sigma=G(s_\sigma,\alpha_\sigma)\,w(\alpha_\sigma)\,
-  N_x(s_\sigma,\alpha_\sigma),
+  \delta_\sigma=G(s_\sigma,\tilde\alpha_\sigma)\,w(\tilde\alpha_\sigma)\,
+  N_x(s_\sigma,\tilde\alpha_\sigma),
   \label{eq:exchange_shift}\\
-  G(s,\alpha)=1-\exp\!\big\{-4\,[s^4+(\alpha-1)^2]\big\},
+  G(s,\tilde\alpha)=1-\exp\!\big\{-4\,[s^4+(\tilde\alpha-1)^2]\big\},
   \label{eq:fourth_order_gate}\\
-  w(\alpha)=\frac{\alpha^2}{\alpha^2+0.3^2}.
+  w(\tilde\alpha)=\frac{\tilde\alpha^2}{\tilde\alpha^2+0.3^2}.
   \label{eq:single_orbital_switch}
 \end{gather}
 A soft limit, $\delta\to20\tanh(\delta/20)$, keeps $e^{-\delta}$ finite in
 single precision and lies far outside any useful value.
 
 \emph{The gate keeps the gradient expansion.} In a slowly varying density
-$\alpha_\sigma-1$ is of second order in the gradients. Hence $G$, and with it
+$\tilde\alpha_\sigma-1$ is of second order in the gradients. Hence $G$, and with it
 $F-F^{\rm r2}$, is of fourth order. The uniform-gas limit and the second-order
 coefficient $\mu=10/81$ are \rtscan's for every parameter value.
 
 \emph{The switch keeps single-orbital exchange.} Where one orbital carries the
-spin density, $\alpha_\sigma=0$ and $F=1.174\,g_x(s)$. The hydrogen atom, to
+spin density, $\tilde\alpha_\sigma=0$ and $F=1.174\,g_x(s)$. The hydrogen atom, to
 which the constant in $g_x$ was fitted~\cite{SCAN2015}, stays correct. Two-electron
 singlets keep $F\le1.174$, which is a rigorous bound for them~\cite{Perdew2014}.
 The price is that \rtscan's errors for such densities cannot be trained away.
@@ -350,16 +369,25 @@ $e_x+e_c$.
 The learned correlation energy density is \rtscan's times a bounded factor,
 \begin{equation}
   e_c^\theta=n\,\varepsilon_c^{\rm r2}(r_s,\zeta,s,\alpha)\,
-  \exp\!\big[G(s,\alpha)\tanh N_c\big],
+  \exp\!\bigg[\frac{G(s,\tilde\alpha)}{1+(s/4)^4}\,\tanh N_c\bigg],
   \label{eq:learned_correlation}
 \end{equation}
 with the gate of Eq.~\eqref{eq:fourth_order_gate} at the total-density $s$ and
-$\alpha$. The factor lies between $e^{-1}$ and $e$. With
-$m_\sigma=s_\sigma^2/(1+s_\sigma^2)$ and
-$q_\sigma=(1-\alpha_\sigma)/(1+\alpha_\sigma)$, the network $N_c$ reads ten
-features,
+$\tilde\alpha$. The factor lies between $e^{-1}$ and $e$, and the denominator
+takes it back to one in a density tail (Sec.~\ref{sec:stability}). The network
+$N_c$ reads ten features. Those that belong to one spin are weighted by its share
+of $\tau_{\rm unif}$,
+\begin{equation}
+\begin{gathered}
+  p_\sigma=\frac{n_\sigma^{5/3}}{n_\uparrow^{5/3}+n_\downarrow^{5/3}},\\
+  m_\sigma=p_\sigma\,\frac{s_\sigma^2}{1+s_\sigma^2},\qquad
+  q_\sigma=p_\sigma\,\frac{1-\tilde\alpha_\sigma}{1+\tilde\alpha_\sigma},
+\end{gathered}
+  \label{eq:spin_shares}
+\end{equation}
+and the ten are
 \begin{gather}
-  \zeta^2,\quad \frac{s^2}{1+s^2},\quad \frac{1-\alpha}{1+\alpha},\quad
+  \zeta^2,\quad \frac{s^2}{1+s^2},\quad \frac{1-\tilde\alpha}{1+\tilde\alpha},\quad
   \frac{r_s}{1+r_s},
   \nonumber\\
   m_\uparrow+m_\downarrow,\quad \zeta(m_\uparrow-m_\downarrow),\quad
@@ -382,8 +410,8 @@ a bounded positive factor:
   finite constant as $\gamma\to\infty$~\cite{Levy1991,GorlingLevy1993}, and it is
   linear in $\gamma$ as $\gamma\to0$. For He, \rtscan{} goes from $-37.9$ at
   $\gamma=1$ to $-46.3$~m$E_h$ at $\gamma=10^4$. The trained models of
-  Sec.~\ref{sec:training} go from $-43$ to $-60$, and ten random parameter sets
-  end between $-17$ and $-125$~m$E_h$.
+  Sec.~\ref{sec:training} go from $-43$ to $-61$, and ten random parameter sets
+  end between $-18$ and $-123$~m$E_h$.
 \end{itemize}
 The gate again keeps the uniform gas and the second-order gradient coefficient
 for every parameter value.
@@ -415,13 +443,89 @@ not imposed on \rtscan, which falls below $w_\infty$ for about $1\%$ of random
 points with $100<r_s<1000$ and for none at higher density. On the ten densities
 of Sec.~\ref{sec:wall_test} it never does.
 
+\section{Keeping the kinetic energy operator positive}
+\label{sec:stability}
+
+In a self-consistent calculation $v_\tau^\sigma=\partial e_{\rm xc}/\partial\tau_\sigma$
+adds to the kinetic energy operator, which becomes
+\begin{equation}
+  -\tfrac12\nabla\cdot\big(1+v_\tau^\sigma\big)\nabla .
+  \label{eq:kinetic_operator}
+\end{equation}
+Where $1+v_\tau^\sigma<0$ the orbital energies have no lower bound. No condition on
+the energy in Table~\ref{tab:conditions} prevents this. An earlier version of the
+functional satisfied all of them, and after training it collapsed for Li and Be$^+$.
+At \rtscan's density its $v_\tau^\downarrow$ fell to between $-4$ and
+$-2\times10^4$, against $-0.6$ at worst for \rtscan.
+
+That version read $\alpha$ itself and gave the inputs of each spin full weight in
+the correlation. Since
+$\partial\alpha_\sigma/\partial\tau_\sigma=1/\tau_{{\rm unif},\sigma}\propto n_\sigma^{-5/3}$,
+its potential diverged in the tail of the minority spin, which in Li and Be$^+$
+holds only the compact $1s$ orbital. Three features prevent this now.
+
+\emph{Damping.} The learned terms read $\tilde\alpha$ of Eq.~\eqref{eq:damped_alpha}.
+Because $\tau_{\rm unif}+\eta_\theta\tau_W\ge2\sqrt{\eta_\theta\tau_{\rm unif}\tau_W}$,
+the dependence of $F_\sigma$ on $\tilde\alpha_\sigma$ contributes at most
+\begin{equation}
+  \abs{v_\tau^\sigma}\le\frac{0.616}{\sqrt{\eta_\theta}}\,
+  \frac{n_\sigma}{\abs{\nabla n_\sigma}}\,
+  \left|\frac{\partial F_\sigma}{\partial\tilde\alpha_\sigma}\right|
+  \label{eq:v_tau_bound}
+\end{equation}
+at any density. The prefactor is $1.13$ for $\eta_\theta=0.3$. In an exponential tail
+the factor in front of $\partial F_\sigma/\partial\tilde\alpha_\sigma$ vanishes as
+$n_\sigma^{1/3}$. With $\alpha_\sigma$ in its place it would grow as $n_\sigma^{-1/3}$.
+
+\emph{Spin shares.} In the correlation the energy density of all electrons multiplies
+the inputs of each spin. Unweighted, they gave a scarce spin a potential that grew as
+$n_\sigma^{-5/3}$. The weights $p_\sigma\propto n_\sigma^{5/3}$ of
+Eq.~\eqref{eq:spin_shares} cancel that growth.
+
+\emph{Fade.} \rtscan's own correlation has a negative $v_\tau^\sigma$ outside the core
+of an alkali-like atom, and the learned factor multiplies it. In def2-TZVPD the lowest
+value is $-0.7$ for Na and $-1.3$ for K. With the factor at its maximum everywhere it
+would be $-2.2$ and $-3.7$. The denominator $1+(s/4)^4$ of
+Eq.~\eqref{eq:learned_correlation} keeps it at \rtscan's values even then. For every
+species of Stage~1 at most $0.9$~m$E_h$ of \rtscan's correlation energy comes from
+$s>4$.
+
+\begin{table}[tb]
+\caption{\label{tab:damping}Damping strength against accuracy, for the exchange
+network alone, fitted to the atoms of Sec.~\ref{sec:stage1} without the molecular
+penalty. Root-mean-square errors of $E_x$ in m$E_h$, mean over three seeds (\rtscan:
+$12.3$ and $11.1$), and the lowest $v_\tau^\sigma$ that the learned part adds on
+exponential tails with $0\le\alpha\le3$.}
+\begin{ruledtabular}
+\begin{tabular}{lrrr}
+$\eta_\theta$ & fitted & cations & lowest $v_\tau^\sigma$ \\
+\hline
+$0.001$ & $5.5$  & $7.6$  & $-3.2$ \\
+$0.03$  & $5.3$  & $7.9$  & $-0.7$ \\
+$0.1$   & $5.0$  & $7.8$  & $-0.4$ \\
+$0.3$   & $5.0$  & $7.5$  & $-0.3$ \\
+$0.5$   & $6.4$  & $7.0$  & $-0.2$ \\
+$1$     & $10.5$ & $10.1$ & $-0.1$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+\emph{The strength of the damping.} A larger $\eta_\theta$ lowers the bound but also
+moves $\tilde\alpha$ towards zero at large $s$, where the switch $w$ turns the learned
+exchange off. Table~\ref{tab:damping} shows the trade-off: $0.3$ is the strongest
+damping that costs no accuracy on the fitted species.
+
+These features bound the learned potential. They do not prove that $1+v_\tau^\sigma$
+is positive, which \rtscan{} itself violates for K. Section~\ref{sec:verification}
+gives the tests.
+
 \section{Exact conditions}
 \label{sec:conditions}
 
 Table~\ref{tab:conditions} lists the conditions, why each holds, and what was
 measured. The measurements use the untrained model, ten random parameter sets
 and three trained ones. A random set adds unit normal noise to every weight, about
-four times the change that training makes. The conditions are claimed for every
+twenty times the root-mean-square change that training makes. The conditions are claimed for every
 parameter value, so random parameters are the test.
 
 \begin{table*}[tb]
@@ -439,18 +543,18 @@ gradient expansion to second order: \rtscan's $\mu$ and $\beta$ & $G=O(\nabla^4)
   & learned part $\propto s^{4.00}$ \\
 spin scaling of exchange & form of Eq.~\eqref{eq:exchange_form} & $0$ \\
 uniform scaling, $E_x[n_\gamma]=\gamma E_x[n]$ & $F_\sigma$ depends on
-  $s_\sigma,\alpha_\sigma$ only & $1.4\times10^{-13}$ rel. \\
+  $s_\sigma,\tilde\alpha_\sigma$ only & $3\times10^{-14}$ rel. \\
 symmetry under exchange of the spins & features of
   Eq.~\eqref{eq:correlation_features} & $0$ \\
 size consistency & semilocal form & $3\times10^{-16}$ rel. \\
-one electron: $E_c=0$ & $\varepsilon_c^{\rm r2}=0$ & $8\times10^{-19}\,E_h$ \\
+one electron: $E_c=0$ & $\varepsilon_c^{\rm r2}=0$ & $6\times10^{-19}\,E_h$ \\
 one electron: $E_x=-5Z/16$ & \rtscan's, $w(0)=0$
   & $1.5\times10^{-6}\,Z\,E_h$ \\
 two-electron singlets: $F\le1.174$ & \rtscan's, $w(0)=0$ & $1.174$ \\
 $F_\sigma>0$ and $e_c\le0$ & Eqs.~\eqref{eq:learned_exchange},
   \eqref{eq:learned_correlation} & $F_\sigma\ge0.0037$, $e_c<0$ \\
 finite $E_c[n_\gamma]$ as $\gamma\to\infty$ & bounded factor
-  & He, $\gamma=10^4$: $\ge-126$~m$E_h$ \\
+  & He, $\gamma=10^4$: $\ge-123$~m$E_h$ \\
 \multicolumn{3}{l}{\emph{Model constraints, imposed pointwise}}\\
 exchange wall $F_\sigma\le U(s_\sigma)$ & Eq.~\eqref{eq:learned_exchange}
   & $F_\sigma/U\le1.000$ \\
@@ -459,7 +563,7 @@ local Lieb--Oxford bound on exchange, $F_\sigma\le1.758$ &
 strong-coupling floor, Eq.~\eqref{eq:floor} & bent learned part
   & violated by $\le3\times10^{-16}$ rel. \\
 \multicolumn{3}{l}{\emph{Not imposed}}\\
-$T_c\ge0$ & & $1$ violation in $200$ random tests \\
+$T_c\ge0$ & & no violation in $200$ random tests \\
 monotonic decrease of $W_\lambda$ & & not tested \\
 \multicolumn{3}{l}{\emph{Not satisfied}}\\
 fractional charge, H & semilocal form & up to $-46$~m$E_h$ \\
@@ -477,11 +581,11 @@ gives $F\to F^{\rm r2}e^{\delta}$, so the learned functional keeps the power and
 changes only the prefactor.
 
 \emph{What the conditions do not do.} They do not make the functional accurate.
-The ten random sets shift the exchange energy of Ne by $-3.0$ to $+6.4\,E_h$ and
-its correlation energy by $-0.42$ to $+0.11\,E_h$, with every condition of the
+The ten random sets shift the exchange energy of Ne by $-2.9$ to $+6.0\,E_h$ and
+its correlation energy by $-0.44$ to $+0.17\,E_h$, with every condition of the
 table satisfied. The walls are wide, and training has to do the rest. The trained
 models use little of that freedom: over the ten test densities $F_\sigma$ stays
-within $4\%$ of \rtscan's, and the correlation factor between $0.84$ and $1.26$.
+within $4\%$ of \rtscan's, and the correlation factor between $0.87$ and $1.25$.
 
 \subsection{The sign of the kinetic correlation energy}
 
@@ -492,9 +596,8 @@ The kinetic part of the correlation energy,
 \end{equation}
 must not be negative~\cite{LevyPerdew1985}. The correlation factor depends on
 $r_s$, so it could violate this. For \rtscan{} and the trained models $T_c$ is
-positive on all ten test densities. Of $100$ random sets, none gives a negative
-$T_c$ for He and one does for H$^-$ ($-14$~m$E_h$). The condition should be
-monitored in training.
+positive on all ten test densities, and for $100$ random sets it is positive for He
+and H$^-$. Nothing enforces it, so the condition should be monitored in training.
 
 \subsection{Fractional charge and fractional spin}
 \label{sec:fractional}
@@ -507,27 +610,28 @@ For H the error reaches $-45.8$~m$E_h$ at $f=0.55$. This is delocalization error
 
 Dividing the electron of H between the two spins should leave
 $E_{\rm xc}=-5/16\,E_h$ unchanged~\cite{CohenMoriYang2008}. With half an electron
-of each spin \rtscan{} is $49.6$~m$E_h$ too high and the trained models $47.8$
-to $47.9$. The network cannot remove this error without damaging two-electron
+of each spin \rtscan{} is $49.6$~m$E_h$ too high and the trained models $48.0$
+to $48.1$. The network cannot remove this error without damaging two-electron
 singlets, which have the same semilocal variables (App.~\ref{app:limitations}).
 
 \section{Network and numerics}
 \label{sec:network}
 
 \emph{Architecture.} Both networks have two hidden layers of $16$ $\tanh$ units
-and one output. $N_x$ reads $m_\sigma$ and $q_\sigma$ of its own spin and is shared
+and one output. $N_x$ reads $s_\sigma^2/(1+s_\sigma^2)$ and
+$(1-\tilde\alpha_\sigma)/(1+\tilde\alpha_\sigma)$ of its own spin and is shared
 by both channels; $N_c$ reads the ten features of
 Eq.~\eqref{eq:correlation_features}. They have $337$ and $465$ parameters. The
 last layer starts at zero, so the untrained functional is \rtscan{} to the last
 bit.
 
 \emph{Why this size.} We fitted the model, starting from \rtscan, to SCAN's
-energy densities on ten small molecules ($1500$ steps, one seed per size). At the
+energy densities on ten small molecules ($1500$ steps, three seeds per size). At the
 start the two functionals' exchange energies differ by $11.9$~m$E_h$ on average.
-Two layers of $16$ reduce that to $0.9$~m$E_h$, and two layers of $32$ to
-$1.8$. One layer of $16$ leaves $8.4$~m$E_h$, which correlation then
-compensates, so that its error in $E_{\rm xc}$ ($1.6$~m$E_h$) is no larger than that
-of the wider networks ($2.1$ and $1.0$). A test on $E_{\rm xc}$ alone would have
+Two layers of $16$ reduce that to $1.6$~m$E_h$, and two layers of $32$ to
+$2.7$. One layer of $16$ leaves $9.0$~m$E_h$, which correlation then
+compensates: its error in $E_{\rm xc}$, $2.3$~m$E_h$, lies between those of the other
+two ($1.0$ and $2.7$). A test on $E_{\rm xc}$ alone would have
 missed the difference. This is also why Stage~1 fits exchange and correlation
 separately.
 
@@ -636,29 +740,34 @@ are at fixed Hartree--Fock (species) or PBE (molecules) densities.}
 \begin{tabular}{lrrr}
  & \rtscan & atoms only & with penalty \\
 \hline
-$E_x$, fitted           & $12.3$ & $5.1$  & $10.3$ \\
-$E_c$, fitted           & $19.1$ & $7.7$  & $8.4$ \\
-$E_x+E_c$, fitted       & $14.3$ & $7.9$  & $5.3$ \\
-$E_x$, cations          & $11.1$ & $8.6$  & $11.3$ \\
-$E_c$, cations          & $16.2$ & $6.4$  & $8.4$ \\
-$E_x+E_c$, cations      & $18.1$ & $11.0$ & $9.4$ \\
-$\abs{\Delta{\rm TAE}}$, penalized & $0$ & $16.9$ & $0.4$ \\
-$\abs{\Delta{\rm TAE}}$, H$_2$O, N$_2$, C$_2$H$_2$ & $0$ & $21.9$ & $1.3$ \\
+$E_x$, fitted           & $12.3$ & $4.9$  & $10.5$ \\
+$E_c$, fitted           & $19.1$ & $7.5$  & $8.3$ \\
+$E_x+E_c$, fitted       & $14.3$ & $7.6$  & $5.4$ \\
+$E_x$, cations          & $11.1$ & $7.9$  & $11.4$ \\
+$E_c$, cations          & $16.2$ & $6.0$  & $8.7$ \\
+$E_x+E_c$, cations      & $18.1$ & $10.9$ & $9.5$ \\
+$\abs{\Delta{\rm TAE}}$, penalized & $0$ & $17.7$ & $0.3$ \\
+$\abs{\Delta{\rm TAE}}$, H$_2$O, N$_2$, C$_2$H$_2$ & $0$ & $22.6$ & $1.4$ \\
 \end{tabular}
 \end{ruledtabular}
 \end{table}
 
-\emph{Results.} Table~\ref{tab:stage1} shows four things.
+\emph{Results.} Table~\ref{tab:stage1} shows four things; the last point is self-consistent.
 \begin{itemize}
 \item Atoms alone are not enough. Without the penalty every atomization energy
-  rises, by $5$ to $35$~kcal/mol, mostly through correlation.
-\item The penalty carries over to molecules it never saw, which change by $1.3$~kcal/mol
+  rises, by $4$ to $39$~kcal/mol, through correlation and exchange.
+\item The penalty carries over to molecules it never saw, which change by $1.4$~kcal/mol
   on average.
 \item It costs exchange. With the penalty $E_x$ improves only from $12.3$ to
-  $10.3$~m$E_h$ on the fitted species, and not at all on the cations.
+  $10.5$~m$E_h$ on the fitted species, and not at all on the cations.
 \item Part of the improved total is cancellation. For Si to Cl exchange gets worse,
-  from between $-1$ and $+4$ to between $+6$ and $+10$~m$E_h$, and correlation
+  from between $-1$ and $+4$ to between $+7$ and $+11$~m$E_h$, and correlation
   overshoots by $7$ to $10$~m$E_h$ the other way.
+\item The gain survives self-consistency. With each functional's own density in
+  aug-cc-pVQZ the root-mean-square error of the total energy falls from $13.1$ to
+  $6.1$~m$E_h$ for the $17$ atoms and from $16.4$ to $9.6$ for the cations. Some
+  species get worse: Li goes from $-1.3$ to $-7.9$~m$E_h$. Differences gain little: the
+  mean absolute error of $16$ ionization energies falls from $6.6$ to $6.0$~m$E_h$.
 \end{itemize}
 
 Stage~1 improves atoms. It keeps molecular atomization energies at \rtscan's
@@ -746,28 +855,37 @@ Li.
 \emph{Self-consistently.} For H$_2$O in def2-SVP the untrained functional
 converges to $-76.317315\,E_h$, within $3\times10^{-11}\,E_h$ of libxc's \rtscan{} in
 the same setup, in seven cycles against eight. We also ran the untrained and the
-three trained functionals on sixteen atoms, ions and small molecules (He, Ne,
-H$_2$O, O$_2$, H, Li, Be$^+$, B, C, N, O, F, Na, P, LiH and CH$_3$) in def2-SVP and
-def2-TZVPD. The untrained functional converges for all of them. The trained ones
-converge for fourteen, although C, O and F, whose open $2p$ shell turns freely,
-sometimes need more than twenty cycles. They collapse for Li and Be$^+$;
-Sec.~\ref{sec:limitations} gives the reason.
+three trained functionals on $24$ atoms, ions and small molecules (He, Ne,
+H$_2$O, O$_2$, H, Li, Be$^+$, B, C, N, O, F, Na, P, LiH, CH$_3$, Mg$^+$, K, Ca$^+$,
+Be in its $^3P$ state, BeH, Li$_2$, H$^-$ and Li$^-$) in def2-SVP and def2-TZVPD and
+in both precisions. All $384$ runs converge. C, O and F, whose open $2p$ shell turns
+freely, need up to $29$ cycles, all others at most $11$. The lowest $v_\tau^\sigma$ of
+the trained functionals is within $0.02$ of \rtscan's for every system. From ten
+perturbed or crude starting densities, in both precisions, Li, Be$^+$ and Na converge
+to the same energy within about $1~\mu E_h$.
 
-\emph{Single precision.} Where they converge, the same calculations in single
-precision give the same energies to $2~\mu E_h$, except for C, O and F, where the
-difference reaches $5$, $15$ and $15~\mu E_h$. The energy of these atoms depends on
+\emph{Random parameters.} We repeated the runs with noise of $0.3$ on every weight, six
+times the root-mean-square change of training. Of the $144$ runs ($24$ systems, two
+bases, three parameter sets) $138$ converge. With the same noise the version without
+the features of Sec.~\ref{sec:stability} converges in $99$. The six failures (O, F, and twice Ca$^+$ and
+Be~$^3P$) belong to one parameter set, and their energies oscillate within
+$0.09\,E_h$ instead of collapsing. With unit noise $110$ of $144$ converge.
+
+\emph{Single precision.} The same calculations in single
+precision give the same energies to $3~\mu E_h$, except for C, O and F, where the
+difference reaches $6$, $14$ and $22~\mu E_h$. The energy of these atoms depends on
 the direction of the open $2p$ shell relative to the grid. With libxc's \rtscan{} in
-double precision it varies by up to $3$, $11$ and $13~\mu E_h$ over six starting
-directions.
+double precision it varies by up to $6$, $13$ and $14~\mu E_h$ over $24$ starting
+directions, and with a trained functional by up to $23~\mu E_h$ for F.
 
 \emph{Grids.} The learned part should not demand finer grids. From PySCF level~4
-to level~7, $E_{\rm xc}$ of benzene changes by $0.02$ to $0.06$~m$E_h$ for three
+to level~7, $E_{\rm xc}$ of benzene changes by $0.01$ to $0.05$~m$E_h$ for three
 random parameter sets and by $0.04$ for \rtscan. For H$_2$O the changes are at most
-$0.009$ and $0.002$~m$E_h$.
+$0.005$ and $0.002$~m$E_h$.
 
-\emph{Tests.} The suite has $262$ tests. Those of the exact conditions use random
+\emph{Tests.} The suite has $267$ tests. Those of the exact conditions use random
 parameters, and one runs dataset construction, all three stages and evaluation end
-to end. All errors quoted for the trained models are at fixed densities.
+to end.
 
 \section{Computational cost}
 \label{sec:cost}
@@ -786,16 +904,16 @@ three runs of \texttt{experiments/benchmark\_libxc.py}.}
 \hline
 libxc PBE                         & $0.27$ & $0.4$ \\
 libxc SCAN                        & $0.50$ & $0.8$ \\
-libxc \rtscan                     & $0.60$ & $1$ \\
-this work, double precision       & $2.4$  & $4.0$ \\
-this work, single precision       & $1.5$  & $2.4$ \\
-\texttt{semilocal-ac} (App.~\ref{app:ac}) & $17.8$ & $30$ \\
+libxc \rtscan                     & $0.62$ & $1$ \\
+this work, double precision       & $2.6$  & $4.1$ \\
+this work, single precision       & $1.6$  & $2.7$ \\
+\texttt{semilocal-ac} (App.~\ref{app:ac}) & $17.1$ & $28$ \\
 \end{tabular}
 \end{ruledtabular}
 \end{table}
 
 About half of the time is the energy and half the automatic differentiation. A
-self-consistent calculation on H$_2$O in def2-SVP takes $1.6$--$1.9$~s on one
+self-consistent calculation on H$_2$O in def2-SVP takes $1.7$--$2.0$~s on one
 thread, against $0.6$~s with libxc's \rtscan{} and $0.35$~s with PBE. In single
 precision a self-consistent calculation takes about $0.8$ of that time, because only
 the functional itself becomes faster. For larger
@@ -812,27 +930,13 @@ such as MSR-ACC/TAE25~\cite{MSRACC2025}, held-out test sets such as
 GMTKN55~\cite{GMTKN55}, and self-consistent comparison with \rtscan, B97M-V and
 Skala.
 
-\emph{Self-consistent stability.} The trained functionals are not yet safe to use
-self-consistently. All three collapse for Li and Be$^+$, whose minority spin holds
-only the compact $1s$ orbital. In its tail and near its nodes the last six inputs of
-Eq.~\eqref{eq:correlation_features} respond to $s_\downarrow$ and $\alpha_\downarrow$
-at full strength, however few electrons of that spin are present, while the
-derivatives of $s_\downarrow$ and $\alpha_\downarrow$ grow without limit as
-$n_\downarrow\to0$. The potential of the minority spin then becomes very large. At
-\rtscan's density $v_\tau^\downarrow$ falls to between $-4$ and $-2\times10^4$,
-against $-0.6$ for \rtscan. This derivative adds to the kinetic energy operator,
-which becomes $-\tfrac12\nabla\cdot(1+v_\tau^\sigma)\nabla$, and where
-$1+v_\tau^\sigma<0$ nothing bounds the orbital energies from below. With the learned
-part of the correlation switched off, both systems converge.
-
-The margin is thin elsewhere too: $v_\tau^\sigma$ reaches $-0.9$ in H$_2$O and falls
-below $-1$ at some points of B and LiH, which still converge. Large random
-parameters produce the same failure through exchange, which also reads
-$\alpha_\sigma$. \rtscan{} avoids it by damping $\alpha$, with the $\eta$ of
-Eq.~\eqref{eq:r2scan_exchange}. The same damping in the learned terms, together with
-a weight on the spin-resolved inputs of the correlation that vanishes with the
-density of that spin, should remove the failure. Both changes alter the functional
-and require a new training.
+\emph{Self-consistent stability.} Section~\ref{sec:stability} bounds the learned
+potential but does not guarantee convergence. The trained functionals converge for every
+system tested; parameters far from them need not. With unit noise on every weight,
+twenty times the change of Stage~1, $v_\tau^\sigma$ reaches $-8$ in LiH and $34$ of $144$
+runs fail. Later stages will move the parameters further than Stage~1 did, so the lowest
+$v_\tau^\sigma$ and the convergence of these systems should be checked after each of them
+(\texttt{experiments/check\_bounded\_mgga.py --scf}).
 
 \emph{Semilocality.} Delocalization error and static correlation remain
 (Sec.~\ref{sec:fractional}). Barrier heights, charge transfer and stretched bonds
@@ -914,7 +1018,7 @@ corrected correlation but not exchange, and so removed a cancellation. The error
 $E_{\rm xc}$ went from $+21$ to $+294$~m$E_h$ for Ne and from $+440$ to $+979$ for
 Ar. \rtscan's errors are $+7$ and $+28$.
 
-\emph{Cost.} Energy plus potential take $17.8~\mu$s per grid point on one thread,
+\emph{Cost.} Energy plus potential take $17.1~\mu$s per grid point on one thread,
 about seven times the functional of the main text.
 
 The present functional keeps what worked: exchange variables of one spin only, the
@@ -3367,6 +3471,9 @@ does not remove.
   Phys. Rev. Lett. \textbf{115}, 036402 (2015).
 \bibitem{r2SCAN2020} J.~W. Furness, A.~D. Kaplan, J.~Ning, J.~P. Perdew and
   J.~Sun, J. Phys. Chem. Lett. \textbf{11}, 8208 (2020); \textbf{11}, 9248 (2020).
+\bibitem{FurnessSun2019}
+J.~W. Furness and J. Sun, Phys. Rev. B \textbf{99}, 041119(R) (2019).
+
 \bibitem{GMTKN55} L.~Goerigk, A.~Hansen, C.~Bauer, S.~Ehrlich, A.~Najibi and
   S.~Grimme, Phys. Chem. Chem. Phys. \textbf{19}, 32184 (2017).
 \bibitem{Ehlert2021} S.~Ehlert, U.~Huniar, J.~Ning, J.~W. Furness, J.~Sun,

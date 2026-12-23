@@ -134,16 +134,19 @@ def _interpolation(alpha: torch.Tensor, coefficients, tail) -> torch.Tensor:
     return torch.where(alpha <= ALPHA_JOIN, poly, exponential)
 
 
-def regularized_alpha(alpha: torch.Tensor, weizsaecker_ratio: torch.Tensor) -> torch.Tensor:
+def regularized_alpha(
+    alpha: torch.Tensor, weizsaecker_ratio: torch.Tensor, eta: float = ETA
+) -> torch.Tensor:
     r""":math:`\bar\alpha=\alpha/(1+\eta\,\tau_W/\tau_{\rm unif})`.
 
     Exact rewriting of :math:`(\tau-\tau_W)/(\tau_{\rm unif}+\eta\tau_W)` in terms of
     the unregularized :math:`\alpha=(\tau-\tau_W)/\tau_{\rm unif}`, with
     ``weizsaecker_ratio`` :math:`=\tau_W/\tau_{\rm unif}`: :math:`\tfrac53s_\sigma^2`
-    per spin, :math:`\tfrac53s^2/d_s` for the total density.
+    per spin, :math:`\tfrac53s^2/d_s` for the total density.  ``eta`` is r2SCAN's
+    unless given; the learned terms of :mod:`attn_dft.bounded_mgga` pass 0.3.
     """
 
-    return alpha / (1.0 + ETA * weizsaecker_ratio)
+    return alpha / (1.0 + eta * weizsaecker_ratio)
 
 
 def exchange_enhancement(s_sigma: torch.Tensor, alpha_sigma: torch.Tensor) -> torch.Tensor:

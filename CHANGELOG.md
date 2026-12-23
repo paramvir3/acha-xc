@@ -11,7 +11,7 @@
     `U σ(logit(F^r2/U) + δ)`: `0 < F ≤ U(s_σ)`, the bathtub bound of a
     normalized hole no deeper than the exponentially averaged spin density;
     then the per-spin Lieb–Oxford cap 1.758;
-  - correlation `e_c = e_c^r2 exp(D G_c tanh net)`, `D = 1`;
+  - correlation `e_c = e_c^r2 exp(D G_c tanh net / (1 + (s/4)^4))`, `D = 1`;
   - the learned correlation never takes `e_xc` below `min(w_∞, e_x + e_c^r2)`.
   Both gates vanish to fourth order in the gradient, so the uniform gas, μ and
   β hold for any parameters; single-orbital exchange stays r2SCAN's.  Tested
@@ -21,20 +21,20 @@
 - `attn_dft.r2scan`: r2SCAN in PyTorch, matching libxc 7 pointwise: energies to
   1e-13 and potentials to 1e-11 of their largest value.  Three constants take
   libxc's digits (β, χ∞, and 2.363 for the paper's 2.3631).
-- Network 16 × 2 by default (`DEFAULT_NETWORK`): fitted from r2SCAN to SCAN,
-  16 × 1 let correlation absorb 8–20 mEh of exchange error; 16 × 2 closed
-  ~90 % of the exchange gap through exchange.  Energy and potential cost
-  2.2 µs per point on one thread in float64 and 1.5 in float32, against 19.2
+- Network 16 × 2 by default (`DEFAULT_NETWORK`): fitted from r2SCAN to SCAN with
+  three seeds, 16 × 1 let correlation absorb 9 mEh of exchange error; 16 × 2 closed
+  ~85 % of the exchange gap through exchange.  Energy and potential cost
+  2.6 µs per point on one thread in float64 and 1.6 in float32, against 17
   for `semilocal-ac`.  Grid error at level 4 for random parameters: within
-  0.06 mEh on benzene (r2SCAN 0.04).
+  0.05 mEh on benzene (r2SCAN 0.04).
 - `semilocal-ac` and `hole` remain loadable; checkpoints record the architecture.
 - Stage 1 rebuilt for `bounded-mgga` ([equations and results](docs/stage1_reference_energies.md)):
   Hartree–Fock exchange and exact correlation of the atoms He–Ar, fitted
   separately per electron, with the cations Li⁺–Ar⁺ held out, and a penalty
   that keeps atomization energies at r2SCAN's. Over three seeds the RMS error
-  of `E_x + E_c` falls from 14.3 to 5.3 mEh on fitted species and from 18.1 to
-  9.4 on the cations; three unseen molecules' atomization energies move by 1.3
-  kcal/mol on average. Without the penalty ten molecules moved by 5–35
+  of `E_x + E_c` falls from 14.3 to 5.4 mEh on fitted species and from 18.1 to
+  9.5 on the cations; three unseen molecules' atomization energies move by 1.4
+  kcal/mol on average. Without the penalty ten molecules moved by 4–39
   kcal/mol. Fractional spin is now a diagnostic.
 - `scripts/pretrain_exact_conditions.py` takes `--seed` (it never set one, so
   no earlier Stage 1 run was reproducible) and `--case-cache`.
@@ -42,19 +42,20 @@
   text and title are new.  The derivations of `hole` and `semilocal-ac` moved to
   appendices, after one that says why they were replaced.
 - `experiments/check_bounded_mgga.py` measures the conditions in the paper's
-  Table I and compares exact exchange with the wall `U(s)`.
+  Table II and compares exact exchange with the wall `U(s)`.
   `experiments/benchmark_libxc.py` now times `bounded-mgga`.
 - Limits found on the way: `U(s)`, the pointwise Lieb–Oxford cap and the
   strong-coupling floor are model constraints, not theorems.  `T_c ≥ 0` is not
-  guaranteed: one of 100 random parameter sets violates it for H⁻, none for He.
-- Known defect: used self-consistently, all three Stage 1 functionals collapse
-  for Li and Be⁺.  Where one spin is much sparser than the other, the learned
-  correlation still reads its `s_σ` and `α_σ` at full strength, and their
-  derivatives diverge.  `v_τ` falls below −1, where the kinetic energy operator
-  changes sign.  With the learned correlation switched off both converge.  The
-  other 14 systems of `experiments/check_bounded_mgga.py --scf` converge, and the
-  untrained functional converges for all 16.  The likely remedy, a damped `α` as
-  in r2SCAN and a spin-share weight on those inputs, needs a retraining.
+  guaranteed, though none of 100 random parameter sets violates it for He or H⁻.
+- Fixed: the Stage 1 functionals collapsed self-consistently for Li and Be⁺.  The
+  learned terms read `α`, whose derivative grows as `n_σ^{-5/3}` in a tail, so `v_τ`
+  fell below −1, where the kinetic energy operator changes sign.  They now read
+  `(τ − τ_W)/(τ_unif + 0.3 τ_W)`, each spin's inputs to the correlation carry its
+  share of `τ_unif`, and the learned correlation fades at large `s`.  All three
+  retrained functionals converge for 24 systems in two bases and both precisions
+  (`experiments/check_bounded_mgga.py --scf`).  With noise of 0.3 on every weight 138
+  of 144 runs converge, against 99 before.  The untrained functional is unchanged.
+  Parameters trained before this change are refused: run Stage 1 again.
 - Fixed: self-consistent runs in float32, for all three architectures.  They
   stopped at the first Fock matrix, because `∂α/∂n` was formed through
   `(τ/n^{5/3})/n^{5/3}`, which overflows below n ≈ 1e-17.  The invariants are now
@@ -62,7 +63,7 @@
   1e-15.  Grid weights that round to zero in float32 (benzene has some on every
   grid) no longer raise an error, the energy is summed over the grid in float64,
   and `conv_tol` defaults to 1e-7 in float32.  Energies agree with float64 to
-  2 µEh, except for C, O and F atoms, which scatter by 3 to 15 µEh in any
+  3 µEh, except for C, O and F atoms, which scatter by 6 to 22 µEh in any
   precision.
 - Fixed, in every precision and architecture: where a spin channel holds one
   orbital, `α_σ` is zero up to rounding, and a clamp dropped its derivative at the

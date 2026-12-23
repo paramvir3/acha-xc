@@ -29,7 +29,10 @@ from attn_dft.stages import (
 )
 
 try:
+    from pyscf import gto
     from pyscf.dft import libxc
+
+    from attn_dft.pyscf_interface import make_acha_uks
 except ImportError:  # pragma: no cover
     libxc = None
 
@@ -105,6 +108,25 @@ def models(dtype=torch.float64, draws=3):
     torch.manual_seed(0)
     base = BoundedMetaGGA().to(dtype)
     return [base] + [randomized(base, seed) for seed in range(1, draws + 1)]
+
+
+def tail(n, decay, alpha):
+    """One spin of density ``n``, with ``|grad n| = decay * n`` and ``alpha``."""
+
+    grad = torch.zeros(len(n), 3, dtype=n.dtype)
+    grad[:, 0] = decay * n
+    return n, grad, decay**2 * n / 8 + alpha * 0.3 * (6 * math.pi**2) ** (2 / 3) * n ** (5 / 3)
+
+
+def potential(model, up, down, learned=False):
+    """Derivatives of the energy, or of its learned part, in the order of ``KEYS``."""
+
+    variables = [v.clone().requires_grad_(True) for pair in zip(up, down) for v in pair]
+    out = model(*variables, torch.ones_like(up[0]))
+    energy = out.xc_energy_density
+    if learned:
+        energy = energy - out.anchor_exchange_energy_density - out.anchor_correlation_energy_density
+    return torch.autograd.grad(energy.sum(), variables)
 
 
 @unittest.skipIf(libxc is None, "pyscf not installed")
@@ -214,6 +236,14 @@ class Untrained(unittest.TestCase):
         inp = random_points(n=300)
         torch.testing.assert_close(rebuilt(**inp).xc_energy, model(**inp).xc_energy)
 
+    def test_parameters_of_version_1_are_refused(self):
+        """They have the right shapes, but were trained on other inputs."""
+
+        payload = checkpoint_payload(BoundedMetaGGA(), model_config({}))
+        payload["state_dict"]._metadata[""]["version"] = 1
+        with self.assertRaisesRegex(RuntimeError, "run Stage 1 again"):
+            load_model(payload)
+
 
 class ExactConditionsForRandomParameters(unittest.TestCase):
     def test_uniform_gas(self):
@@ -314,6 +344,60 @@ class ExactConditionsForRandomParameters(unittest.TestCase):
                  for g in (1 - h, 1.0, 1 + h)]
             self.assertGreaterEqual(-e[1] + (e[2] - e[0]) / (2 * h), 0.0)
         del base
+
+
+class PotentialInTails(unittest.TestCase):
+    """``v_tau`` adds to the kinetic energy operator, and must not make it negative.
+
+    In the first version it grew without limit where a spin density vanishes.
+    Li and Be+, whose minority spin is the 1s electron alone, then collapsed.
+    """
+
+    def test_a_vanishing_spin_density(self):
+        """The other spin is a valence density, so that correlation is not small."""
+
+        n = 10.0 ** torch.arange(-6, -25, -3, dtype=torch.float64)
+        majority = tail(torch.full_like(n, 1e-3), 1.3, 0.02)
+        for model in models(draws=5)[1:]:
+            for alpha in (0.0, 1e-6, 0.5):
+                _, v_rho, _, v_grad, _, v_tau = potential(model, majority, tail(n, 3.0, alpha), learned=True)
+                self.assertLess(float(v_rho.abs().max()), 1.0)
+                self.assertLess(3.0 * float(v_grad.norm(dim=-1).max()), 1.0)
+                self.assertLess(9.0 * float(v_tau.abs().max()), 4.0)
+
+    def test_learned_v_tau_vanishes_in_a_tail(self):
+        n = 10.0 ** torch.arange(-6, -25, -3, dtype=torch.float64)
+        for model in models(draws=5)[1:]:
+            v_tau = potential(model, tail(n, 2.0, 0.5), tail(n, 2.0, 0.5), learned=True)[4].abs()
+            self.assertLess(float(v_tau.max()), 0.05)
+            self.assertLess(float(v_tau[2:].max()), 1e-6)
+
+    def test_correlation_returns_to_r2scan_in_a_tail(self):
+        """r2SCAN's own v_tau is far below zero outside the core of an alkali atom.
+
+        The learned factor, here at its maximum e, would multiply it.
+        """
+
+        n = 10.0 ** torch.linspace(-1, -12, 111, dtype=torch.float64)
+        anchor, largest = BoundedMetaGGA().double(), BoundedMetaGGA().double()
+        with torch.no_grad():
+            largest.correlation_network[-1].bias.fill_(10.0)
+        lowest = [float(potential(m, tail(n, 1.2, 0.0), tail(1e-6 * n**1.5, 4.0, 0.0))[5].min())
+                  for m in (anchor, largest)]
+        self.assertLess(lowest[0], -0.5)
+        self.assertGreater(lowest[1], lowest[0] - 0.05)
+
+    @unittest.skipIf(libxc is None, "pyscf not installed")
+    def test_li_and_be_cation_converge(self):
+        for symbol, charge in (("Li", 0), ("Be", 1)):
+            mol = gto.M(atom=f"{symbol} 0 0 0", charge=charge, spin=1, basis="def2-svp", verbose=0)
+            for seed in (1, 2):
+                model, energies = randomized(BoundedMetaGGA(), seed, 0.3), []
+                for dtype in (torch.float64, torch.float32):
+                    mf = make_acha_uks(mol, model.to(dtype), grid_level=1)
+                    energies.append(mf.kernel())
+                    self.assertTrue(mf.converged, (symbol, seed, dtype))
+                self.assertLess(abs(energies[1] - energies[0]), 1e-5)
 
 
 class Precision(unittest.TestCase):

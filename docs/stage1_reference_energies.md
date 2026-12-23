@@ -116,36 +116,36 @@ over-corrected open-shell correlation. All 17 atoms are now fitted.
 
 Three seeds, 300 epochs each; `docs/review_2026-12/scripts/p15_stage1_summary.py`.
 RMS errors over species in mEh, mean |ΔTAE| from r2SCAN in kcal/mol. With the
-penalty, seeds agree to within 0.5 mEh and 0.1 kcal/mol; without it they differ
-by up to 1.8 mEh and 2.9 kcal/mol.
+penalty, seeds agree to within 0.3 mEh and 0.1 kcal/mol; without it they differ
+by up to 2.3 mEh and 4.4 kcal/mol.
 
 | | r2SCAN | atoms only (`w = 0`) | with penalty (`w = 1`, default) |
 | --- | --- | --- | --- |
-| `E_x`, fitted | 12.3 | 5.1 | 10.3 |
-| `E_c`, fitted | 19.1 | 7.7 | 8.4 |
-| `E_x + E_c`, fitted | 14.3 | 7.9 | 5.3 |
-| `E_x`, cations | 11.1 | 8.6 | 11.3 |
-| `E_c`, cations | 16.2 | 6.4 | 8.4 |
-| `E_x + E_c`, cations | 18.1 | 11.0 | 9.4 |
-| \|ΔTAE\|, penalized molecules | 0 | 16.9 | 0.4 |
-| \|ΔTAE\|, H₂O, N₂, C₂H₂ | 0 | 21.9 | 1.3 |
+| `E_x`, fitted | 12.3 | 4.9 | 10.5 |
+| `E_c`, fitted | 19.1 | 7.5 | 8.3 |
+| `E_x + E_c`, fitted | 14.3 | 7.6 | 5.4 |
+| `E_x`, cations | 11.1 | 7.9 | 11.4 |
+| `E_c`, cations | 16.2 | 6.0 | 8.7 |
+| `E_x + E_c`, cations | 18.1 | 10.9 | 9.5 |
+| \|ΔTAE\|, penalized molecules | 0 | 17.7 | 0.3 |
+| \|ΔTAE\|, H₂O, N₂, C₂H₂ | 0 | 22.6 | 1.4 |
 
-- **Atoms alone break molecules.** Every atomization energy rises, by 5 to 35
-  kcal/mol, mostly through correlation. Closed-shell atoms needed the largest
+- **Atoms alone break molecules.** Every atomization energy rises, by 4 to 39
+  kcal/mol, through correlation and exchange. Closed-shell atoms needed the largest
   correlation boost, so the network boosted unpolarized regions, which is where
   bonds are.
-- **The penalty generalizes.** The three molecules it never saw move by 1.0 to
-  1.5 kcal/mol.
-- **It costs exchange.** `E_x` improves only from 12.3 to 10.3 mEh on fitted
+- **The penalty generalizes.** The three molecules it never saw move by 0.8 to
+  1.7 kcal/mol.
+- **It costs exchange.** `E_x` improves only from 12.3 to 10.5 mEh on fitted
   species and not at all on the cations.
 - **Part of the total is cancellation.** For Si to Cl, exchange gets worse (from
-  between −1 and +4 mEh to between +6 and +10) while correlation overshoots by 7
+  between −1 and +4 mEh to between +7 and +11) while correlation overshoots by 7
   to 10 mEh the other way. The separate loss terms limit this; they do not
   remove it.
 - **Fixed by construction:** exchange of He, H⁻ and H₂ (−4.8, −6.8, −2.2 mEh).
 - **Grids:** on H₂O and benzene, levels 3 and 4 against level 6, the trained
-  models are as stable as r2SCAN (within 0.05 mEh). On atoms they are not: at
-  level 4 a trained model's `E_x` was off by up to 0.06 mEh against 0.01.
+  models are as stable as r2SCAN (within 0.05 mEh). On atoms they are
+  slightly worse: at level 4 `E_x` is off by up to 0.02 mEh against 0.01.
 
 ## What Stage 1 does not establish
 
@@ -153,9 +153,11 @@ Absolute atomic energies are not thermochemistry. With the penalty the
 atomization energies are r2SCAN's to about 1 kcal/mol, errors included, so this
 model is better than r2SCAN on atoms and about equal to it on molecules.
 Improving molecules needs CBS-quality reaction energies: Stage 2. All energies
-here are non-self-consistent, on Hartree–Fock or PBE densities. Used
-self-consistently, the trained models collapse for Li and Be⁺ (Limitations in
-[`methods.tex`](methods.tex)).
+in the table are non-self-consistent, on Hartree–Fock or PBE densities. With each
+functional's own density (aug-cc-pVQZ), the RMS error of the total energy falls from
+13.1 to 6.1 mEh for the 17 atoms and from 16.4 to 9.6 for the cations. Li gets
+worse, from −1.3 to −7.9 mEh, and the mean absolute error of 16 ionization energies
+only falls from 6.6 to 6.0 mEh.
 
 ## Reproduce
 
