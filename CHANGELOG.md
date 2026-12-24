@@ -62,9 +62,12 @@
   evaluated from `|∇n|/n`, `τ/n` and `n^{-1/3}`, and the float32 vacuum floor is
   1e-15.  Grid weights that round to zero in float32 (benzene has some on every
   grid) no longer raise an error, the energy is summed over the grid in float64,
-  and `conv_tol` defaults to 1e-7 in float32.  Energies agree with float64 to
-  3 µEh, except for C, O and F atoms, which scatter by 6 to 22 µEh in any
-  precision.
+  and `conv_tol` defaults to 1e-7 in float32.  With `bounded-mgga`, energies
+  agree with float64 to 3 µEh, except for C, O and F atoms, which scatter by 6
+  to 22 µEh in any precision.  The two older architectures agree as closely
+  untrained, but with perturbed parameters their float32 energies come out up to
+  1.1 mEh lower (N₂, NO, H₂O), as they did before this change.  Use float64 for
+  them.
 - Fixed, in every precision and architecture: where a spin channel holds one
   orbital, `α_σ` is zero up to rounding, and a clamp dropped its derivative at the
   half of the grid points where rounding made it negative.  Energies and occupied
