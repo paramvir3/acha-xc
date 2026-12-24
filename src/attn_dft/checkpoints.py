@@ -43,11 +43,11 @@ _LEGACY_NAMES = {"acha-radial-v4": "hole", "ACHARadialHoleFunctional": "hole",
 DEFAULT_DEVIATION_SCALE = {"bounded-mgga": 1.0, "hole": 0.35, "semilocal-ac": 4.0}
 
 #: ``(hidden_dim, num_layers)`` when none is given.
-#: bounded-mgga, fitted pointwise from r2SCAN to SCAN on ten molecules
-#: (docs/review_2026-12, P12) with three seeds: 16 x 1 reached 2.3 mEh in E_xc but
-#: only by letting correlation absorb 9 mEh of exchange error; 16 x 2 and 32 x 2
-#: closed 85 and 75 % of the exchange gap through exchange.  16 x 2 costs 2.6 us
-#: per point for energy and potential on one thread in float64 (1.6 in float32).
+#: bounded-mgga, fitted pointwise from r2SCAN to SCAN on ten molecules with three
+#: seeds: 16 x 1 reached 2.3 mEh in E_xc but only by letting correlation absorb
+#: 9 mEh of exchange error; 16 x 2 and 32 x 2 closed 85 and 75 % of the exchange
+#: gap through exchange.  16 x 2 costs 2.6 us per point for energy and potential on
+#: one thread in float64 (1.6 in float32).
 #: semilocal-ac and hole: two hidden layers of 32, which fitted pointwise to
 #: SCAN on five molecules matched 3 x 128 at half the cost per point.
 DEFAULT_NETWORK = {"bounded-mgga": (16, 2), "semilocal-ac": (32, 2), "hole": (32, 2)}

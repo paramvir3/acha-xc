@@ -181,7 +181,7 @@ def reference_energy_stage(model, config, args, device) -> None:
     """Stage 1 for bounded-mgga: exchange and correlation of atoms, fitted separately."""
 
     # Fitted alone, the atoms raised the atomization energies of ten small
-    # molecules by 5-35 kcal/mol (mean 18) from r2SCAN: closed-shell atoms
+    # molecules by 4-39 kcal/mol (mean 19) from r2SCAN: closed-shell atoms
     # needed the largest correlation boost, and bonds are unpolarized.  The
     # penalty keeps r2SCAN's atomization energies until Stage 2 supplies
     # reaction data.

@@ -69,8 +69,8 @@ $$L_{\rm ref}(\theta) = \frac{1}{|A|}\sum_{a\in A}\left[
 \left(\frac{E_c^\theta[n_a]-E_{c,a}}{N_a u}\right)^2\right].$$
 
 - **Separate exchange and correlation terms.** A fit to the total lets
-  correlation absorb exchange error: in the December review's
-  representability fit it did, by up to 0.5 Eh.
+  correlation absorb exchange error. When `semilocal-ac` was fitted to r2SCAN's
+  total energy density on ten molecules, it did, by up to 0.5 Eh.
 - **Per electron.** Both errors grow about linearly with `N`, and each species
   should count once.
 
@@ -114,7 +114,8 @@ over-corrected open-shell correlation. All 17 atoms are now fitted.
 
 ## Results
 
-Three seeds, 300 epochs each; `docs/review_2026-12/scripts/p15_stage1_summary.py`.
+Three seeds, 300 epochs each. Every run prints its errors for each species and
+molecule and stores them in its checkpoint; the table gives means over the seeds.
 RMS errors over species in mEh, mean |ΔTAE| from r2SCAN in kcal/mol. With the
 penalty, seeds agree to within 0.3 mEh and 0.1 kcal/mol; without it they differ
 by up to 2.3 mEh and 4.4 kcal/mol.

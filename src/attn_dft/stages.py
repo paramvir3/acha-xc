@@ -600,8 +600,8 @@ def make_analytic_condition_cases(
 
 
 #: Molecules whose atomization energies Stage 1 keeps at r2SCAN's (geometries in
-#: angstrom, those of the December 2026 review's probes).  The last three are
-#: held out of the penalty and only reported, as in ``experiments/build_mini_tae.py``.
+#: angstrom).  The last three are held out of the penalty and only reported, as in
+#: ``experiments/build_mini_tae.py``.
 ATOMIZATION_MOLECULES: dict[str, str] = {
     "NH3": "N 0 0 0.1127; H 0 0.9377 -0.2630; H 0.8121 -0.4689 -0.2630; H -0.8121 -0.4689 -0.2630",
     "CH4": "C 0 0 0; H 0.6276 0.6276 0.6276; H -0.6276 -0.6276 0.6276; "
@@ -765,16 +765,16 @@ def make_reference_energy_cases(
         With ``atomization_basis`` set: :func:`atomization_anchor_cases`, for
         the penalty on :func:`atomization_drift` in
         :func:`train_reference_energy_epoch`.  Fitted alone, the atoms raised
-        the atomization energies of the ten molecules by 5-35 kcal/mol (mean
-        18, three seeds) from r2SCAN: the closed-shell atoms needed the largest correlation
-        boost (Ne 11 %, against 2 % for N), so the network boosted correlation
+        the atomization energies of the ten molecules by 4-39 kcal/mol (mean
+        19, three seeds) from r2SCAN: the closed-shell atoms needed the largest correlation
+        boost (Ne 7 %, against 1 % for N), so the network boosted correlation
         where the density is unpolarized, as it is in bonds.
     ``verify``
         The hydrogenic one-electron densities and uniform-gas cells, exact by
         construction for every parameter value; and fractional-spin H, now a
         diagnostic.  Its exact value, :math:`-5/16` at every spin fraction, is
         out of reach of any semilocal functional: fitted, it deepened
-        correlation in every :math:`1s^2` core (December 2026 review, section 3.5).
+        correlation in every :math:`1s^2` core.
 
     Without PySCF only the ``verify`` cases are returned.
     """
@@ -832,7 +832,7 @@ def reference_energy_loss(
     :math:`w_a` the case weight.  Per electron, because both errors grow about
     linearly with :math:`N`, and each atom should count once whatever its size.
     Separately, because a total-only fit lets correlation absorb exchange
-    error: in the review's representability fit it did, by up to 0.5 Eh.
+    error: ``semilocal-ac``, fitted to r2SCAN's total, did so by up to 0.5 Eh.
     """
 
     terms = []

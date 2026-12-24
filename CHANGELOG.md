@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Phase A of the December 2026 review: r2SCAN-anchored production functional
+### Phase A: r2SCAN-anchored production functional
 - New default architecture `bounded-mgga` (`attn_dft.bounded_mgga.BoundedMetaGGA`).
   Untrained it is r2SCAN: within 3e-14 Eh of libxc on H₂O, N₂, CO, OH, O₂ and
   NO, and within 5e-10 on LiH, Li and H.  Training moves it only inside fixed
