@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 pyscf = ["pyscf>=2.3", "scipy>=1.10"]
+dispersion = ["dftd3>=1.0"]
 
 [project.urls]
 Repository = "https://github.com/paramvir3/acha-xc"

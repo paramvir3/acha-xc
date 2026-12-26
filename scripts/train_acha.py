@@ -117,10 +117,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--patience", default=0, type=int,
                         help="stop after this many epochs without validation improvement (0 = off)")
     parser.add_argument(
-        "--architecture", default="semilocal-ac", choices=["semilocal-ac", "hole"],
-        help="'semilocal-ac' (default) is the production adiabatic-connection "
-             "functional, which additionally uses v_hartree when the dataset "
-             "provides it; 'hole' is the radial-hole functional",
+        "--architecture", default="semilocal-ac", choices=["semilocal-ac", "hole", "bounded-mgga"],
+        help="'semilocal-ac' (default) is the adiabatic-connection functional, which "
+             "additionally uses v_hartree when the dataset provides it; 'hole' is the "
+             "radial-hole functional; 'bounded-mgga' is the production functional, which "
+             "scripts/fit_reactions.py fits to closed-shell molecules and atoms from "
+             "compact tables",
     )
     parser.add_argument(
         "--lambda-head", default="transformer", choices=["transformer", "mlp"],

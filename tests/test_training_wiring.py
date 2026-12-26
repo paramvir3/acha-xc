@@ -14,6 +14,7 @@ import unittest
 import torch
 
 from attn_dft import ACHARadialHoleFunctional, SemilocalACFunctional
+from attn_dft.checkpoints import build_model
 from attn_dft.hartree import hydrogenic_hartree_potential
 from attn_dft.stages import hydrogenic_one_electron_density
 from attn_dft.training import molecule_total_energy
@@ -91,6 +92,10 @@ class TrainingWiringTests(unittest.TestCase):
         """Guards the ``--architecture`` / ``--nonlocal-mode`` matrix."""
 
         record = _record()
+        with torch.no_grad():
+            energy = float(molecule_total_energy(build_model({"architecture": "bounded-mgga"}).double(),
+                                                 record))
+        self.assertTrue(torch.isfinite(torch.tensor(energy)))
         for architecture in ("hole", "semilocal-ac"):
             for mode in ("local", "attf", "density"):
                 if architecture == "hole" and mode == "density":

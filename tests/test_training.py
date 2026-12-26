@@ -57,6 +57,17 @@ class TrainingUtilitiesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_reaction_dataset(broken)
 
+    def test_grids_with_negative_weights_are_accepted(self):
+        """Lebedev rules of PySCF's pruned grids have some; dropping them biases integrals."""
+
+        dataset = self._dataset()
+        dataset["molecules"]["a"]["quadrature_weights"][0] = -0.05
+        validate_reaction_dataset(dataset)
+        for bad in (0.0, float("nan"), float("inf")):
+            dataset["molecules"]["a"]["quadrature_weights"][0] = bad
+            with self.assertRaisesRegex(ValueError, "quadrature weights"):
+                validate_reaction_dataset(dataset)
+
     def test_reaction_prediction_and_training_step_are_finite(self):
         torch.manual_seed(41)
         dataset = self._dataset()

@@ -343,9 +343,13 @@ CATIONS = ("Li+", "Be+", "B+", "C+", "N+", "O+", "F+", "Ne+",
 
 @functools.lru_cache(maxsize=8)
 def _hf_atom_arrays(
-    symbols: tuple[str, ...], basis: str, grid_level: int, density_cutoff: float
+    symbols: tuple[str, ...], basis: str, grid_level: int, density_cutoff: float,
+    axial: bool = False,
 ) -> tuple:
-    r"""UHF densities of atoms on PySCF grids, and their exact exchange.
+    r"""UHF densities of atoms, and their exact exchange.
+
+    On PySCF grids, or with ``axial`` on the points of
+    :func:`attn_dft.reaction_tables.axial_atom_inputs`.
 
     For each atom the UHF solution is followed through internal instabilities
     to a local minimum, and the exchange energy of that determinant is
@@ -366,6 +370,7 @@ def _hf_atom_arrays(
     from pyscf import dft, gto, scf
 
     from .pyscf_interface import pyscf_mgga_grid_inputs
+    from .reaction_tables import axial_atom_inputs
 
     results = []
     for symbol in symbols:
@@ -386,15 +391,19 @@ def _hf_atom_arrays(
         exchange = -0.5 * float(
             np.einsum("ij,ji->", dm[0], k_up) + np.einsum("ij,ji->", dm[1], k_down)
         )
-        grids = dft.gen_grid.Grids(mol)
-        grids.level = grid_level
-        grids.build()
-        inputs = pyscf_mgga_grid_inputs(mol, grids, dm)
-        keep = (inputs["rho_up"] + inputs["rho_down"]) > density_cutoff
-        fields = ("rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down",
-                  "quadrature_weights", "grid_positions")
-        arrays = {key: inputs[key][keep].numpy() for key in fields}
-        arrays["atom_positions"] = mol.atom_coords()
+        if axial:
+            points = axial_atom_inputs(mol, dm, density_cutoff=density_cutoff)
+            arrays = {key: value.numpy() for key, value in points.items()}
+        else:
+            grids = dft.gen_grid.Grids(mol)
+            grids.level = grid_level
+            grids.build()
+            inputs = pyscf_mgga_grid_inputs(mol, grids, dm)
+            keep = (inputs["rho_up"] + inputs["rho_down"]) > density_cutoff
+            fields = ("rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down",
+                      "quadrature_weights", "grid_positions")
+            arrays = {key: inputs[key][keep].numpy() for key in fields}
+            arrays["atom_positions"] = mol.atom_coords()
         results.append((symbol, arrays, exchange, correlation, mol.nelectron, float(mf.e_tot)))
     return tuple(results)
 
@@ -407,6 +416,7 @@ def hf_atom_cases(
     density_cutoff: float = 1.0e-12,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
+    axial: bool = False,
 ) -> tuple["AnalyticConditionCase", ...]:
     r"""Atoms and cations at their UHF densities with exchange and correlation targets.
 
@@ -417,11 +427,14 @@ def hf_atom_cases(
 
     Level 3 grids (about 14 000 points per atom): against level 5, ``E_x`` and
     ``E_c`` of Li, O, Ne, Na and Ar were within 0.07 mEh for a trained model;
-    level 2 was off by up to 1.1 mEh.
+    level 2 was off by up to 1.1 mEh.  With ``axial`` the density is evaluated on about
+    a thousand points instead, using its axis of symmetry; ``grid_level`` is then unused.
+    r2SCAN's and a trained model's ``E_x`` and ``E_c`` of the neutral atoms He-Ar were
+    within 0.021 mEh of level 5 (0.033 for Ar).
     """
 
     try:
-        arrays = _hf_atom_arrays(tuple(symbols), basis, grid_level, density_cutoff)
+        arrays = _hf_atom_arrays(tuple(symbols), basis, grid_level, density_cutoff, axial)
     except ImportError:
         return ()
     device = torch.device(device)

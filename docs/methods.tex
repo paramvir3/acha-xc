@@ -45,8 +45,9 @@ root-mean-square error of $E_{\rm xc}$ for sixteen cations left out of the fit
 from $18.1$ to $9.5$~m$E_h$ at fixed density. The learned terms read a damped
 kinetic energy indicator. Without the damping the fitted functional collapses in
 self-consistent calculations of Li and Be$^+$; with it, all $24$ atoms, ions and
-small molecules tested converge. It has not been trained on molecular
-reference data, and we claim no thermochemical accuracy. Like other semilocal
+small molecules tested converge. In a pilot fit to $730$ accurate atomization energies the
+self-consistent mean absolute error for molecules left out of the fit is $1.10$~kcal/mol,
+against $6.9$ for \rtscan-D3. Independent benchmarks have not been run. Like other semilocal
 functionals it violates the fractional-charge and fractional-spin conditions. The
 appendices describe two earlier architectures and explain why they were replaced.
 \end{abstract}
@@ -675,9 +676,9 @@ potential produces new orbitals and a new density, and the cycle repeats until
 nothing changes. Training must therefore give a functional that is accurate at
 the density it itself generates. Running a full self-consistent calculation for
 every training example at every step, and differentiating through it, would be very
-expensive. Three stages avoid that. Only the first has been run for this
-functional on real reference data. Stages~2 and~3 are implemented, and the whole
-chain is tested on a two-molecule data set.
+expensive. Three stages avoid that. The first two have been run for this
+functional, the second as a pilot. Stage~3 is implemented and tested on a two-molecule
+data set.
 
 \subsection{Stage 1: exact energies of atoms}
 \label{sec:stage1}
@@ -774,38 +775,147 @@ Stage~1 improves atoms. It keeps molecular atomization energies at \rtscan's
 values, errors included, and does not improve them. For that the functional needs
 accurate reaction energies.
 
-\subsection{Stage 2: reaction energies at a fixed density}
+\subsection{Stage 2: reaction energies}
 \label{sec:stage2}
 
-The second stage is ordinary regression. A conventional functional --- B3LYP by
-default, following common practice for machine-learned functionals --- provides
-a density and orbitals for every molecule. Everything except the
-exchange--correlation energy is computed once from that fixed density: the
-kinetic energy, the electron--nucleus attraction, the classical
-electron--electron repulsion and the nuclear repulsion. Their sum is stored as
-$E_{\rm base}$, and the total energy of a molecule is then
-\begin{equation}
-  E_{\rm total} = E_{\rm base} + E_{\rm xc}^\theta[n],
-  \label{eq:total_from_base}
-\end{equation}
-with every parameter $\theta$ confined to the second term. Training is then a
-single forward pass per molecule, with no self-consistent loop anywhere.
+The second stage fits reaction energies from accurate wavefunction calculations. It
+starts from \rtscan, not from a Stage~1 functional, because H$_2$ is among the Stage~1
+references and also in the test set W4-17.
 
-The loss is on \emph{reaction} energies, not total energies. High-accuracy
-wavefunction methods are far more reliable for differences than for absolute
-energies, so fitting total energies would partly fit the reference method's own
-error. The objective and its
-inverse-magnitude-weighted variant follow the form used by
-Skala~\cite{Skala2025}.
+\emph{Energies.} Let $n_M$ be \rtscan's self-consistent density of system $M$, here in
+def2-QZVP. The energy is
+\begin{equation}
+  E_M(\theta)=E_M^{\text{\rtscan}}+E_M^{\rm D3}+\delta E_M(\theta)-\Delta_M(\theta),
+  \label{eq:stage2_energy}
+\end{equation}
+where $\delta E_M$ is the learned part of the energy on $n_M$, and $E_M^{\rm D3}$ the
+D3(BJ) dispersion energy~\cite{Grimme2011} with \rtscan's
+parameters~\cite{Ehlert2021}. $\Delta_M\ge0$ is what the functional gains by finding its
+own density. Only the last two terms depend on the parameters, and both can be tabulated
+once per system.
+
+\emph{A closed-shell molecule as a table.} Without spin polarization a meta-GGA reads
+three numbers per point, $x=(r_s,s,\alpha)$, and its difference from \rtscan{} is
+$n^{4/3}g_\theta(x)$. With local cubic polynomials $L_a$ on a fixed mesh $x_a$ of
+$28\times32\times32$ nodes in $\ln r_s$, $s/(1+s)$ and $\alpha/(1+\alpha)$,
+\begin{equation}
+  \delta E_M(\theta)=\sum_aW_{Ma}\,g_\theta(x_a),\quad
+  W_{Ma}=\sum_iw_i\,n_i^{4/3}L_a(x_i),
+  \label{eq:descriptor_table}
+\end{equation}
+where $i$ runs over the grid points of the molecule. A step of the fit then evaluates the
+network on the nodes, whatever the number of molecules. Open-shell atoms depend on seven
+variables. They keep their grid points, about a thousand after averaging around the axis
+of symmetry.
+
+\emph{The gain of self-consistency.} The learned potential $\delta v_\theta$ pulls on the
+occupied orbitals $i$ of the \rtscan{} calculation with
+$F_{ai}=\langle a|\delta v_\theta|i\rangle$. \rtscan's own pull vanishes on its
+self-consistent density. Rotating the occupied orbitals into the empty ones $a$ by
+$\kappa_{ai}$ changes the energy, to second order, by
+\begin{equation}
+  2\sum_{\sigma ai}F_{ai}\kappa_{ai}+\sum_{\sigma ai}(\varepsilon_a-\varepsilon_i)\kappa_{ai}^2
+  +\tfrac12\,\delta D\,K\,\delta D,
+  \label{eq:rotation_energy}
+\end{equation}
+with the change $\delta D$ of the density matrix and \rtscan's Coulomb and
+exchange--correlation kernel $K$. The minimum is a quadratic form in $F$. Since $F$ is
+linear in $g_\theta$,
+\begin{equation}
+  \Delta_M(\theta)=\abs{R_M\,g_\theta}^2 ,
+  \label{eq:response_table}
+\end{equation}
+with a matrix $R_M$ that is computed once. We keep the $48$ rotations that $96$ random
+networks of the same form excite most. DM21~\cite{DM21} used a related estimate, the energy
+change of one self-consistency step, as a penalty in its training. Here the gain is part of
+the energy that is fitted. For $730$ molecules left out of the
+fit it agrees with self-consistent calculations to $0.30$~kcal/mol on average and $1.9$ at
+most.
+
+\emph{Fast ripples.} Section~\ref{sec:stability} concerns the sign of $1+v_\tau^\sigma$.
+That is one part of a more general condition. Let every occupied orbital change by a ripple
+$\delta\psi_i=(c_i/k)\sin(k\,\hat{\mathbf q}\cdot\rr)$. As $k\to\infty$ the density stays
+as it is, but its gradient and $\tau$ change, and the energy changes by
+\begin{equation}
+  \begin{gathered}
+  \tfrac12\int\cos^2(k\,\hat{\mathbf q}\cdot\rr)\;c^{\sf T}\mathcal K\,c\,\dd\rr,\\
+  \mathcal K=\operatorname{diag}(1+v_\tau^\sigma)+L^{\sf T}HL ,
+  \end{gathered}
+  \label{eq:ripple}
+\end{equation}
+where $H$ holds the second derivatives of $e_{\rm xc}$ with respect to $\nabla n_\sigma$
+and $\tau_\sigma$ and $L$ the changes of these variables. If the lowest eigenvalue of
+$\mathcal K$ is negative anywhere, ever faster ripples lower the energy and there is no
+minimum; in a finite basis the energy falls as the basis grows. For two electrons and a
+gradient functional, positivity is what Anantharaman and Canc\`es assume to prove that a
+minimum exists~\cite{Anantharaman2009}. The first fits violated it. The energies
+of Li$^-$ and Be then changed by up to $1$ and $4$~kcal/mol from one basis to the next.
+The fit now carries a wall,
+\begin{equation}
+  \begin{gathered}
+  L_{\rm wall}=\frac wN\sum_{i=1}^N\sum_k\max\big(0,\,l_i-\lambda_k(x_i)\big)^2,\\
+  l_i=\min\big(\tfrac12,\,\lambda_{\min}^{\text{\rtscan}}(x_i)\big),
+  \end{gathered}
+  \label{eq:stability_wall}
+\end{equation}
+over the eigenvalues $\lambda_k$ of $\mathcal K$ at $9000$ model densities.
+
+\emph{Objective.} With the errors $r_R$ of the reaction energies in kcal/mol,
+\begin{equation}
+  \begin{gathered}
+  L=\frac{\sum_R\omega_Rr_R^2}{\sum_R\omega_R}+L_{\rm ref}+L_{\rm wall}
+  +\lambda\abs{\theta-\theta_0}^2,\\
+  \omega_R=\frac1{1\,\text{m}E_h+\abs{\Delta E_R^{\rm ref}}},
+  \end{gathered}
+  \label{eq:stage2_loss}
+\end{equation}
+where $L_{\rm ref}$ is Eq.~\eqref{eq:reference_loss} for the atoms He--Ar and $\theta_0$ is
+\rtscan. The network has $802$ parameters, so every step solves the full normal equations
+(Levenberg--Marquardt with geodesic acceleration~\cite{Transtrum2012}).
+
+\emph{Pilot.} We fitted the $730$ atomization energies of the validation file of
+MSR-ACC/TAE25~\cite{MSRACC2025}: neutral closed-shell molecules with two to five
+non-hydrogen atoms, $479$ of them with Li, Be, Na, Mg or Al. In five-fold cross-validation
+every molecule is predicted by a functional fitted without it and without its isomers.
+Table~\ref{tab:stage2} gives the self-consistent errors. One constant per element removes
+much of an atomization error without improving any reaction between molecules; the second
+column is what remains after it. The largest error, $11.3$~kcal/mol, belongs to
+CH$_4$NNaSi, whose orbital gap is $0.07$~eV. The penalty $\lambda=0.003$ was chosen from
+self-consistent errors on $180$ of the molecules; $0.001$ and $0.01$ give $1.06$ and $1.04$
+there instead of $1.01$.
+
+A kernel estimate of the best smooth function of $(r_s,s,\alpha)$, on fixed densities and
+without the stability wall, reaches $0.81$~kcal/mol. It falls from $0.90$ to $0.82$ between
+$400$ and $584$ molecules, so more data should help. This is cross-validation inside one
+data set. The other functionals in the table were not fitted to it, so the table is not a
+ranking, and W4-17 and GMTKN55 have not been run.
+
+\begin{table}[tb]
+\caption{\label{tab:stage2}Mean absolute errors for $730$ molecules of
+MSR-ACC/TAE25 in def2-QZVP, kcal/mol. Beyond atoms: after one constant per element.
+Isomers: $79$ energy differences. This work is cross-validated; the other energies are
+published with the data.}
+\begin{ruledtabular}
+\begin{tabular}{lrrr}
+ & all & beyond atoms & isomers \\
+\hline
+this work             & $1.10$  & $1.11$ & $1.61$ \\
+\rtscan-D3            & $7.17$  & $2.03$ & $2.23$ \\
+B97M-V                & $10.32$ & $2.46$ & $2.64$ \\
+B3LYP-D3              & $4.50$  & $1.80$ & $2.51$ \\
+M06-2X                & $3.81$  & $1.71$ & $2.60$ \\
+$\omega$B97X-V        & $5.26$  & $2.01$ & $2.06$ \\
+$\omega$B97X-2        & $2.46$  & $1.01$ & $1.24$ \\
+revDSD-PBEP86-D3      & $4.47$  & $0.80$ & $0.97$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
 
 \subsection{Stage 3: the model's own densities}
 \label{sec:stage3}
 
-Stage 2 never asks the model to produce a good density. A functional can be
-accurate at a B3LYP density while being poor inside its own self-consistent
-loop, with an error in the energy quietly cancelling an error in the density.
-The third stage closes that gap by training on self-consistent densities the
-model generates itself.
+Stage~2 includes self-consistency to second order only, and it does not ask for a good
+density. The third stage trains on self-consistent densities the model generates itself.
 
 The reason this is affordable is worth spelling out. Write the converged energy
 as $E(\theta)=E[n_\theta;\theta]$, where $n_\theta$ is the self-consistent
@@ -883,7 +993,7 @@ to level~7, $E_{\rm xc}$ of benzene changes by $0.01$ to $0.05$~m$E_h$ for three
 random parameter sets and by $0.04$ for \rtscan. For H$_2$O the changes are at most
 $0.005$ and $0.002$~m$E_h$.
 
-\emph{Tests.} The suite has $267$ tests. Those of the exact conditions use random
+\emph{Tests.} The suite has $339$ tests. Those of the exact conditions use random
 parameters, and one runs dataset construction, all three stages and evaluation end
 to end.
 
@@ -923,18 +1033,19 @@ the difference should shrink; we have not measured this.
 \section{Limitations}
 \label{sec:limitations}
 
-\emph{Evidence.} The functional has been fitted to atoms, H$^-$ and H$_2$. No
-thermochemical benchmark has been run with trained parameters, and no parameters
-are released. A credible evaluation needs Stage~2 on accurate reaction energies
-such as MSR-ACC/TAE25~\cite{MSRACC2025}, held-out test sets such as
-GMTKN55~\cite{GMTKN55}, and self-consistent comparison with \rtscan, B97M-V and
+\emph{Evidence.} The functional has been fitted to atoms, H$^-$, H$_2$ and, in a pilot,
+$730$ small closed-shell molecules, with errors from cross-validation only. No independent
+benchmark has been run with trained parameters, and no parameters are released. A credible
+evaluation needs a fit to more and more varied reactions, held-out test sets such as W4-17
+and GMTKN55~\cite{GMTKN55}, and self-consistent comparison with \rtscan, B97M-V and
 Skala.
 
 \emph{Self-consistent stability.} Section~\ref{sec:stability} bounds the learned
 potential but does not guarantee convergence. The trained functionals converge for every
 system tested; parameters far from them need not. With unit noise on every weight,
 twenty times the change of Stage~1, $v_\tau^\sigma$ reaches $-8$ in LiH and $34$ of $144$
-runs fail. Later stages will move the parameters further than Stage~1 did, so the lowest
+runs fail. The pilot of Stage~2 converges for all $24$ test systems and all $730$ molecules. Later
+fits may move the parameters further, so the lowest
 $v_\tau^\sigma$ and the convergence of these systems should be checked after each of them
 (\texttt{experiments/check\_bounded\_mgga.py --scf}).
 
@@ -951,8 +1062,8 @@ the pointwise Lieb--Oxford cap and the strong-coupling floor are stronger than t
 theorems behind them. The Lieb--Oxford cap excludes the exact $-n/2r$ tail
 of the exchange energy density.
 
-\emph{Dispersion} is not included. D4 or VV10 can be added, but their parameters
-would have to be refitted to the trained functional.
+\emph{Dispersion} is not part of the functional. Stage~2 adds D3(BJ) with \rtscan's
+parameters, which are not refitted. No noncovalent interaction has been fitted or tested.
 
 \appendix
 
@@ -3609,6 +3720,12 @@ J.~W. Furness and J. Sun, Phys. Rev. B \textbf{99}, 041119(R) (2019).
 \bibitem{TPSS2003} J.~Tao, J.~P. Perdew, V.~N. Staroverov and G.~E. Scuseria,
   Phys. Rev. Lett. \textbf{91}, 146401 (2003).
 
+\bibitem{Grimme2011} S.~Grimme, S.~Ehrlich, and L.~Goerigk,
+  J. Comput. Chem. \textbf{32}, 1456 (2011).
+\bibitem{Anantharaman2009} A.~Anantharaman and E.~Canc\`es,
+  Ann. Inst. H. Poincar\'e C \textbf{26}, 2425 (2009), arXiv:0809.5139.
+\bibitem{Transtrum2012} M.~K.~Transtrum and J.~P.~Sethna,
+  arXiv:1201.5885 (2012).
 \end{thebibliography}
 
 \end{document}

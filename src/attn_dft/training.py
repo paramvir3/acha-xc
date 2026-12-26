@@ -59,8 +59,11 @@ def validate_reaction_dataset(dataset: dict[str, Any]) -> None:
         for field in ("grad_rho_up", "grad_rho_down", "grid_positions"):
             if record[field].shape != (n_grid, 3):
                 raise ValueError(f"molecule {mol_id!r} field {field!r} must have shape [N, 3]")
-        if torch.any(record["quadrature_weights"] <= 0.0):
-            raise ValueError(f"molecule {mol_id!r} has non-positive quadrature weights")
+        # Negative weights belong to the quadrature: PySCF's pruned grids have a few
+        # per cent of them at levels 0, 2 and 3.
+        weights = record["quadrature_weights"]
+        if not bool((torch.isfinite(weights) & (weights != 0.0)).all()):
+            raise ValueError(f"molecule {mol_id!r} has zero or non-finite quadrature weights")
     molecule_ids = set(dataset["molecules"])
     for index, reaction in enumerate(dataset["reactions"]):
         if "stoich" not in reaction or not isinstance(reaction["stoich"], dict):

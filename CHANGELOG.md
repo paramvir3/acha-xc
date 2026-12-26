@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Stage 2: fitting reaction energies
+- First fit of `bounded-mgga` to near-exact reaction energies: 730 atomization energies
+  of MSR-ACC/TAE25's validation file ([results, equations and checks](docs/stage2_reaction_energies.md)).
+  On left-out molecules the self-consistent mean absolute error is 1.10 kcal/mol,
+  against 6.91 for r2SCAN-D3; after one constant per element 1.11 against 2.04; between
+  isomers 1.61 against 2.23.  W4-17 and GMTKN55 have not been run.
+- `scripts/build_reaction_tables.py`, `scripts/fit_reactions.py` and
+  `scripts/evaluate_reactions.py`: tables of every system, the fit with cross-validation,
+  and self-consistent errors of left-out reactions.
+- `attn_dft.response`: what a functional gains by finding its own density, to second
+  order, as one table per system.  The fit adds it to the energies on r2SCAN's densities.
+  Without it the fit prefers functionals whose errors are small on fixed densities and
+  twice as large once self-consistent.
+- `attn_dft.stability`: whether fast oscillations of the orbitals lower the energy of a
+  meta-GGA, so that it has no minimum.  The first fits did this: small errors on fixed
+  densities, and self-consistent energies that kept falling with the basis.  The fit now
+  carries a wall against it, and `experiments/check_bounded_mgga.py --scf` prints the
+  electrons concerned and the energy gained by self-consistency.
+- `attn_dft.descriptor_mesh`, `attn_dft.reaction_tables`: a closed-shell molecule
+  becomes weights on a fixed mesh in `(r_s, s, α)`, about 100 kB, within 0.13 kcal/mol
+  of the direct evaluation.  Free atoms are kept on about a thousand points around their
+  symmetry axis.  D3(BJ) dispersion energies are added with r2SCAN's parameters
+  (`pip install dftd3`).
+- `attn_dft.reaction_fit`: Levenberg-Marquardt with geodesic acceleration on all 802
+  parameters, one-sided terms, and an estimate of how well a smooth meta-GGA correction
+  of any form predicts left-out reactions.
+- Test with TPSS atomization energies of 69 molecules as references: molecules left out
+  of the fit are predicted to 0.3 kcal/mol, against 4.2 for r2SCAN.
+- Fixed: `validate_reaction_dataset` refused grids with negative weights, which
+  PySCF's pruned grids have at levels 0, 2 and 3.
+- `scripts/train_acha.py --architecture bounded-mgga`.
+
 ### Phase A: r2SCAN-anchored production functional
 - New default architecture `bounded-mgga` (`attn_dft.bounded_mgga.BoundedMetaGGA`).
   Untrained it is r2SCAN: within 3e-14 Eh of libxc on H₂O, N₂, CO, OH, O₂ and

@@ -8,8 +8,10 @@
 6. where r2SCAN itself lies below the strong-coupling floor.
 
 With --scf it prints instead, for each model and each of 24 atoms, ions and small
-molecules, the lowest v_tau at the r2SCAN density next to r2SCAN's own, whether the
-self-consistent calculation converges, and its energy in float32 against float64.
+molecules, the lowest v_tau at the r2SCAN density next to r2SCAN's own, the electrons
+where rapid oscillations of the orbitals lower the energy (attn_dft.stability), whether
+the self-consistent calculation converges, how much that lowers the energy below its value
+at the r2SCAN density (kcal/mol), and its energy in float32 against float64.
 One to two minutes per model.  --noise SIZE runs three random parameter sets instead,
 with noise N(0, SIZE) on every weight.
 
@@ -32,10 +34,12 @@ from scipy.optimize import brentq
 
 from attn_dft.bounded_mgga import LIEB_OXFORD_PER_SPIN, BoundedMetaGGA, bathtub_upper_bound
 from attn_dft.checkpoints import build_model, load_model
+from attn_dft.constants import HARTREE_TO_KCAL_PER_MOL
 from attn_dft.energy import spin_lda_xc_energy_density
 from attn_dft.pyscf_interface import make_acha_uks, pyscf_mgga_grid_inputs
 from attn_dft.radial_hole import semilocal_invariants
 from attn_dft.sce import sce_energy_density
+from attn_dft.stability import stability_margin
 from attn_dft.stages import (
     hydrogenic_one_electron_density,
     two_electron_singlet_density,
@@ -272,6 +276,11 @@ def lowest_v_tau(model, inp):
     return float(v_tau[torch.stack((inp["rho_up"], inp["rho_down"])) > 1e-9].min())
 
 
+def unstable_electrons(model, inp):
+    electrons = inp["quadrature_weights"] * (inp["rho_up"] + inp["rho_down"])
+    return float(electrons[stability_margin(model, inp) < 0.0].sum())
+
+
 def self_consistent(model, base, basis):
     """Self-consistent runs of one model.
 
@@ -289,16 +298,21 @@ def self_consistent(model, base, basis):
         inp.pop("ao")
         energies = []
         line = f"  {name:4s} lowest v_tau {lowest_v_tau(model, inp):6.2f}, r2SCAN's {lowest_v_tau(base, inp):6.2f}"
+        unstable = [unstable_electrons(m, {k: inp[k] for k in KEYS}) for m in (model, base)]
+        line += " | unstable electrons {:.0e}, r2SCAN's {:.0e}".format(*unstable)
         for dtype in (torch.float64, torch.float32):
             cycles = []
             mf = make_acha_uks(mol, copy.deepcopy(model).to(dtype), grid_level=3)
             mf.callback = lambda _: cycles.append(1)
+            fixed = mf.energy_tot(reference.make_rdm1())
             try:
                 energies.append(mf.kernel())
                 done = mf.converged
             except (np.linalg.LinAlgError, ValueError):    # a collapse can overflow
                 done = False
             line += f" | {str(dtype)[6:]}: " + (f"{len(cycles):2d} cycles" if done else "no convergence")
+            if done and dtype == torch.float64:
+                line += f", relaxation {HARTREE_TO_KCAL_PER_MOL * (energies[0] - fixed):+.2f} kcal/mol"
             if not done:
                 break
         if len(energies) == 2 and done:

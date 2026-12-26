@@ -5,9 +5,9 @@ Untrained, it is r²SCAN. Training can move it away from r²SCAN only within
 fixed bounds, so the uniform-gas limit, the gradient coefficients and the other
 conditions listed below hold for any network parameters.
 
-> **Status: research code.** No trained parameters are released and no
-> benchmark accuracy is claimed. Only atoms have been fitted so far; molecules
-> stay at r²SCAN's level.
+> **Status: research code.** No trained parameters are released. A pilot fit to 730
+> atomization energies works well on molecules left out of it (see below). The
+> independent benchmarks W4-17 and GMTKN55 have not been run.
 
 ## How it works
 
@@ -39,7 +39,7 @@ to reproduce it. What differs here, and all derivations, are in
 
 ```bash
 python -m pip install -e ".[pyscf]"      # PySCF needed for SCF and datasets
-python -m unittest discover -s tests     # 267 tests, just over a minute on a laptop CPU
+python -m unittest discover -s tests     # 339 tests, about three minutes on a laptop CPU
 ```
 
 ## What is imposed
@@ -57,6 +57,7 @@ Checked with random parameters, not only at initialization, by
 | `F_σ > 0`, `e_c ≤ 0`, finite `E_c` at high density | for any parameters |
 | wall `U(s)`, local Lieb–Oxford on exchange, strong-coupling floor | **model constraints**, not theorems |
 | `T_c ≥ 0` | **not imposed**; holds for r²SCAN and the trained models on ten test densities |
+| no energy gain from fast ripples of the orbitals ([`attn_dft.stability`](src/attn_dft/stability.py)) | **not imposed**; the Stage 2 fit penalizes violations |
 | fractional charge and fractional spin | **not satisfied** (H atom: up to 46 and 50 mEh) |
 
 ## Results so far
@@ -70,9 +71,23 @@ Stage 1 fits the exchange and correlation energies of atoms. Mean over three see
 | mean change of atomization energy, held-out H₂O, N₂, C₂H₂ | 0 | 1.4 kcal/mol |
 
 These are errors on fixed densities. Stage 1 holds atomization energies near
-r²SCAN's; it does not improve them. That needs accurate reaction energies
-(Stage 2). Equations and full results:
+r²SCAN's; it does not improve them. Equations and full results:
 [`docs/stage1_reference_energies.md`](docs/stage1_reference_energies.md).
+
+Stage 2 fits reaction energies. A pilot used the near-exact atomization energies of 730
+small closed-shell molecules ([MSR-ACC/TAE25](https://arxiv.org/abs/2506.14492),
+validation file). Every molecule is predicted by a functional fitted without it and without
+its isomers. Mean absolute errors in kcal/mol, self-consistent in def2-QZVP, D3(BJ) included:
+
+| | r²SCAN | after Stage 2 |
+| --- | --- | --- |
+| atomization energy | 6.91 | 1.10 |
+| what remains after one constant per element | 2.04 | 1.11 |
+| energy differences between isomers | 2.23 | 1.61 |
+
+This is cross-validation inside one data set, not a benchmark. Equations, checks and
+other functionals on the same molecules:
+[`docs/stage2_reaction_energies.md`](docs/stage2_reaction_energies.md).
 
 ## Usage
 
@@ -112,11 +127,26 @@ PYTHONPATH=src python scripts/pretrain_exact_conditions.py --output stage1.pt \
   --epochs 300 --seed 0 --case-cache stage1_cases.pt
 ```
 
-Stages 2 and 3 train on reaction energies. Datasets hold frozen-density records
-(`base_energy` plus grid quantities, so `E_total = E_base + E_xc[n; θ]`) and
-reactions with reference energies. Build them from
-[MSR-ACC/TAE25](https://arxiv.org/abs/2506.14492) (CDLA-Permissive-2.0;
-downloaded on demand, not redistributed):
+Stage 2 reduces every system once to a table of about 300 kB: r²SCAN's energy and
+density, and what another functional gains by finding its own density, to second order.
+A fit to all of them then takes minutes. The reference energies are
+[MSR-ACC/TAE25](https://arxiv.org/abs/2506.14492) (CDLA-Permissive-2.0; downloaded on
+demand, not redistributed). The dispersion energies need `pip install dftd3`:
+
+```bash
+D=work/tae25
+PYTHONPATH=src python scripts/download_tae25.py --split valid --output-dir $D
+PYTHONPATH=src python scripts/build_reaction_tables.py \
+  --molecules $D/msr-acc_tae25_valid.zip --work-dir $D/tables --output $D/valid.pt
+PYTHONPATH=src python scripts/fit_reactions.py --dataset $D/valid.pt \
+  --atom-cache $D/atoms.pt --output stage2.pt
+PYTHONPATH=src python scripts/evaluate_reactions.py --checkpoint stage2.pt --left-out \
+  --dataset $D/valid.pt --tables $D/tables --output errors.pt     # self-consistent errors
+```
+
+Open-shell molecules, the older architectures and self-consistent training
+(Stage 3) use full grid records instead (`base_energy` plus grid quantities, so
+`E_total = E_base + E_xc[n; θ]`):
 
 ```bash
 PYTHONPATH=src python scripts/download_tae25.py --output-dir work/tae25
@@ -126,9 +156,9 @@ PYTHONPATH=src python scripts/build_pyscf_frozen_density_dataset.py \
   --index work/tae25/train_index.jsonl --output work/tae25/acha_tae25_train.pt
 ```
 
-Then train, and evaluate on a held-out test set. Both stages take the
+Then train, and evaluate on a held-out test set. Both scripts take the
 architecture from `--init-checkpoint`; without one, `train_acha.py` starts the
-older `semilocal-ac`.
+older `semilocal-ac` unless told `--architecture bounded-mgga`.
 
 ```bash
 PYTHONPATH=src python scripts/train_acha.py --dataset train.pt --validation-dataset valid.pt \
@@ -162,10 +192,12 @@ were replaced.
   `experiments/check_bounded_mgga.py --scf --checkpoint ...`.
 - Better total energies of atoms do not mean better differences. Some atoms get
   worse (Li from −1.3 to −7.9 mEh), and ionization energies hardly change.
-- Not trained on molecules, and no thermochemical benchmark has been run.
+- The molecular fit is a pilot on 730 small closed-shell molecules. W4-17, GMTKN55,
+  barriers and noncovalent interactions are untested.
 - Semilocal, so delocalization error and static correlation remain. Expect
   barrier heights and charge transfer at about r²SCAN's level.
-- No dispersion; add D4 or VV10, refitted to the trained functional.
+- No dispersion of its own. The Stage 2 fit adds D3(BJ) with r²SCAN's parameters; use the
+  same with its functionals.
 - Exchange of single-orbital densities is fixed at r²SCAN's, which is off by
   2 to 7 mEh for He, H⁻ and H₂.
 - No `−n/2r` tail in the exchange energy density.

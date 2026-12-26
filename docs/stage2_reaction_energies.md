@@ -1,0 +1,234 @@
+# Stage 2: reaction energies
+
+Stage 1 fits atoms and holds atomization energies at r²SCAN's. Stage 2 fits reaction
+energies. This page gives the equations, the results of the first fit to near-exact
+reference data, and the checks behind them.
+
+**Result.** On molecules left out of the fit the mean absolute error of the atomization
+energy falls from 6.91 kcal/mol (r²SCAN-D3) to 1.10, self-consistent, in cross-validation on
+730 molecules. After one constant per element it falls from 2.04 to 1.11, and for energy
+differences between isomers from 2.23 to 1.61. 58 % of the molecules are within 1 kcal/mol
+and 84 % within 2. The largest error is 11.3, for CH₄NNaSi, whose orbital gap is 0.07 eV.
+
+**What this does not show.** All of it is cross-validation inside one data set of small
+closed-shell molecules. W4-17 and GMTKN55, the independent tests, have not been run.
+Barriers and noncovalent interactions are not in the data.
+
+## Equations
+
+For a system `M` with r²SCAN's self-consistent density `n_M`,
+
+    E_M(θ) = E_M^r2SCAN + E_M^D3 + δE_M(θ) − Δ_M(θ)
+    δE_M(θ) = ∫ [e_xc^θ − e_xc^r2SCAN](n_M) d³r
+
+`E^D3` is the D3(BJ) dispersion energy with r²SCAN's parameters. `Δ_M ≥ 0` is what the
+functional gains by finding its own density, to second order. Only `δE_M` and `Δ_M` depend
+on the parameters. The large part is computed once in a large basis.
+
+**Closed shells.** Without spin polarization a meta-GGA reads three numbers per point,
+`x = (r_s, s, α)`, and its difference from r²SCAN is `n^{4/3} g_θ(x)`. A molecule is
+therefore a set of weights on a fixed mesh of 28 × 32 × 32 nodes,
+
+    δE_M(θ) = Σ_a W_Ma g_θ(x_a),   W_Ma = Σ_i w_i n_i^{4/3} L_a(x_i)
+
+with local cubic polynomials `L_a`. The weights are computed once. A step of the fit then
+evaluates the network on the mesh nodes, whatever the number of molecules.
+
+**The gain of self-consistency** is, to second order, a table as well,
+
+    Δ_M(θ) = |R_M g_θ|²
+
+The learned potential `δv_θ` pulls on the occupied orbitals `i` with `F_ai = ⟨a|δv_θ|i⟩`.
+Turning them into the empty orbitals `a` by `κ_ai` changes the energy by
+
+    2 Σ F_ai κ_ai + Σ (ε_a − ε_i) κ_ai² + ½ δD K δD        (sum over both spins)
+
+with r²SCAN's orbital energies `ε` and `K` its Coulomb and exchange-correlation kernel.
+`F` is linear in `g_θ`, so the minimum is a quadratic form in `g_θ`. A table keeps the 48
+rotations that matter most for 96 random networks of this form
+([`attn_dft.response`](../src/attn_dft/response.py)). DM21 used a related estimate, the
+energy change of one self-consistency step, as a penalty in its training
+([Kirkpatrick et al.](https://doi.org/10.1126/science.abj6511)). Here the gain is part of the
+energy that is fitted.
+
+**Atoms.** Open shells depend on seven variables, so free atoms keep their grid points.
+Their density has an axis of symmetry, which leaves two dimensions and about a thousand
+points. The cubic grid of a self-consistent calculation adds a faint ripple around that
+axis; averaging the density over four directions removes it.
+
+**Objective.** With reaction errors `r_R` in kcal/mol,
+
+    L(θ) = Σ_R ω_R r_R² / Σ_R ω_R + L_atoms(θ) + L_wall(θ) + λ |θ − θ_0|²,   ω_R = 1 / (1 mEh + |ΔE_R^ref|)
+
+- `L_atoms` is the Stage 1 loss on the exact exchange and correlation energies of the atoms
+  He–Ar. Atomization energies fix only differences: in the test with known references
+  below, single molecules moved by up to 494 kcal/mol without this term.
+- `L_wall` keeps the functional stable (next section).
+- `θ_0` is the start, r²SCAN.
+
+The functional has 802 parameters, so each step solves the full normal equations
+(Levenberg–Marquardt with geodesic acceleration, [arXiv:1201.5885](https://arxiv.org/abs/1201.5885)).
+
+## Two conditions for self-consistent use
+
+A small error on fixed densities is not enough. The first fits had one, and failed in two
+ways once they had to find their own densities.
+
+**Stability.** Add a fast ripple to each occupied orbital, `δψ_i = (c_i/k) sin(k q·r)`. For
+large `k` the density does not change, but its gradient and `τ` do, and the energy density
+changes by `½ cos²(k q·r) cᵀKc`. `K` holds first and second derivatives of `e_xc`
+([`attn_dft.stability`](../src/attn_dft/stability.py) gives the formula); without exchange
+and correlation it is 1. Where its lowest eigenvalue, the *margin*, is negative, ripples
+lower the energy. There is then no minimum, and energies keep falling as the basis grows.
+The condition `1 + v_τ > 0` on the kinetic energy operator is only part of it. For two
+electrons and a gradient functional the rest is what Anantharaman and Cancès assume, their
+Eqs. (33) and (34), to prove that a minimum exists ([arXiv:0809.5139](https://arxiv.org/abs/0809.5139)).
+
+Energy gained by self-consistency, starting from r²SCAN's density, in ever larger atomic
+basis sets (42 to 101 functions), kcal/mol:
+
+| | Li⁻ | Be |
+| --- | --- | --- |
+| final fit, with the wall | −0.14, −0.20, −0.21, −0.30, −0.30 | −0.10, −0.25, −0.44, −0.47, −0.48 |
+| early fit without it | −1.40, −1.91, −1.22, −1.84, −1.76 | up to −3.63, not settling |
+| TPSS, for comparison | −0.20 to −0.33 | −0.18 to −0.37 |
+| M06-L, for comparison | −3.6 to −5.5 | −1.0 to −3.4 |
+
+M06-L has regions of negative margin in Li₂, LiH and H₂O; its slow convergence with the
+basis is known ([arXiv:2208.06482](https://arxiv.org/abs/2208.06482)). The fit therefore
+carries a wall,
+
+    L_wall(θ) = (w/N) Σ_i Σ_k max(0, l_i − λ_k(x_i))²,   l_i = min(0.5, r²SCAN's own margin)
+
+over 9,000 model densities `x_i`, closed-shell and polarized, and all eigenvalues `λ_k`.
+r²SCAN, the start, costs nothing. In a test on one split the wall costs 0.15 kcal/mol on
+fixed densities and halves the relaxation described next.
+
+**Relaxation.** The functional's own density differs from r²SCAN's, which lowers the energy
+by a term of second order in the difference of the potentials. A rough functional can fit
+energies on fixed densities well and still move the density a lot. Two fits without `Δ_M`,
+errors of the same 180 left-out molecules in kcal/mol:
+
+| `λ` | on r²SCAN's densities | self-consistent | gain of the free atoms, mean and largest |
+| --- | --- | --- | --- |
+| 0.003 | 0.99 | 2.12 | 2.1, 6.6 (P) |
+| 0.01 | 1.05 | 1.20 | 0.9, 1.9 (Al) |
+
+Errors on fixed densities would have chosen the worse functional. With `Δ_M` in the fit, again for these 180 molecules:
+
+| `λ` | predicted with `Δ_M` | self-consistent |
+| --- | --- | --- |
+| 0.001 | 0.95 | 1.06 |
+| 0.003 | 0.96 | 1.01 |
+| 0.01 | 1.03 | 1.04 |
+
+The fits now agree with the calculation to 0.2 (`λ = 0.01`), 0.3 and 0.7 (`λ = 0.001`) on
+average per molecule. `λ = 0.003` is used below. The three differ too little for the choice
+on these molecules to matter.
+
+**Checks of the final fit.** All 24 atoms, ions and small molecules of
+`check_bounded_mgga.py --scf` converge in def2-SVP in double and single precision. The
+margin is negative where r²SCAN's is, and for 0.002 electrons in the tail of Mg⁺. In the O
+atom, whose open shell turns freely, the two precisions end 0.07 kcal/mol apart, elsewhere
+at most 0.01. In def2-QZVP all 730 molecules converge; CH₄NNaSi needs shifted empty orbitals.
+
+## Reference data
+
+- **Fitted here:** the validation file of [MSR-ACC/TAE25](https://arxiv.org/abs/2506.14492)
+  ([Zenodo](https://zenodo.org/records/17629321), CDLA-Permissive-2.0): atomization
+  energies of 730 neutral closed-shell molecules with two to five non-hydrogen atoms, by
+  all-electron W1-F12 coupled cluster. 479 of them contain Li, Be, Na, Mg or Al. The
+  training file with about 73,000 molecules has not been used.
+- **For testing only, never fitted:** W4-17 and GMTKN55. The TAE25 files leave out their
+  molecules.
+- H₂ is among the Stage 1 references and also in W4-17. Stage 2 therefore uses the atoms
+  alone and starts from r²SCAN, not from a Stage 1 checkpoint.
+
+## Results
+
+Cross-validation in five parts: every molecule is predicted by a functional fitted without
+it and without its isomers. Mean absolute errors in kcal/mol, all functionals
+self-consistent in def2-QZVP. "Beyond atoms" is what remains when every element may shift by
+a constant. Such shifts repair much of an atomization energy without improving any reaction
+between molecules. "Isomers" are the 79 energy differences between isomers in the data,
+where the atoms cancel exactly.
+
+| Functional | all | with Li, Be, Na, Mg or Al | others | beyond atoms | isomers |
+| --- | --- | --- | --- | --- | --- |
+| **this fit** | **1.10** | **1.00** | **1.28** | **1.11** | **1.61** |
+| r²SCAN-D3 | 7.17 | 7.43 | 6.67 | 2.03 | 2.23 |
+| B97M-V | 10.32 | 10.33 | 10.30 | 2.46 | 2.64 |
+| B3LYP-D3 | 4.50 | 4.60 | 4.31 | 1.80 | 2.51 |
+| M06-2X | 3.81 | 3.85 | 3.73 | 1.71 | 2.60 |
+| ωB97X-V | 5.26 | 4.98 | 5.80 | 2.01 | 2.06 |
+| ωB97X-2 | 2.46 | 2.28 | 2.81 | 1.01 | 1.24 |
+| revDSD-PBEP86-D3 | 4.47 | 4.38 | 4.63 | 0.80 | 0.97 |
+
+The other functionals' energies are published with the data set. They were not fitted to
+it, so this is not a fair ranking; it shows how hard these molecules are. ωB97X-2 and
+revDSD-PBEP86 are double hybrids and far more expensive.
+
+**What limits the fit.** The same left-out molecules, energies on r²SCAN's densities:
+
+| | mean absolute error |
+| --- | --- |
+| one constant per element, nothing else | 2.06 |
+| this functional's form, best smooth correction | 0.85 |
+| any smooth function of `(r_s, s, α)` | 0.81 |
+| fit without the gain, `λ = 0.001`, without the stability wall | 0.93 |
+| fit without the gain, `λ = 0.01`, with the wall | 1.15 |
+| this fit, `λ = 0.003`, gain included | 1.05 |
+
+The second and third line are kernel estimates, not functionals; the fit script prints the
+third. The form of the functional costs little. Stability and smoothness cost 0.2 to 0.3.
+The rest is information a semilocal functional does not have, and data. The third line keeps falling with more molecules: with 50, 100, 200,
+400 and 584 molecules it is 2.20, 1.47, 1.10, 0.90 and 0.82.
+
+## Accuracy of the approximations
+
+In kcal/mol of atomization energy unless noted.
+
+| Approximation | Compared with | Largest deviation |
+| --- | --- | --- |
+| r²SCAN-D3 energies computed here | published with the data; all 730, after a constant per element | 0.05 |
+| def2-QZVP | aug-cc-pV5Z; H₂O, N₂, CO, F₂, HCN | 0.63 |
+| def2-QZVP | def2-QZVPPD; CH₃COOH, CH₃SO₂Cl, SiH₃OPH₂ | 0.13 |
+| def2-TZVPP, not used | def2-QZVPPD; the same three | 1.99 |
+| fitted Coulomb energy | exact integrals; H₂O, N₂, CO, HCN | 0.10 |
+| grid level 3 | level 5; all eight | 0.06 |
+| coarse grid for self-consistency | tight calculation; total energy of all eight | 0.004 |
+| mesh instead of grid | direct evaluation; `δE` of metal-rich molecules | 0.13 |
+| gain of self-consistency, second order | self-consistent calculation; left-out molecules, all 730, `λ = 0.003` | 1.86 (0.30 on average) |
+| axis of symmetry in atoms | grid level 5; `E_x` and `E_c` of He–Ar | 0.021 mEh (Ar 0.033) |
+
+## Test with known reference values
+
+Reference data of another functional test the code, since a meta-GGA can reproduce them. 69
+molecules of H, C, N, O, F, Si, P, S and Cl with up to five heavy atoms received the
+atomization energies of TPSS. In four-fold cross-validation on fixed densities, without the
+atomic term and the wall, the error falls from r²SCAN's 4.18 kcal/mol to 0.84, 0.46, 0.30
+and 0.28 for `λ` = 0.1, 0.01, 0.001 and 0.0001. The kernel estimate gives 0.07.
+
+## Running it
+
+```bash
+D=work/tae25
+PYTHONPATH=src python scripts/download_tae25.py --split valid --output-dir $D
+# tables of every molecule and atom
+PYTHONPATH=src python scripts/build_reaction_tables.py \
+  --molecules $D/msr-acc_tae25_valid.zip --work-dir $D/tables --output $D/valid.pt
+# the fit, with cross-validation
+PYTHONPATH=src python scripts/fit_reactions.py --dataset $D/valid.pt \
+  --atom-cache $D/atoms.pt --output stage2.pt
+# self-consistent errors of left-out molecules, and a check on 24 atoms and small molecules
+PYTHONPATH=src python scripts/evaluate_reactions.py --checkpoint stage2.pt --left-out \
+  --dataset $D/valid.pt --tables $D/tables --output errors.pt
+PYTHONPATH=src python experiments/check_bounded_mgga.py --scf --checkpoint stage2.pt
+```
+
+On an Apple M2 Pro the tables of 730 molecules take about an hour with three processes
+and 220 MB, one cross-validated fit about 40 minutes on one core, and the self-consistent
+check of all molecules 80 minutes with two processes.
+
+Only closed-shell molecules can be tabulated. An interrupted build continues where it
+stopped.
