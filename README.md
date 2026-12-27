@@ -6,8 +6,8 @@ fixed bounds, so the uniform-gas limit, the gradient coefficients and the other
 conditions listed below hold for any network parameters.
 
 > **Status: research code.** No trained parameters are released. A pilot fit to 730
-> atomization energies works well on molecules left out of it (see below). The
-> independent benchmarks W4-17 and GMTKN55 have not been run.
+> atomization energies works well on molecules left out of it, and less well on W4-17, the
+> first independent test (see below). GMTKN55 has not been run.
 
 ## How it works
 
@@ -85,7 +85,9 @@ its isomers. Mean absolute errors in kcal/mol, self-consistent in def2-QZVP, D3(
 | what remains after one constant per element | 2.04 | 1.11 |
 | energy differences between isomers | 2.23 | 1.61 |
 
-This is cross-validation inside one data set, not a benchmark. Equations, checks and
+This is cross-validation inside one data set. On the 163 closed-shell molecules of W4-17,
+none of them fitted, the error falls from 4.37 to 2.49 kcal/mol. The fit has seen few
+ordinary organic molecules and binds those with multiple bonds too weakly. Equations, checks and
 other functionals on the same molecules:
 [`docs/stage2_reaction_energies.md`](docs/stage2_reaction_energies.md).
 
@@ -192,7 +194,8 @@ were replaced.
   `experiments/check_bounded_mgga.py --scf --checkpoint ...`.
 - Better total energies of atoms do not mean better differences. Some atoms get
   worse (Li from −1.3 to −7.9 mEh), and ionization energies hardly change.
-- The molecular fit is a pilot on 730 small closed-shell molecules. W4-17, GMTKN55,
+- The molecular fit is a pilot on 730 small closed-shell molecules, few of them organic.
+  Molecules with multiple bonds are bound too weakly. Open-shell molecules, GMTKN55,
   barriers and noncovalent interactions are untested.
 - Semilocal, so delocalization error and static correlation remain. Expect
   barrier heights and charge transfer at about r²SCAN's level.

@@ -7,7 +7,10 @@
   of MSR-ACC/TAE25's validation file ([results, equations and checks](docs/stage2_reaction_energies.md)).
   On left-out molecules the self-consistent mean absolute error is 1.10 kcal/mol,
   against 6.91 for r2SCAN-D3; after one constant per element 1.11 against 2.04; between
-  isomers 1.61 against 2.23.  W4-17 and GMTKN55 have not been run.
+  isomers 1.61 against 2.23.
+- First independent test, the 163 closed-shell molecules of W4-17: 2.49 kcal/mol,
+  against 4.37 for r2SCAN-D3.  Molecules with multiple bonds are bound too weakly.
+  Open shells and GMTKN55 have not been run.
 - `scripts/build_reaction_tables.py`, `scripts/fit_reactions.py` and
   `scripts/evaluate_reactions.py`: tables of every system, the fit with cross-validation,
   and self-consistent errors of left-out reactions.

@@ -47,7 +47,8 @@ kinetic energy indicator. Without the damping the fitted functional collapses in
 self-consistent calculations of Li and Be$^+$; with it, all $24$ atoms, ions and
 small molecules tested converge. In a pilot fit to $730$ accurate atomization energies the
 self-consistent mean absolute error for molecules left out of the fit is $1.10$~kcal/mol,
-against $6.9$ for \rtscan-D3. Independent benchmarks have not been run. Like other semilocal
+against $6.9$ for \rtscan-D3. For the $163$ closed-shell molecules of W4-17, an independent
+test, it is $2.5$, against $4.4$. Like other semilocal
 functionals it violates the fractional-charge and fractional-spin conditions. The
 appendices describe two earlier architectures and explain why they were replaced.
 \end{abstract}
@@ -888,7 +889,18 @@ A kernel estimate of the best smooth function of $(r_s,s,\alpha)$, on fixed dens
 without the stability wall, reaches $0.81$~kcal/mol. It falls from $0.90$ to $0.82$ between
 $400$ and $584$ molecules, so more data should help. This is cross-validation inside one
 data set. The other functionals in the table were not fitted to it, so the table is not a
-ranking, and W4-17 and GMTKN55 have not been run.
+ranking.
+
+\emph{Independent test.} We applied the functional fitted to all $730$ molecules to the
+$163$ closed-shell molecules of W4-17~\cite{W417}, none of them fitted, with energies and
+geometries from ACCDB~\cite{ACCDB}. The self-consistent mean absolute error is
+$2.49$~kcal/mol, against $4.37$ for \rtscan-D3; the medians are $1.68$ and $3.23$. The
+energies of $25$ pairs of isomers improve from $2.63$ to $1.36$. The gain thus carries over
+in part only. The mean error is $-2.1$: molecules are bound too weakly, most of all
+unsaturated ones. For $30$ molecules with a carbon--carbon bond shorter than $1.42$~\AA{} the
+error is $3.75$ (\rtscan: $4.17$), for the other $125$ it is $1.89$ ($4.03$), not counting the
+multireference molecules, C$_2$, BN and Be$_2$. A likely reason is that only $37$ of the $730$
+fitted molecules have such a bond. Open-shell molecules and GMTKN55 have not been run.
 
 \begin{table}[tb]
 \caption{\label{tab:stage2}Mean absolute errors for $730$ molecules of
@@ -1034,10 +1046,10 @@ the difference should shrink; we have not measured this.
 \label{sec:limitations}
 
 \emph{Evidence.} The functional has been fitted to atoms, H$^-$, H$_2$ and, in a pilot,
-$730$ small closed-shell molecules, with errors from cross-validation only. No independent
-benchmark has been run with trained parameters, and no parameters are released. A credible
-evaluation needs a fit to more and more varied reactions, held-out test sets such as W4-17
-and GMTKN55~\cite{GMTKN55}, and self-consistent comparison with \rtscan, B97M-V and
+$730$ small closed-shell molecules. The only independent test is the closed-shell part of
+W4-17, and no parameters are released. A credible
+evaluation needs a fit to more varied reactions, all of W4-17 and
+GMTKN55~\cite{GMTKN55}, and self-consistent comparison with \rtscan, B97M-V and
 Skala.
 
 \emph{Self-consistent stability.} Section~\ref{sec:stability} bounds the learned
@@ -3639,6 +3651,10 @@ J.~W. Furness and J. Sun, Phys. Rev. B \textbf{99}, 041119(R) (2019).
   arXiv:2404.16759 (2024).
 \bibitem{Chakravorty1996} S.~J. Chakravorty and E.~R. Davidson,
   J. Phys. Chem. \textbf{100}, 6167 (1996).
+\bibitem{W417} A.~Karton, N.~Sylvetsky, and J.~M.~L. Martin,
+  J. Comput. Chem. \textbf{38}, 2063 (2017).
+\bibitem{ACCDB} P.~Morgante and R.~Peverati,
+  J. Comput. Chem. \textbf{40}, 839 (2019).
 \bibitem{MSRACC2025} T.~Ehlert \emph{et al.}, ``Accurate Chemistry Collection:
   coupled cluster atomization energies for broad chemical space'',
   arXiv:2506.14492 (2025).

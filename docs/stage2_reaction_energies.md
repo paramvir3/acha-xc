@@ -10,8 +10,12 @@ energy falls from 6.91 kcal/mol (r²SCAN-D3) to 1.10, self-consistent, in cross-
 differences between isomers from 2.23 to 1.61. 58 % of the molecules are within 1 kcal/mol
 and 84 % within 2. The largest error is 11.3, for CH₄NNaSi, whose orbital gap is 0.07 eV.
 
-**What this does not show.** All of it is cross-validation inside one data set of small
-closed-shell molecules. W4-17 and GMTKN55, the independent tests, have not been run.
+**Independent test.** On the 163 closed-shell molecules of W4-17, none of them fitted, the
+error falls from 4.37 to 2.49 kcal/mol. The gain carries over in part only
+([details](#independent-test-w4-17)).
+
+**What this does not show.** The first numbers are cross-validation inside one data set of
+small closed-shell molecules. Open-shell molecules and GMTKN55 have not been run.
 Barriers and noncovalent interactions are not in the data.
 
 ## Equations
@@ -167,6 +171,35 @@ where the atoms cancel exactly.
 The other functionals' energies are published with the data set. They were not fitted to
 it, so this is not a fair ranking; it shows how hard these molecules are. ωB97X-2 and
 revDSD-PBEP86 are double hybrids and far more expensive.
+
+### Independent test: W4-17
+
+The functional fitted to all 730 molecules, on the 163 closed-shell molecules of W4-17
+([Karton, Sylvetsky and Martin](https://doi.org/10.1002/jcc.24854); energies and geometries from
+[ACCDB](https://github.com/peverati/ACCDB)). None of them was fitted. Self-consistent in
+def2-QZVP with D3(BJ), in kcal/mol; every calculation converges. Both data sets hold
+nonrelativistic electronic energies without vibrations.
+
+| | r²SCAN-D3 | this fit |
+| --- | --- | --- |
+| mean absolute error | 4.37 | **2.49** |
+| median absolute error | 3.23 | **1.68** |
+| mean error of the atomization energy | +2.01 | −2.10 |
+| beyond atoms | 3.47 | **1.76** |
+| 25 pairs of isomers | 2.63 | **1.36** |
+| 5 multireference molecules | 7.78 | **2.67** |
+| largest error | 26.8 (ClF₅) | 22.9 (C₂) |
+
+71 % of the molecules improve. The fit binds too weakly, and the more so the more
+unsaturated a molecule is; Cl₂, F₂, SO₂, C₂Cl₂ and cyclobutadiene become worse than with
+r²SCAN. Without the multireference molecules, C₂, BN and Be₂, the error is 3.75 for the 30
+molecules with a carbon-carbon bond shorter than 1.42 Å (r²SCAN 4.17) and 1.89 for the other
+125 (r²SCAN 4.03). The likely reason is the data: 37 of the 730 fitted molecules have such a
+bond, and only 15 consist of C, H, N and O alone, against 71 of the 163. This has not been
+tested with another choice of molecules.
+
+Published averages over W4-17 include its open-shell molecules, which are left out here, so
+they are not comparable one to one.
 
 **What limits the fit.** The same left-out molecules, energies on r²SCAN's densities:
 
