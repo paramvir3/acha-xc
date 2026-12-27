@@ -86,8 +86,8 @@ its isomers. Mean absolute errors in kcal/mol, self-consistent in def2-QZVP, D3(
 | energy differences between isomers | 2.23 | 1.61 |
 
 This is cross-validation inside one data set. On the 163 closed-shell molecules of W4-17,
-none of them fitted, the error falls from 4.37 to 2.49 kcal/mol. The fit has seen few
-ordinary organic molecules and binds those with multiple bonds too weakly. Equations, checks and
+none of them fitted, the error falls from 4.37 to 2.49 kcal/mol. The
+functional binds molecules with multiple bonds too weakly; the cause is open. Equations, checks and
 other functionals on the same molecules:
 [`docs/stage2_reaction_energies.md`](docs/stage2_reaction_energies.md).
 
@@ -194,7 +194,7 @@ were replaced.
   `experiments/check_bounded_mgga.py --scf --checkpoint ...`.
 - Better total energies of atoms do not mean better differences. Some atoms get
   worse (Li from −1.3 to −7.9 mEh), and ionization energies hardly change.
-- The molecular fit is a pilot on 730 small closed-shell molecules, few of them organic.
+- The molecular fit is a pilot on 730 small closed-shell molecules, few of C, H, N and O alone.
   Molecules with multiple bonds are bound too weakly. Open-shell molecules, GMTKN55,
   barriers and noncovalent interactions are untested.
 - Semilocal, so delocalization error and static correlation remain. Expect

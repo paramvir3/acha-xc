@@ -194,9 +194,13 @@ nonrelativistic electronic energies without vibrations.
 unsaturated a molecule is; Cl₂, F₂, SO₂, C₂Cl₂ and cyclobutadiene become worse than with
 r²SCAN. Without the multireference molecules, C₂, BN and Be₂, the error is 3.75 for the 30
 molecules with a carbon-carbon bond shorter than 1.42 Å (r²SCAN 4.17) and 1.89 for the other
-125 (r²SCAN 4.03). The likely reason is the data: 37 of the 730 fitted molecules have such a
-bond, and only 15 consist of C, H, N and O alone, against 71 of the 163. This has not been
-tested with another choice of molecules.
+125 (r²SCAN 4.03).
+
+The cause is open. The fitted molecules differ from these: 37 of the 730 have such a bond,
+and only 15 consist of C, H, N and O alone, against 71 of the 163. But that alone does not
+explain the weak binding. When the 37 are left out of a fit and predicted (kernel estimate,
+r²SCAN's densities), their mean absolute error is 1.4 and their mean error +1.0, too strong
+instead of too weak.
 
 Published averages over W4-17 include its open-shell molecules, which are left out here, so
 they are not comparable one to one.
