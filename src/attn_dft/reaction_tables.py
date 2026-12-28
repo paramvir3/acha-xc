@@ -38,6 +38,7 @@ from typing import Any, Iterable, Mapping
 
 import torch
 
+from .averaged_density_matrix import AveragedBasis, averaged_numint, spin_average
 from .constants import PI
 from .descriptor_mesh import DENSITY_CUTOFF, DescriptorMesh
 
@@ -55,6 +56,7 @@ SCF_GRID_LEVEL, MODEL_SCF_GRID_LEVEL, ENERGY_GRID_LEVEL = 1, 2, 3
 #: Mesh of the response tables.  It is coarser than that of the energies, because the gain of
 #: a few kcal/mol needs a few per cent only.
 RESPONSE_SHAPE = (22, 24, 24)
+AVERAGED_RESPONSE_SHAPE = (22, 24, 24, 9)
 #: Megabytes of orbital values on grid points held at a time.  Outside Linux PySCF does
 #: not see what it already uses, and would take the whole budget again for them.
 BLOCK_MEMORY = 150.0
@@ -70,6 +72,8 @@ GRID_FIELDS = (
     "rho_up", "rho_down", "grad_rho_up", "grad_rho_down", "tau_up", "tau_down",
     "quadrature_weights",
 )
+#: Further fields for a functional that reads the averaged density matrix.
+AVERAGED_FIELDS = ("gamma_up", "gamma_down")
 
 
 def _evaluator(model: torch.nn.Module) -> Any:
@@ -125,7 +129,9 @@ def _mean_field(
     mf.conv_tol = conv_tol
     mf.conv_tol_grad = conv_tol_grad
     mf.max_cycle = 100
-    if model is not None:
+    if model is not None and getattr(model, "averaged_density_matrix", False):
+        mf._numint = averaged_numint(model)
+    elif model is not None:
         mf._numint.eval_xc_eff = _evaluator(model)
     return mf
 
@@ -175,6 +181,40 @@ def _converge(mf: Any, start: Any = None) -> Any:
     return mf
 
 
+def tabulate(
+    mol: Any, occupied: Any, mesh: DescriptorMesh, grid_level: int = ENERGY_GRID_LEVEL
+) -> tuple[torch.Tensor, float, float]:
+    """Node weights, r2SCAN's exchange-correlation energy and the electrons of a closed shell.
+
+    ``occupied`` are its doubly occupied orbitals.  With them a stored record can be given
+    the weights of another mesh without a self-consistent calculation.
+    """
+
+    import numpy as np
+    from pyscf import dft
+
+    grids = dft.gen_grid.Grids(mol)
+    grids.level = grid_level
+    grids.build(with_non0tab=True)
+    numint, twice = dft.numint.NumInt(), np.full(occupied.shape[1], 2.0)
+    averaged = AveragedBasis(mol) if mesh.averaged else None
+    exchange_correlation = electrons = 0.0
+    table = torch.zeros(mesh.size, dtype=torch.float64)
+    for ao, mask, weights, points in numint.block_loop(
+        mol, grids, mol.nao, deriv=1, max_memory=BLOCK_MEMORY
+    ):
+        rho = numint.eval_rho2(mol, ao, occupied, twice, mask, "MGGA", with_lapl=False)
+        per_particle = numint.eval_xc_eff(FUNCTIONAL, rho, deriv=0)[0]
+        amount = rho[0] * weights
+        electrons += float(amount.sum())
+        exchange_correlation += float(np.dot(amount, per_particle))
+        fields = [rho[0], np.linalg.norm(rho[1:4], axis=0), rho[-1]]
+        if averaged is not None:
+            fields.append(2.0 * spin_average(averaged, points, 0.5 * rho[0], ao[0] @ occupied, occupied)[0])
+        table += mesh.deposit(torch.as_tensor(weights), *(torch.as_tensor(f) for f in fields))
+    return table, exchange_correlation, electrons
+
+
 def closed_shell_record(
     symbols: Iterable[str],
     geometry_bohr: Iterable[Iterable[float]],
@@ -209,8 +249,7 @@ def closed_shell_record(
     save the calculation in ``start_basis``.
     """
 
-    import numpy as np
-    from pyscf import dft, gto
+    from pyscf import gto
     from pyscf.scf.addons import project_dm_nr2nr
 
     symbols = tuple(symbols)
@@ -233,24 +272,9 @@ def closed_shell_record(
         start = project_dm_nr2nr(small, mf.make_rdm1(), mol)
     mf = _converge(_mean_field(mol, scf_grid_level, 1.0e-6, 2.0e-3, model), start)
 
-    grids = dft.gen_grid.Grids(mol)
-    grids.level = energy_grid_level
-    grids.build(with_non0tab=True)
-    numint = dft.numint.NumInt()
-    exchange_correlation = electrons = 0.0
-    table = torch.zeros(mesh.size, dtype=torch.float64)
-    for ao, mask, weights, _ in numint.block_loop(
-        mol, grids, mol.nao, deriv=1, max_memory=BLOCK_MEMORY
-    ):
-        rho = numint.eval_rho2(mol, ao, mf.mo_coeff, mf.mo_occ, mask, "MGGA", with_lapl=False)
-        per_particle = numint.eval_xc_eff(FUNCTIONAL, rho, deriv=0)[0]
-        amount = rho[0] * weights
-        electrons += float(amount.sum())
-        exchange_correlation += float(np.dot(amount, per_particle))
-        table += mesh.deposit(
-            torch.as_tensor(weights), torch.as_tensor(rho[0]),
-            torch.as_tensor(np.linalg.norm(rho[1:4], axis=0)), torch.as_tensor(rho[-1]),
-        )
+    table, exchange_correlation, electrons = tabulate(
+        mol, mf.mo_coeff[:, mf.mo_occ > 0], mesh, energy_grid_level
+    )
     used = torch.nonzero(table).squeeze(-1)
     occupied = mf.mo_occ > 0
     return {
@@ -308,7 +332,8 @@ def _half_planes(mol: Any, dm: Any, count: int, n_radial: int = 100, n_polar: in
 
     The half-planes are 45 degrees apart and cover the polar angles from 0 to 90 degrees;
     after the eighth the axis is reversed, so that sixteen cover the whole sphere.  Yields
-    ``([4, points, orbitals], [points])``.  Gradients are along the axis, away from it, and
+    ``([4, points, orbitals], [points], [points, 3])``, the last their coordinates.  Gradients
+    are along the axis, away from it, and
     around it, so that they are equal on all half-planes for an axial function.
     """
 
@@ -328,27 +353,36 @@ def _half_planes(mol: Any, dm: Any, count: int, n_radial: int = 100, n_polar: in
         ao = numint.eval_ao(mol, points.reshape(-1, 3), deriv=1)
         frame = np.stack((upward, outward, np.cross(upward, outward)))
         ao[1:4] = np.einsum("kx,xpn->kpn", frame, ao[1:4])
-        yield ao, weights
+        yield ao, weights, points.reshape(-1, 3)
 
 
-def axial_densities(mol: Any, dm: Any, n_radial: int = 100, n_polar: int = 10) -> tuple[Any, Any]:
+def axial_densities(
+    mol: Any, dm: Any, n_radial: int = 100, n_polar: int = 10, averaged: bool = False
+) -> tuple[Any, Any]:
     """Densities of both spins on the points of one half-plane, and their weights.
 
     ``[2, 5, points]``: density, gradient in the frame of the half-plane, and tau, averaged
-    over four half-planes (:func:`axial_atom_inputs`).
+    over four half-planes (:func:`axial_atom_inputs`).  With ``averaged`` a sixth row holds the
+    averaged density matrix.
     """
 
     import numpy as np
     from pyscf.dft import numint
 
+    from .averaged_density_matrix import occupied_orbitals
+
     dm = np.asarray(dm)
     if dm.ndim == 2:
         dm = np.stack((0.5 * dm, 0.5 * dm))
+    basis = AveragedBasis(mol) if averaged else None
+    orbitals = occupied_orbitals(dm) if averaged else ()
     planes = []
-    for ao, weights in _half_planes(mol, dm, 4, n_radial, n_polar):
-        planes.append([
-            numint.eval_rho(mol, ao, d, xctype="MGGA", hermi=1, with_lapl=False) for d in dm
-        ])
+    for ao, weights, points in _half_planes(mol, dm, 4, n_radial, n_polar):
+        rho = [numint.eval_rho(mol, ao, d, xctype="MGGA", hermi=1, with_lapl=False) for d in dm]
+        if averaged:
+            rho = [np.concatenate((r, spin_average(basis, points, r[0], ao[0] @ c, c)[0][None]))
+                   for r, c in zip(rho, orbitals)]
+        planes.append(rho)
     planes = np.array(planes)
     rho = planes.mean(axis=0)
     for k in (0, 4):
@@ -360,7 +394,7 @@ def axial_densities(mol: Any, dm: Any, n_radial: int = 100, n_polar: int = 10) -
 
 def axial_atom_inputs(
     mol: Any, dm: Any, n_radial: int = 100, n_polar: int = 10,
-    density_cutoff: float = DENSITY_CUTOFF,
+    density_cutoff: float = DENSITY_CUTOFF, averaged: bool = False,
 ) -> dict[str, torch.Tensor]:
     r"""Spin densities of a free atom on half of a half-plane through its symmetry axis.
 
@@ -380,28 +414,33 @@ def axial_atom_inputs(
     axis.  Densities are therefore averaged over four half-planes 45 degrees apart, which
     removes twofold to sixfold ripples to first order in the energy.  Raises
     ``ValueError`` if a half-plane differs from the average by more than a thousandth of
-    the electrons.
+    the electrons.  With ``averaged`` the fields of the averaged density matrix
+    (:mod:`attn_dft.averaged_density_matrix`) are included.
     """
 
     import numpy as np
 
-    rho, weights = axial_densities(mol, dm, n_radial, n_polar)
+    rho, weights = axial_densities(mol, dm, n_radial, n_polar, averaged)
     keep = rho[0][0] + rho[1][0] > density_cutoff
     fields = (rho[0][0], rho[1][0], rho[0][1:4].T, rho[1][1:4].T, rho[0][4], rho[1][4], weights)
+    names = GRID_FIELDS
+    if averaged:
+        names, fields = names + AVERAGED_FIELDS, (*fields, rho[0][5], rho[1][5])
     return {
         name: torch.as_tensor(np.ascontiguousarray(value[keep]), dtype=torch.float64)
-        for name, value in zip(GRID_FIELDS, fields, strict=True)
+        for name, value in zip(names, fields, strict=True)
     }
 
 
 def atom_record(
     symbol: str, basis: str = BASIS, energy_grid_level: int = 5, max_memory: float = 1000.0,
-    model: torch.nn.Module | None = None, response: bool = False,
+    model: torch.nn.Module | None = None, response: bool = False, averaged: bool = False,
 ) -> dict[str, Any]:
     """r2SCAN energy and spin densities of a free atom in its ground state.
 
     With a ``model`` the density is the model's own (:func:`closed_shell_record`).  With
-    ``response`` the record also holds :func:`attn_dft.response.atom_response`.
+    ``response`` the record also holds :func:`attn_dft.response.atom_response`.  ``averaged``
+    adds the averaged density matrix; a ``model`` that reads it implies that.
     """
 
     from pyscf import gto
@@ -416,15 +455,16 @@ def atom_record(
         own = _converge(_mean_field(mol, energy_grid_level, 1.0e-8, None, model), start)
         energy, converged = float(mf.energy_tot(own.make_rdm1())), converged and bool(own.converged)
         mf = own
+    averaged = averaged or bool(getattr(model, "averaged_density_matrix", False))
     record = {
         "base_energy": energy,
         "converged": converged,
-        "inputs": axial_atom_inputs(mol, mf.make_rdm1()),
+        "inputs": axial_atom_inputs(mol, mf.make_rdm1(), averaged=averaged),
     }
     if response:
         from .response import atom_response
 
-        record["response"] = atom_response(mf)
+        record["response"] = atom_response(mf, averaged=averaged)
     return record
 
 
@@ -483,7 +523,9 @@ def assemble_dataset(
         "format": FORMAT,
         "functional": FUNCTIONAL,
         "mesh": mesh.settings(),
-        "response_mesh": DescriptorMesh(shape=RESPONSE_SHAPE).settings() if response else None,
+        "response_mesh": DescriptorMesh(
+            shape=AVERAGED_RESPONSE_SHAPE if mesh.averaged else RESPONSE_SHAPE
+        ).settings() if response else None,
         "molecules": {name: {key: record[key] for key in kept} for name, record in molecules.items()},
         "atoms": {name: {"base_energy": record["base_energy"], "inputs": dict(record["inputs"]),
                          **({"response": dict(record["response"])} if response else {})}

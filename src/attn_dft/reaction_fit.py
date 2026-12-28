@@ -157,7 +157,11 @@ class ReactionEnergies:
     response tables the energies are self-consistent to second order.
     """
 
-    def __init__(self, dataset: Mapping[str, Any]) -> None:
+    def __init__(self, dataset: Mapping[str, Any], molecular_gain: float = 1.0) -> None:
+        #: Factor on the gains of the molecules: their tables hold a limited number of orbital
+        #: rotations on a coarse mesh and miss a part.  Measure it with self-consistent
+        #: calculations of some of the same molecules; the atoms' tables need none.
+        self.molecular_gain = float(molecular_gain)
         self.reactions = list(dataset["reactions"])
         self.mesh = mesh = DescriptorMesh(**dataset["mesh"])
         molecules, atoms = dataset["molecules"], dataset["atoms"]
@@ -277,7 +281,7 @@ class ReactionEnergies:
                 columns, record = self.responses[name]
                 pull = unpack(record) @ enhancement[columns]
                 places.append(position)
-                values.append(-coefficient * (pull @ pull).double())
+                values.append(-self.molecular_gain * coefficient * (pull @ pull).double())
         if places:
             gains = gains.index_add(0, torch.tensor(places), torch.stack(values))
         if self.species:
@@ -299,6 +303,7 @@ class ReactionEnergies:
         for position, row in enumerate(rows.tolist()):
             for name, coefficient in self.members[row]:
                 columns, record = self.responses[name]
+                coefficient = self.molecular_gain * coefficient
                 table = unpack(record)
                 pull = table @ enhancement[columns]
                 gains[position] -= coefficient * float(pull @ pull)
@@ -832,6 +837,8 @@ def _concatenate(
              "quadrature_weights")
     if not systems:
         return {}, torch.zeros(0, dtype=torch.long)
+    if "gamma_up" in systems[0]:
+        names += ("gamma_up", "gamma_down")
     inputs = {name: torch.cat([s[name].double() for s in systems]) for name in names}
     sizes = torch.tensor([s["rho_up"].shape[0] for s in systems])
     return inputs, torch.repeat_interleave(torch.arange(len(systems)), sizes)

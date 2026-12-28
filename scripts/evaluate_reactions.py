@@ -24,7 +24,7 @@ import torch  # noqa: E402
 
 from attn_dft.checkpoints import build_model, model_config, read_checkpoint  # noqa: E402
 from attn_dft.constants import HARTREE_TO_KCAL_PER_MOL  # noqa: E402
-from attn_dft.descriptor_mesh import DescriptorMesh  # noqa: E402
+from attn_dft.descriptor_mesh import AVERAGED_SHAPE, DEFAULT_SHAPE, DescriptorMesh  # noqa: E402
 from attn_dft.reaction_fit import (  # noqa: E402
     ReactionEnergies,
     error_summary,
@@ -63,7 +63,8 @@ def energies(job: tuple) -> tuple[str, int | None, float, float, bool]:
     model = functional(checkpoint, fold)
     stored = torch.load(path, weights_only=True)
     if "nodes" in stored:
-        mesh = DescriptorMesh()
+        averaged = getattr(model, "averaged_density_matrix", False)
+        mesh = DescriptorMesh(AVERAGED_SHAPE if averaged else DEFAULT_SHAPE)
         with torch.no_grad():
             enhancement = mesh.learned_enhancement(model)
         own = closed_shell_record(
@@ -88,7 +89,7 @@ def main() -> None:
     args = parse_args()
     torch.set_default_dtype(torch.float64)
     dataset, checkpoint = load_dataset(args.dataset), read_checkpoint(args.checkpoint)
-    data = ReactionEnergies(dataset)
+    data = ReactionEnergies(dataset, checkpoint.get("molecular_gain", 1.0))
     fold_of: list[int | None] = [None] * len(data)
     if args.left_out:
         if data.names != checkpoint["reactions"]:

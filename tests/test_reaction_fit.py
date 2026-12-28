@@ -233,6 +233,18 @@ class GainOfSelfConsistency(unittest.TestCase):
             expected = torch.cat([g.reshape(-1) for g in grads])
             self.assertLess(float((jacobian[k] - expected).abs().max()), 1.0e-5 * float(expected.abs().max()))
 
+    def test_factor_on_the_molecules_gain(self) -> None:
+        plain, scaled = ReactionEnergies(self.dataset), ReactionEnergies(self.dataset, molecular_gain=1.3)
+        model = random_model(6)
+        with torch.no_grad():
+            whole = plain.gains(model)
+            atoms = torch.stack([(table @ learned_potential(model, inputs).flatten()).pow(2).sum()
+                                 for inputs, table in plain.atom_responses])
+            atomic = -HARTREE_TO_KCAL_PER_MOL * plain.atom_counts @ atoms
+            torch.testing.assert_close(scaled.gains(model), atomic + 1.3 * (whole - atomic))
+            errors = scaled.errors(model)
+        torch.testing.assert_close(scaled.errors_and_jacobian(model)[0], errors)
+
     def test_without_tables_nothing_changes(self) -> None:
         dataset, _, _ = made_up_dataset(6)
         plain, model = ReactionEnergies(dataset), random_model(6)

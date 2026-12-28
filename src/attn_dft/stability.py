@@ -58,6 +58,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from .averaged_density_matrix import UNIFORM_RATIO
+from .bounded_mgga import AVERAGE_SLOPE
 from .constants import PI
 
 #: A spin density below this has no orbitals that could ripple.
@@ -240,6 +242,24 @@ def _spin_densities(rs, zeta, mapped_s, mapped_alpha) -> dict[str, torch.Tensor]
         inputs[f"rho_{spin}"], inputs[f"grad_rho_{spin}"] = rho, gradient
         inputs[f"tau_{spin}"] = alpha / (1.0 - alpha) * uniform_tau(rho) + slope.pow(2) / (8.0 * rho)
     return inputs
+
+
+def with_average(inputs: Mapping[str, torch.Tensor], seed: int = 0) -> dict[str, torch.Tensor]:
+    r"""The densities with an averaged density matrix drawn at random for each point and spin.
+
+    The input :math:`q_\sigma` of the networks is uniform between -0.95 and 0.95; closed shells
+    get the same for both spins.  The average of a ripple over a fixed length vanishes as it
+    gets faster, so :math:`\gamma^{\rm av}_\sigma` does not change with it and :math:`K` has no
+    derivatives by it.  A functional that reads it must be stable at every value.
+    """
+
+    u = torch.quasirandom.SobolEngine(2, scramble=True, seed=seed + 7919).draw(len(inputs["rho_up"]))
+    q = 0.95 * (2.0 * u.double() - 1.0)
+    if torch.equal(inputs["rho_up"], inputs["rho_down"]):
+        q[:, 1] = q[:, 0]
+    ratio = UNIFORM_RATIO + torch.atanh(q) / AVERAGE_SLOPE
+    return {**inputs, "gamma_up": ratio[:, 0] * inputs["rho_up"],
+            "gamma_down": ratio[:, 1] * inputs["rho_down"]}
 
 
 def _with_gradient(

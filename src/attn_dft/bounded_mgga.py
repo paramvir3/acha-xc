@@ -87,6 +87,20 @@ below :math:`w_\infty`, the strictly correlated limit
 (:func:`attn_dft.sce.sce_energy_density`):
 :math:`e_{\rm xc}\ge\min(w_\infty,\,e_x+e_c^{\rm r2})`.  The bound is not
 imposed on r2SCAN itself, which crosses it at low density.
+
+**Averaged density matrix** (``averaged_density_matrix=True``, off by default).  Both
+networks then also read the density matrix averaged over the length of the exchange hole
+(:mod:`attn_dft.averaged_density_matrix`), as
+
+.. math::
+
+    q_\sigma=\tanh\bigl(6\,(Q_\sigma-Q_{\rm unif})\bigr),\qquad
+    Q_\sigma=\gamma^{\rm av}_\sigma/n_\sigma ,
+
+``net_x`` that of its spin and ``net_c`` the sum :math:`\sum_\sigma p_\sigma q_\sigma`.
+:math:`Q_\sigma` is invariant under uniform scaling and depends on one spin, and it enters
+only inside the networks, behind the same gates and walls: everything above stays true for
+every parameter value.
 """
 
 from __future__ import annotations
@@ -96,6 +110,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from .averaged_density_matrix import UNIFORM_RATIO
 from .constants import PI
 from .energy import XCResult, vacuum_floor
 from .r2scan import (
@@ -150,6 +165,10 @@ ALPHA_CLAMP = 1.0e15
 #: as :math:`1/(1+(s/s_t)^4)`.  At most 0.9 mEh of r2SCAN's correlation energy of
 #: any Stage 1 species lies beyond it.
 CORRELATION_FADE = 4.0
+
+#: Slope of the map from :math:`Q_\sigma-Q_{\rm unif}` to the input of the networks.  In
+#: molecules :math:`Q_\sigma` spreads by about 0.05.
+AVERAGE_SLOPE = 6.0
 
 _SLATER_PER_KF = POLARIZED_SLATER / (6.0 * PI**2) ** (1.0 / 3.0)
 
@@ -229,6 +248,15 @@ def _mobius(x: torch.Tensor) -> torch.Tensor:
     return (1.0 - x) / (1.0 + x)
 
 
+def average_feature(gamma: torch.Tensor, rho: torch.Tensor) -> torch.Tensor:
+    r""":math:`q_\sigma` from :math:`\gamma^{\rm av}_\sigma` and :math:`n_\sigma`; zero in vacuum."""
+
+    occupied = rho > vacuum_floor(rho.dtype)
+    ratio = gamma / torch.where(occupied, rho, torch.ones_like(rho))
+    shift = torch.where(occupied, ratio - UNIFORM_RATIO, torch.zeros_like(ratio))
+    return torch.tanh(AVERAGE_SLOPE * shift)
+
+
 @dataclass(frozen=True)
 class BoundedMetaGGAResult:
     """Energy and its parts.  Energy densities are per unit volume, ``[N]``."""
@@ -274,6 +302,7 @@ class BoundedMetaGGA(nn.Module):
         deviation_scale: float = 1.0,
         enforce_lieb_oxford: bool = True,
         enforce_sce_floor: bool = True,
+        averaged_density_matrix: bool = False,
     ) -> None:
         super().__init__()
         if deviation_scale <= 0.0:
@@ -282,8 +311,11 @@ class BoundedMetaGGA(nn.Module):
         self.deviation_scale = float(deviation_scale)
         self.enforce_lieb_oxford = bool(enforce_lieb_oxford)
         self.enforce_sce_floor = bool(enforce_sce_floor)
-        self.exchange_network = _scalar_network(2, hidden_dim, num_layers)
-        self.correlation_network = _scalar_network(10, hidden_dim, num_layers)
+        #: Whether the networks read ``gamma_up`` and ``gamma_down``.
+        self.averaged_density_matrix = bool(averaged_density_matrix)
+        extra = int(self.averaged_density_matrix)
+        self.exchange_network = _scalar_network(2 + extra, hidden_dim, num_layers)
+        self.correlation_network = _scalar_network(10 + extra, hidden_dim, num_layers)
         self.dispersion = None
 
     @property
@@ -320,7 +352,12 @@ class BoundedMetaGGA(nn.Module):
         atom_positions: torch.Tensor | None = None,
         atomic_numbers: torch.Tensor | None = None,
         v_hartree: torch.Tensor | None = None,
+        gamma_up: torch.Tensor | None = None,
+        gamma_down: torch.Tensor | None = None,
     ) -> BoundedMetaGGAResult:
+        if self.averaged_density_matrix and (gamma_up is None or gamma_down is None):
+            raise ValueError("this functional reads the averaged density matrix: "
+                             "gamma_up and gamma_down are needed")
         # A density contracted from a noisy density matrix can be slightly negative
         # in a tail.  Left in, it makes the other spin's 2 n_sigma / n exceed 2,
         # where r2SCAN is nan.  Like libxc, evaluate at zero and keep the derivative.
@@ -342,7 +379,13 @@ class BoundedMetaGGA(nn.Module):
         mapped_s_spin = s2_spin / (1.0 + s2_spin)
         damped_spin = regularized_alpha(alpha_spin, (5.0 / 3.0) * s2_spin, eta=DAMPING)
         mapped_alpha_spin = _mobius(damped_spin)
-        raw = self.exchange_network(torch.stack((mapped_s_spin, mapped_alpha_spin), dim=-1))
+        entries = [mapped_s_spin, mapped_alpha_spin]
+        if self.averaged_density_matrix:
+            average_spin = average_feature(
+                torch.stack((gamma_up, gamma_down)), torch.stack((rho_up, rho_down))
+            )
+            entries.append(average_spin)
+        raw = self.exchange_network(torch.stack(entries, dim=-1))
         damped2 = damped_spin.clamp(max=ALPHA_CLAMP).pow(2)
         single_orbital = damped2 / (damped2 + SINGLE_ORBITAL_WIDTH**2)
         shift = self._gate(s2_spin, damped_spin) * single_orbital * raw.squeeze(-1)
@@ -378,25 +421,24 @@ class BoundedMetaGGA(nn.Module):
         share = uniform / uniform.sum(dim=0)
         s_up, s_down = share * mapped_s_spin
         alpha_up, alpha_down = share * mapped_alpha_spin
-        features = torch.stack(
-            (
-                zeta * zeta,
-                s2 / (1.0 + s2),
-                _mobius(damped),
-                rs / (1.0 + rs),
-                s_up + s_down,
-                zeta * (s_up - s_down),
-                (s_up - s_down).pow(2),
-                alpha_up + alpha_down,
-                zeta * (alpha_up - alpha_down),
-                (alpha_up - alpha_down).pow(2),
-            ),
-            dim=-1,
-        )
+        features = [
+            zeta * zeta,
+            s2 / (1.0 + s2),
+            _mobius(damped),
+            rs / (1.0 + rs),
+            s_up + s_down,
+            zeta * (s_up - s_down),
+            (s_up - s_down).pow(2),
+            alpha_up + alpha_down,
+            zeta * (alpha_up - alpha_down),
+            (alpha_up - alpha_down).pow(2),
+        ]
+        if self.averaged_density_matrix:
+            features.append((share * average_spin).sum(dim=0))
         log_factor = (
             self.deviation_scale
             * self._gate(s2, damped) / (1.0 + s2 * s2 / CORRELATION_FADE**4)
-            * torch.tanh(self.correlation_network(features).squeeze(-1))
+            * torch.tanh(self.correlation_network(torch.stack(features, dim=-1)).squeeze(-1))
         )
         extra = anchor_correlation * torch.expm1(log_factor)
         if self.enforce_sce_floor:

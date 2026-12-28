@@ -344,7 +344,7 @@ CATIONS = ("Li+", "Be+", "B+", "C+", "N+", "O+", "F+", "Ne+",
 @functools.lru_cache(maxsize=8)
 def _hf_atom_arrays(
     symbols: tuple[str, ...], basis: str, grid_level: int, density_cutoff: float,
-    axial: bool = False,
+    axial: bool = False, averaged: bool = False,
 ) -> tuple:
     r"""UHF densities of atoms, and their exact exchange.
 
@@ -392,7 +392,7 @@ def _hf_atom_arrays(
             np.einsum("ij,ji->", dm[0], k_up) + np.einsum("ij,ji->", dm[1], k_down)
         )
         if axial:
-            points = axial_atom_inputs(mol, dm, density_cutoff=density_cutoff)
+            points = axial_atom_inputs(mol, dm, density_cutoff=density_cutoff, averaged=averaged)
             arrays = {key: value.numpy() for key, value in points.items()}
         else:
             grids = dft.gen_grid.Grids(mol)
@@ -417,6 +417,7 @@ def hf_atom_cases(
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
     axial: bool = False,
+    averaged: bool = False,
 ) -> tuple["AnalyticConditionCase", ...]:
     r"""Atoms and cations at their UHF densities with exchange and correlation targets.
 
@@ -430,11 +431,14 @@ def hf_atom_cases(
     level 2 was off by up to 1.1 mEh.  With ``axial`` the density is evaluated on about
     a thousand points instead, using its axis of symmetry; ``grid_level`` is then unused.
     r2SCAN's and a trained model's ``E_x`` and ``E_c`` of the neutral atoms He-Ar were
-    within 0.021 mEh of level 5 (0.033 for Ar).
+    within 0.021 mEh of level 5 (0.033 for Ar).  ``averaged`` adds the averaged density
+    matrix (:mod:`attn_dft.averaged_density_matrix`) and needs ``axial``.
     """
 
+    if averaged and not axial:
+        raise ValueError("the averaged density matrix is tabulated on the axial points only")
     try:
-        arrays = _hf_atom_arrays(tuple(symbols), basis, grid_level, density_cutoff, axial)
+        arrays = _hf_atom_arrays(tuple(symbols), basis, grid_level, density_cutoff, axial, averaged)
     except ImportError:
         return ()
     device = torch.device(device)

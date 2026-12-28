@@ -77,6 +77,8 @@ MODEL_CONFIG_DEFAULTS: dict[str, Any] = {
     "exchange_only": False,
     # bounded-mgga only: e_xc >= min(w_infty, anchor) for the learned correlation
     "enforce_sce_floor": True,
+    # bounded-mgga only: read the density matrix averaged over the exchange hole
+    "averaged_density_matrix": False,
 }
 
 
@@ -132,6 +134,7 @@ def build_model(config: Mapping[str, Any]) -> nn.Module:
             deviation_scale=config["deviation_scale"],
             enforce_lieb_oxford=config["enforce_lieb_oxford"],
             enforce_sce_floor=config["enforce_sce_floor"],
+            averaged_density_matrix=config["averaged_density_matrix"],
         )
     common = {
         "hidden_dim": config["hidden_dim"],

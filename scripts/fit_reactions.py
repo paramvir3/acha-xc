@@ -47,7 +47,7 @@ from attn_dft.reaction_fit import (
     kernel_estimate,
 )
 from attn_dft.reaction_tables import load_dataset
-from attn_dft.stability import closed_shell_probes, polarized_probes, stability_margin
+from attn_dft.stability import closed_shell_probes, polarized_probes, stability_margin, with_average
 from attn_dft.stages import AnalyticConditionCase, hf_atom_cases
 
 
@@ -84,17 +84,24 @@ def parse_args() -> argparse.Namespace:
                              "lets the correction vary faster with s and alpha")
     parser.add_argument("--hidden-dim", default=None, type=int)
     parser.add_argument("--num-layers", default=None, type=int)
+    parser.add_argument("--molecular-gain", default=1.0, type=float,
+                        help="factor on the molecules' gain of self-consistency: what their "
+                             "response tables miss, measured with scripts/evaluate_reactions.py")
+    parser.add_argument("--only-fold", default=None, type=int,
+                        help="fit without this fold only, and write that; to run folds side by side")
     parser.add_argument("--threads", default=1, type=int)
     return parser.parse_args()
 
 
-def atomic_references(cache: Path | None) -> tuple[AnalyticConditionCase, ...]:
+def atomic_references(cache: Path | None, averaged: bool) -> tuple[AnalyticConditionCase, ...]:
     """The neutral atoms He-Ar of Stage 1, on a thousand points each."""
 
     if cache is not None and cache.exists():
         stored = torch.load(cache, weights_only=True)
+        if averaged and "gamma_up" not in stored[0]["inputs"]:
+            raise SystemExit(f"{cache} has no averaged density matrix; use another --atom-cache")
         return tuple(AnalyticConditionCase(**fields) for fields in stored)
-    cases = hf_atom_cases(axial=True)
+    cases = hf_atom_cases(axial=True, averaged=averaged)
     if not cases:
         raise SystemExit("the atomic references need PySCF; use --atoms-weight 0 to leave them out")
     if cache is not None:
@@ -120,17 +127,19 @@ def main() -> None:
     torch.set_num_threads(args.threads)
     torch.set_default_dtype(torch.float64)
     dataset = load_dataset(args.dataset)
-    energies = ReactionEnergies(dataset)
-    count = len(energies)
+    energies = ReactionEnergies(dataset, args.molecular_gain)
+    count, averaged = len(energies), energies.mesh.averaged
     if dataset["dispersion"] is None:
         print("# warning: this data set has no dispersion energies; the fit will absorb them")
     if args.init_checkpoint is not None:
         start, config = load_model(args.init_checkpoint, dtype=torch.float64)
         if config["architecture"] != "bounded-mgga":
             raise SystemExit("Stage 2 on density tables needs a bounded-mgga checkpoint")
+        if config["averaged_density_matrix"] and not averaged:
+            raise SystemExit("this functional needs tables built with --averaged-density-matrix")
     else:
         config = model_config({"architecture": "bounded-mgga", "hidden_dim": args.hidden_dim,
-                               "num_layers": args.num_layers})
+                               "num_layers": args.num_layers, "averaged_density_matrix": averaged})
         torch.manual_seed(args.seed)
         start = build_model(config).to(torch.float64)
         for network in (start.exchange_network, start.correlation_network):
@@ -148,10 +157,10 @@ def main() -> None:
 
     atoms = []
     if args.atoms_weight > 0.0:
-        atoms = [AtomicReferenceTerm(atomic_references(args.atom_cache), args.atoms_weight)]
+        atoms = [AtomicReferenceTerm(atomic_references(args.atom_cache, averaged), args.atoms_weight)]
     walls = []
     if args.wall_weight > 0.0:
-        walls = [StabilityTerm(points, args.wall_weight)
+        walls = [StabilityTerm(with_average(points) if averaged else points, args.wall_weight)
                  for points in (closed_shell_probes(), polarized_probes())]
 
     def fit(rows: torch.Tensor, ridge: float) -> tuple[torch.nn.Module, int]:
@@ -165,6 +174,23 @@ def main() -> None:
           f"{energies.atom_index.numel()} points on {len(energies.species)} atoms")
     print("# errors in kcal/mol, energies on r2SCAN's densities"
           + (" plus the gain of self-consistency to second order" if energies.relaxes else ""))
+    if args.only_fold is not None:
+        part = folds(count, args.folds, args.seed, energies.groups)[args.only_fold]
+        keep = torch.ones(count, dtype=torch.bool)
+        keep[part] = False
+        begin = time.perf_counter()
+        ridge = float(args.ridge)
+        model, steps = fit(torch.nonzero(keep).squeeze(-1), ridge)
+        with torch.no_grad():
+            errors, gains = energies.errors(model, part), energies.gains(model, part)
+        print(f"fold {args.only_fold} left out  {error_summary(errors, energies.atom_counts[part])}  "
+              f"(steps {steps}, {time.perf_counter() - begin:.0f} s)")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(checkpoint_payload(
+            model, config, stage="reaction-energies-fold", seed=args.seed, ridge=ridge,
+            molecular_gain=args.molecular_gain, fold=args.only_fold, left_out=part, errors=errors, gains=gains, steps=steps,
+        ), args.output)
+        return
     if not energies.relaxes:
         print("# warning: no response tables; the fit does not see what self-consistency changes")
     print(f"r2SCAN                     {error_summary(energies.base_error, energies.atom_counts)}")
@@ -224,7 +250,7 @@ def main() -> None:
         checkpoint_payload(
             model, config, stage="reaction-energies", seed=args.seed, ridge=best,
             atoms_weight=args.atoms_weight, energy_floor=args.energy_floor, reactions=energies.names,
-            wall_weight=args.wall_weight, unstable_share=unstable[1],
+            wall_weight=args.wall_weight, molecular_gain=args.molecular_gain, unstable_share=unstable[1],
             dataset={key: value for key, value in dataset["metadata"].items()},
             fitted_mae=float(errors.abs().mean()), r2scan_mae=float(energies.base_error.abs().mean()),
             left_out_mae=float(left_out[best].abs().mean()) if left_out else None,

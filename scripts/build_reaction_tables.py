@@ -29,7 +29,7 @@ import time  # noqa: E402
 
 import torch  # noqa: E402
 
-from attn_dft.descriptor_mesh import DescriptorMesh  # noqa: E402
+from attn_dft.descriptor_mesh import AVERAGED_SHAPE, DEFAULT_SHAPE, DescriptorMesh  # noqa: E402
 from attn_dft.reaction_tables import (  # noqa: E402
     ATOM_SPIN,
     BASIS,
@@ -38,6 +38,7 @@ from attn_dft.reaction_tables import (  # noqa: E402
     atom_record,
     closed_shell_record,
     dispersion_energy,
+    tabulate,
 )
 from attn_dft.response import closed_shell_response  # noqa: E402
 from attn_dft.skala_data import (  # noqa: E402
@@ -67,6 +68,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-response", action="store_true",
                         help="leave out the response tables; the fit then sees energies on "
                              "fixed densities only")
+    parser.add_argument("--averaged-density-matrix", action="store_true",
+                        help="tables for functionals that read the averaged density matrix")
+    parser.add_argument("--orbitals-from", default=None, type=Path,
+                        help="work directory of an earlier run in the same basis: its orbitals "
+                             "are used, and no molecule needs a self-consistent calculation")
     parser.add_argument("--no-dispersion", action="store_true",
                         help="leave out the D3(BJ) energies; the fit then absorbs dispersion")
     return parser.parse_args()
@@ -93,14 +99,18 @@ def save(record: dict, path: Path) -> None:
 def compute(job: tuple) -> tuple[str, str | None]:
     """One molecule in a worker process: its id, and an error message if it failed."""
 
-    record, path, basis, start_basis, max_memory, response = job
+    record, path, basis, start_basis, max_memory, response, averaged, earlier = job
     torch.set_num_threads(1)
+    mesh = DescriptorMesh(AVERAGED_SHAPE if averaged else DEFAULT_SHAPE)
     try:
         if path.exists():
             result = load(path, basis)
+        elif earlier is not None and earlier.exists():
+            result = retabulate(load(earlier, basis), mesh, max_memory)
+            save(result, path)
         else:
             result = closed_shell_record(
-                record.symbols, record.geometry_bohr, DescriptorMesh(), charge=record.charge,
+                record.symbols, record.geometry_bohr, mesh, charge=record.charge,
                 basis=basis, start_basis=start_basis, max_memory=max_memory,
             )
             result["basis"] = basis
@@ -108,13 +118,27 @@ def compute(job: tuple) -> tuple[str, str | None]:
         if response and result["converged"]:
             result["response"] = closed_shell_response(
                 record.symbols, record.geometry_bohr, result["orbitals"], charge=record.charge,
-                basis=basis, max_memory=max_memory,
+                basis=basis, max_memory=max_memory, averaged=averaged,
             )
             save(result, path)
         message = None if result["converged"] else "not self-consistent"
     except Exception as error:  # noqa: BLE001 - one bad molecule must not stop the run
         message = f"{type(error).__name__}: {error}"
     return record.record_id, message
+
+
+def retabulate(record: dict, mesh: DescriptorMesh, max_memory: float) -> dict:
+    """An earlier record with its density on another mesh."""
+
+    from pyscf import gto
+
+    atoms = list(zip(record["symbols"], (tuple(xyz) for xyz in record["geometry_bohr"])))
+    mol = gto.M(atom=atoms, unit="Bohr", basis=record["basis"], charge=record["charge"], spin=0,
+                verbose=0, max_memory=max_memory)
+    table, _, _ = tabulate(mol, record["orbitals"].double().numpy(), mesh)
+    used = torch.nonzero(table).squeeze(-1)
+    kept = {key: value for key, value in record.items() if key != "response"}
+    return {**kept, "nodes": used.to(torch.int32), "node_weights": table[used].to(torch.float32)}
 
 
 def load(path: Path, basis: str) -> dict:
@@ -155,14 +179,18 @@ def main() -> None:
     for symbol in elements:
         path = atom_folder / f"{symbol}.pt"
         if not path.exists() or (response and "response" not in load(path, args.basis)):
-            result = atom_record(symbol, basis=args.basis, response=response)
+            result = atom_record(symbol, basis=args.basis, response=response,
+                                 averaged=args.averaged_density_matrix)
             if not result["converged"]:
                 raise SystemExit(f"the {symbol} atom did not converge")
             save({**result, "basis": args.basis}, path)
     print(f"molecules,{len(molecules)}\natoms,{' '.join(elements)}", flush=True)
 
     paths = {record.record_id: folder / f"{record.record_id}.pt" for record in molecules}
-    jobs = [(record, paths[record.record_id], args.basis, args.start_basis, args.max_memory, response)
+    earlier = None if args.orbitals_from is None else args.orbitals_from / "molecules"
+    jobs = [(record, paths[record.record_id], args.basis, args.start_basis, args.max_memory, response,
+             args.averaged_density_matrix,
+             None if earlier is None else earlier / f"{record.record_id}.pt")
             for record in molecules if unfinished(paths[record.record_id], args.basis, response)]
     print(f"to_compute,{len(jobs)}", flush=True)
     failed: dict[str, str] = {}
@@ -200,7 +228,7 @@ def main() -> None:
         for result in (*records.values(), *atoms.values()):
             result.pop("response", None)
     dataset = assemble_dataset(
-        DescriptorMesh(), records, atoms, reactions, dispersion, basis=args.basis,
+        DescriptorMesh(AVERAGED_SHAPE if args.averaged_density_matrix else DEFAULT_SHAPE), records, atoms, reactions, dispersion, basis=args.basis,
         source=str(args.molecules.name),
         dispersion_model=None if args.no_dispersion else "D3(BJ), r2SCAN parameters, two-body",
         source_doi=TAE25_RECORD_DOI, seed=args.seed, left_out=sorted(set(paths) - {r.split(":", 1)[1] for r in records}),
