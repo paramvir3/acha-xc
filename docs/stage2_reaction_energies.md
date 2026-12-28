@@ -218,8 +218,62 @@ they are not comparable one to one.
 
 The second and third line are kernel estimates, not functionals; the fit script prints the
 third. The form of the functional costs little. Stability and smoothness cost 0.2 to 0.3.
-The rest is information a semilocal functional does not have, and data. The third line keeps falling with more molecules: with 50, 100, 200,
-400 and 584 molecules it is 2.20, 1.47, 1.10, 0.90 and 0.82.
+The rest is information a semilocal functional does not have, and data. The third line keeps
+falling with more molecules: with 50, 100, 200, 400 and 584 molecules it is 2.20, 1.47, 1.10,
+0.90 and 0.82.
+
+The third line is not an accuracy a self-consistent functional can be expected to reach. A
+correction this flexible fits the energies by changing the potential strongly. Its estimated
+`Δ_M` is about 110 kcal/mol per molecule, against 5.6 for this fit, and the second-order
+formula no longer holds for a change that large. The next section repeats the estimate with a
+limit on `Δ_M`.
+
+### Does the starting functional matter?
+
+The fit starts from r²SCAN. [Skala](https://arxiv.org/abs/2506.14665) instead multiplies LDA
+exchange by a learned factor. The same kernel estimate, learning the difference from other
+starting functionals, compares the two choices. Errors on left-out molecules by the number of
+molecules fitted, in kcal/mol, on r²SCAN's densities without a limit on `Δ_M`:
+
+| Start | 50 | 100 | 200 | 400 | 584 |
+| --- | --- | --- | --- | --- | --- |
+| LDA exchange | 24.83 | 5.45 | 1.12 | 0.97 | 0.82 |
+| LDA exchange and correlation | 17.69 | 1.61 | 1.08 | 1.02 | 0.81 |
+| PBE | 3.14 | 1.55 | 1.09 | 0.95 | 0.81 |
+| TPSS | 2.79 | 1.56 | 1.09 | 0.96 | 0.82 |
+| r²SCAN | 2.70 | 1.50 | 1.09 | 0.95 | 0.82 |
+
+The r²SCAN line differs from the numbers above for small fits, because the setup does: larger
+shifts per element are allowed, since LDA starts thousands of kcal/mol off, and smoothness and
+strength are chosen within the fitted molecules.
+
+From about 200 molecules on the start hardly matters here. But with 584 molecules the
+corrections to LDA, PBE and r²SCAN all have a `Δ_M` of 106 to 123 kcal/mol; TPSS was not
+checked. The smallest error when the average `Δ_M` may not exceed a limit, for 146 left-out
+molecules and 584 fitted:
+
+| Start | `Δ_M` ≤ 2 | ≤ 5 | ≤ 10 | ≤ 50 | ≤ 200 |
+| --- | --- | --- | --- | --- | --- |
+| LDA exchange | 1.76 | 1.33 | 1.14 | 0.88 | 0.82 |
+| LDA exchange and correlation | 1.54 | 1.31 | 1.06 | 0.88 | 0.81 |
+| PBE | 1.55 | 1.09 | 1.09 | 0.89 | 0.82 |
+| r²SCAN | 1.27 | 1.04 | 1.04 | 0.89 | 0.81 |
+
+At a `Δ_M` like that of this fit, r²SCAN is 0.3 better than LDA. Where the molecules give no
+information, the start remains: the correction to LDA exchange misses the energy of the
+uniform gas by 29 and 38 % of LDA exchange at `r_s` = 5 and 9, the one to r²SCAN by 4 and 2 %.
+
+Limits of this comparison:
+
+- `Δ_M` is measured from r²SCAN's density, which favours r²SCAN. LDA exchange has a `Δ_M` of
+  17 before anything is learned.
+- The second table uses one split. The best setting was picked on the left-out molecules, and
+  `Δ_M` is averaged over 49 of them.
+- No functional starting from LDA was run self-consistently, and none had the stability wall.
+- It covers 730 molecules and functions of `(r_s, s, α)`. It says nothing about nonlocal
+  functionals or about fits to far more data, such as Skala's.
+
+These were single tests; their scripts are not in the repository.
 
 ## Accuracy of the approximations
 

@@ -887,9 +887,24 @@ there instead of $1.01$.
 
 A kernel estimate of the best smooth function of $(r_s,s,\alpha)$, on fixed densities and
 without the stability wall, reaches $0.81$~kcal/mol. It falls from $0.90$ to $0.82$ between
-$400$ and $584$ molecules, so more data should help. This is cross-validation inside one
+$400$ and $584$ molecules, so more data should help. A self-consistent functional cannot be
+expected to reach it: the estimated second-order gain of self-consistency of so flexible a
+correction is about $110$~kcal/mol per molecule, against $5.6$ for our fit, far beyond
+the range of the second-order formula. The table is cross-validation inside one
 data set. The other functionals in the table were not fitted to it, so the table is not a
 ranking.
+
+\emph{Starting functional.} Skala~\cite{Skala2025} multiplies LDA exchange by a learned factor;
+we start from \rtscan. With $584$ molecules the kernel estimate gives $0.81$--$0.82$~kcal/mol
+from LDA, PBE, TPSS and \rtscan{} alike, but with $50$ it gives $24.8$ from LDA exchange and
+$2.7$ from \rtscan. At $584$ molecules the gains from LDA, PBE and \rtscan{} are all
+$106$--$123$~kcal/mol. If the average gain may not exceed $5$~kcal/mol, the smallest errors are $1.33$
+from LDA exchange, $1.31$ from LDA exchange and correlation, $1.09$ from PBE and $1.04$ from
+\rtscan. This second comparison uses one split of $146$ left-out molecules, on which the best
+setting was also picked, and it measures the gain from \rtscan's density, which favours
+\rtscan. No functional starting from LDA was run self-consistently. The result holds for
+semilocal functions and this small data set, not for nonlocal functionals or fits to far
+more data.
 
 \emph{Independent test.} We applied the functional fitted to all $730$ molecules to the
 $163$ closed-shell molecules of W4-17~\cite{W417}, none of them fitted, with energies and
