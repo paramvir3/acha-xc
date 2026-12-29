@@ -60,6 +60,8 @@ from .reaction_tables import (
 #: Rows of a molecule's table, and the random functionals they are chosen from.  Half as many
 #: rows from 32 functionals lose 8 to 11 % of the gain of BH3P2Si.
 DIRECTIONS, TRIALS = 48, 96
+#: Rows with the averaged density matrix: 48 find 5 to 10 % less of the gain.
+AVERAGED_DIRECTIONS = 96
 #: The same for an atom, where more change the gain by less than 3 %.
 ATOM_DIRECTIONS, ATOM_TRIALS = 24, 32
 #: Smallest energy difference of an occupied and an empty orbital, in hartree.
@@ -178,7 +180,7 @@ def _canonical(mol: Any, fock: Any, occupied: Any) -> tuple[Any, Any, Any]:
 
 def closed_shell_response(
     symbols: Any, geometry_bohr: Any, orbitals: torch.Tensor, charge: int = 0, basis: str = BASIS,
-    directions: int = DIRECTIONS, mesh: DescriptorMesh | None = None, max_memory: float = 1000.0,
+    directions: int | None = None, mesh: DescriptorMesh | None = None, max_memory: float = 1000.0,
     averaged: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Table of a closed-shell molecule from the occupied orbitals of its r2SCAN calculation.
@@ -190,6 +192,8 @@ def closed_shell_response(
     import numpy as np
     from pyscf import dft, gto
 
+    if directions is None:
+        directions = AVERAGED_DIRECTIONS if averaged else DIRECTIONS
     if mesh is None:
         mesh = DescriptorMesh(shape=AVERAGED_RESPONSE_SHAPE if averaged else RESPONSE_SHAPE)
     atoms = [(symbol, tuple(xyz)) for symbol, xyz in zip(symbols, geometry_bohr, strict=True)]

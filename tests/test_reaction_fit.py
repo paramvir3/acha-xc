@@ -13,6 +13,7 @@ from attn_dft.reaction_fit import (
     AtomicReferenceTerm,
     ReactionEnergies,
     ReactionTerm,
+    ResolutionTerm,
     StabilityTerm,
     _step_before_wall,
     between_isomers,
@@ -278,6 +279,42 @@ class AtomicReferenceResiduals(unittest.TestCase):
         grads = torch.cat([g.reshape(-1) for g in torch.autograd.grad(loss, list(model.parameters()))])
         self.assertLess(float((2.0 * jacobian.T @ residual - grads).abs().max()),
                         1.0e-9 * float(grads.abs().max()))
+
+
+class Resolution(unittest.TestCase):
+    def setUp(self) -> None:
+        self.energies = ReactionEnergies(made_up_dataset(6)[0])
+        self.term = ResolutionTerm(self.energies, weight=2.0, count=200)
+
+    def test_only_what_cubics_miss_costs(self) -> None:
+        """r2SCAN costs nothing, a cubic in the mesh coordinates neither, a quartic does."""
+
+        self.assertLess(float(self.term.residuals(BoundedMetaGGA().double()).detach().abs().max()), 1.0e-9)
+        points, mesh = self.term.inputs, self.energies.mesh
+        rho = 2.0 * points["rho_up"]
+        x = mesh.coordinates(rho, 2.0 * points["grad_rho_up"].norm(dim=-1), 2.0 * points["tau_up"])
+        z = (x - mesh.lower[:, None]) / mesh.spacing[:, None] / 10.0
+        for power, resolved in ((3, True), (4, False)):
+            change = rho.pow(4.0 / 3.0) * z.pow(power).sum(dim=0)
+            cost = float((self.term.scale * change.reshape(-1, 5)).sum(dim=1).abs().max())
+            size = float((self.term.scale * change.reshape(-1, 5)).abs().max())
+            self.assertEqual(cost < 1.0e-9 * size, resolved)
+
+    def test_jacobian_matches_finite_differences(self) -> None:
+        model = random_model(3)
+        parameters = list(model.parameters())
+        theta = torch.nn.utils.parameters_to_vector(parameters).detach().clone()
+        direction = torch.randn(theta.shape, dtype=torch.float64, generator=torch.Generator().manual_seed(2))
+        residual, jacobian = self.term.residuals_and_jacobian(model)
+        with torch.no_grad():
+            self.assertLess(float((self.term.residuals(model) - residual).abs().max()),
+                            1.0e-9 * float(residual.abs().max()))
+            ends = []
+            for sign in (1.0, -1.0):
+                torch.nn.utils.vector_to_parameters(theta + sign * 1.0e-5 * direction, parameters)
+                ends.append(self.term.residuals(model))
+        slope = (ends[0] - ends[1]) / 2.0e-5
+        self.assertLess(float((jacobian @ direction - slope).norm() / slope.norm()), 1.0e-5)
 
 
 class StabilityWall(unittest.TestCase):

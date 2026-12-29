@@ -56,7 +56,8 @@ SCF_GRID_LEVEL, MODEL_SCF_GRID_LEVEL, ENERGY_GRID_LEVEL = 1, 2, 3
 #: Mesh of the response tables.  It is coarser than that of the energies, because the gain of
 #: a few kcal/mol needs a few per cent only.
 RESPONSE_SHAPE = (22, 24, 24)
-AVERAGED_RESPONSE_SHAPE = (22, 24, 24, 9)
+#: The gain is most sensitive to the last axis: 9 nodes lose 10 to 20 % of it.
+AVERAGED_RESPONSE_SHAPE = (22, 24, 24, 20)
 #: Megabytes of orbital values on grid points held at a time.  Outside Linux PySCF does
 #: not see what it already uses, and would take the whole budget again for them.
 BLOCK_MEMORY = 150.0
@@ -215,6 +216,44 @@ def tabulate(
     return table, exchange_correlation, electrons
 
 
+def learned_energy(
+    mol: Any, occupied: Any, model: torch.nn.Module, grid_level: int = ENERGY_GRID_LEVEL
+) -> float:
+    """What ``model`` adds to r2SCAN's energy for a closed shell, in hartree.
+
+    Evaluated at the points of the grid, without a descriptor mesh.  A fitted functional can
+    vary faster than the mesh resolves, so its errors must be judged with this.
+    """
+
+    import numpy as np
+    from pyscf import dft
+
+    grids = dft.gen_grid.Grids(mol)
+    grids.level = grid_level
+    grids.build(with_non0tab=True)
+    numint, twice = dft.numint.NumInt(), np.full(occupied.shape[1], 2.0)
+    averaged = AveragedBasis(mol) if getattr(model, "averaged_density_matrix", False) else None
+    energy = 0.0
+    for ao, mask, weights, points in numint.block_loop(
+        mol, grids, mol.nao, deriv=1, max_memory=BLOCK_MEMORY
+    ):
+        rho = 0.5 * numint.eval_rho2(mol, ao, occupied, twice, mask, "MGGA", with_lapl=False)
+        keep = 2.0 * rho[0] > DENSITY_CUTOFF
+        if not keep.any():
+            continue
+        fields = {"rho": rho[0], "grad_rho": rho[1:4].T, "tau": rho[-1]}
+        if averaged is not None:
+            fields["gamma"] = spin_average(averaged, points, rho[0], ao[0] @ occupied, occupied)[0]
+        inputs = {f"{name}_{spin}": torch.as_tensor(np.ascontiguousarray(field[keep]))
+                  for name, field in fields.items() for spin in ("up", "down")}
+        with torch.no_grad():
+            out = model(**inputs, quadrature_weights=torch.as_tensor(weights[keep]))
+        density = (out.xc_energy_density - out.anchor_exchange_energy_density
+                   - out.anchor_correlation_energy_density)
+        energy += float(density @ torch.as_tensor(weights[keep]))
+    return energy
+
+
 def closed_shell_record(
     symbols: Iterable[str],
     geometry_bohr: Iterable[Iterable[float]],
@@ -243,7 +282,8 @@ def closed_shell_record(
     needs about 0.5 GB on top.
 
     With a ``model`` the density is the model's self-consistent one, and ``base_energy``
-    is r2SCAN's energy of that density.  Energies of the model on it are then exact, and
+    is r2SCAN's energy of that density; ``learned_energy``, in hartree, is what the model
+    adds, without the mesh (:func:`learned_energy`).  Energies of the model are then exact, and
     those of another model :math:`\theta'` are too high by a term of second order in the
     difference of the two potentials.  ``orbitals`` of an earlier record in the same basis
     save the calculation in ``start_basis``.
@@ -277,7 +317,11 @@ def closed_shell_record(
     )
     used = torch.nonzero(table).squeeze(-1)
     occupied = mf.mo_occ > 0
+    extra = {} if model is None else {
+        "learned_energy": learned_energy(mol, mf.mo_coeff[:, occupied], model, energy_grid_level)
+    }
     return {
+        **extra,
         "symbols": list(symbols),
         "geometry_bohr": [[float(x) for x in xyz] for _, xyz in atoms],
         "charge": int(charge),
@@ -539,7 +583,8 @@ def assemble_dataset(
 def load_dataset(path: str | Path) -> dict[str, Any]:
     """Read a dataset written with ``torch.save``; refuses anything but tensors and plain values."""
 
-    dataset = torch.load(path, map_location="cpu", weights_only=True)
+    # mapped, not read: fits that run side by side share the memory of large tables
+    dataset = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     if not isinstance(dataset, dict) or dataset.get("format") != FORMAT:
         raise ValueError(f"{path} is not a {FORMAT} file; build it with scripts/build_reaction_tables.py")
     return dataset

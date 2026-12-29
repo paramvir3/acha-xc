@@ -40,6 +40,7 @@ from attn_dft.reaction_fit import (
     AtomicReferenceTerm,
     ReactionEnergies,
     ReactionTerm,
+    ResolutionTerm,
     StabilityTerm,
     error_summary,
     folds,
@@ -70,6 +71,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--wall-weight", default=1000.0, type=float,
                         help="weight of the wall that keeps the energy stable against rapid "
                              "oscillations of the orbitals; 0 to leave it out")
+    parser.add_argument("--resolution-weight", default=0.0, type=float,
+                        help="weight of the penalty on features narrower than the mesh of the "
+                             "tables, whose energies the fit would get wrong; 0 to leave it out")
     parser.add_argument("--energy-floor", default=ENERGY_FLOOR, type=float, help="hartree")
     parser.add_argument("--folds", default=5, type=int, help="0 to skip cross-validation")
     parser.add_argument("--kernel-reactions", default=1000, type=int,
@@ -158,6 +162,9 @@ def main() -> None:
     atoms = []
     if args.atoms_weight > 0.0:
         atoms = [AtomicReferenceTerm(atomic_references(args.atom_cache, averaged), args.atoms_weight)]
+    resolved = []
+    if args.resolution_weight > 0.0:
+        resolved = [ResolutionTerm(energies, args.resolution_weight, seed=args.seed)]
     walls = []
     if args.wall_weight > 0.0:
         walls = [StabilityTerm(with_average(points) if averaged else points, args.wall_weight)
@@ -165,7 +172,7 @@ def main() -> None:
 
     def fit(rows: torch.Tensor, ridge: float) -> tuple[torch.nn.Module, int]:
         model = new_model()
-        terms = [ReactionTerm(energies, rows, args.energy_floor), *atoms, *walls]
+        terms = [ReactionTerm(energies, rows, args.energy_floor), *atoms, *resolved, *walls]
         history = gauss_newton_fit(model, terms, ridge=ridge, max_steps=args.max_steps,
                                    tolerance=args.tolerance)
         return model, len(history)
@@ -188,7 +195,8 @@ def main() -> None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         torch.save(checkpoint_payload(
             model, config, stage="reaction-energies-fold", seed=args.seed, ridge=ridge,
-            molecular_gain=args.molecular_gain, fold=args.only_fold, left_out=part, errors=errors, gains=gains, steps=steps,
+            molecular_gain=args.molecular_gain, resolution_weight=args.resolution_weight,
+            fold=args.only_fold, left_out=part, errors=errors, gains=gains, steps=steps,
         ), args.output)
         return
     if not energies.relaxes:
@@ -250,7 +258,8 @@ def main() -> None:
         checkpoint_payload(
             model, config, stage="reaction-energies", seed=args.seed, ridge=best,
             atoms_weight=args.atoms_weight, energy_floor=args.energy_floor, reactions=energies.names,
-            wall_weight=args.wall_weight, molecular_gain=args.molecular_gain, unstable_share=unstable[1],
+            wall_weight=args.wall_weight, resolution_weight=args.resolution_weight,
+            molecular_gain=args.molecular_gain, unstable_share=unstable[1],
             dataset={key: value for key, value in dataset["metadata"].items()},
             fitted_mae=float(errors.abs().mean()), r2scan_mae=float(energies.base_error.abs().mean()),
             left_out_mae=float(left_out[best].abs().mean()) if left_out else None,

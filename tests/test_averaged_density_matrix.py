@@ -21,14 +21,14 @@ from attn_dft.checkpoints import build_model, checkpoint_payload, load_model, mo
 from attn_dft.constants import HARTREE_TO_KCAL_PER_MOL, PI
 from attn_dft.descriptor_mesh import DescriptorMesh
 from attn_dft.reaction_fit import learned_density, parameter_derivatives
-from attn_dft.reaction_tables import atom_record, closed_shell_record
+from attn_dft.reaction_tables import AVERAGED_RESPONSE_SHAPE, atom_record, closed_shell_record, learned_energy
 from attn_dft.response import closed_shell_response, learned_potential, unpack
 from attn_dft.stability import closed_shell_probes, polarized_probes, ripples, with_average
 
 HAS_PYSCF = importlib.util.find_spec("pyscf") is not None
 SMALL = "def2-svp"
 WATER = ("O", "H", "H"), [[0.0, 0.0, 0.22], [0.0, 1.43, -0.89], [0.0, -1.43, -0.89]]
-TEST_SHAPE = (24, 28, 28, 14)
+TEST_SHAPE = (24, 28, 28, 18)
 
 
 def functional(seed: int, size: float) -> BoundedMetaGGA:
@@ -259,7 +259,7 @@ class InABasis(unittest.TestCase):
         fine = DescriptorMesh(TEST_SHAPE)
         start = closed_shell_record(symbols, geometry, fine, basis=SMALL, start_basis=SMALL)
         table = closed_shell_response(symbols, geometry, start["orbitals"], basis=SMALL, averaged=True)
-        dataset_mesh = DescriptorMesh((22, 24, 24, 9))
+        dataset_mesh = DescriptorMesh(AVERAGED_RESPONSE_SHAPE)
         for seed in (1, 2):
             model = functional(seed, 0.3)
             own = closed_shell_record(symbols, geometry, fine, basis=SMALL, start_basis=SMALL, model=model)
@@ -270,6 +270,27 @@ class InABasis(unittest.TestCase):
                           for r in (start, own)]
                 pull = unpack(table).double() @ dataset_mesh.learned_enhancement(model)[table["nodes"].long()]
             self.check(energy, pull)
+
+    def test_energy_without_the_mesh(self) -> None:
+        """Agrees with a mesh that resolves the functional, for both kinds of functional."""
+
+        from pyscf import gto
+
+        symbols, geometry = WATER
+        mol = gto.M(atom=list(zip(symbols, geometry)), unit="Bohr", basis=SMALL, verbose=0)
+        torch.manual_seed(3)
+        plain = BoundedMetaGGA().double()
+        with torch.no_grad():
+            plain.exchange_network[-1].weight.normal_(0.0, 0.1)
+        for model, shape in ((plain, (40, 48, 48)), (functional(3, 0.3), (32, 40, 40, 24))):
+            mesh = DescriptorMesh(shape)
+            own = closed_shell_record(symbols, geometry, mesh, basis=SMALL, start_basis=SMALL, model=model)
+            with torch.no_grad():
+                tabulated = float(mesh.learned_enhancement(model)[own["nodes"].long()] @ own["node_weights"].double())
+            self.assertGreater(abs(tabulated), 1.0e-3)
+            self.assertLess(abs(own["learned_energy"] - tabulated), 1.0e-4)
+            self.assertAlmostEqual(learned_energy(mol, own["orbitals"].double().numpy(), model),
+                                   own["learned_energy"], places=6)
 
     def test_response_of_atoms(self) -> None:
         for symbol in ("Be", "O"):

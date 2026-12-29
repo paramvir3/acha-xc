@@ -29,13 +29,14 @@ The objective is a sum of squares,
 .. math::
 
     L(\theta)=\frac{\sum_R\omega_R\,(\Delta E_R-\Delta E_R^{\rm ref})^2}{\sum_R\omega_R}
-        +w_{\rm atoms}L_{\rm ref}(\theta)+w_mL_m(\theta)
+        +w_{\rm atoms}L_{\rm ref}(\theta)+w_mL_m(\theta)+w_rL_r(\theta)
         +\lambda\,|\theta-\theta_0|^2,\qquad
     \omega_R=\frac1{\epsilon+|\Delta E_R^{\rm ref}|},
 
 with energies in kcal/mol, :math:`L_{\rm ref}` the Stage 1 loss on the exact exchange and
 correlation energies of atoms (:func:`attn_dft.stages.reference_energy_loss`),
-:math:`L_m` a wall against energies without a lower bound (:class:`StabilityTerm`), and
+:math:`L_m` a wall against energies without a lower bound (:class:`StabilityTerm`),
+:math:`L_r` a penalty on what the mesh does not resolve (:class:`ResolutionTerm`), and
 :math:`\theta_0` the parameters at the start.  The functional has 802 parameters, so
 :func:`gauss_newton_fit` solves the full normal equations at every step.  Their
 Jacobian costs about as much as three gradient steps (:func:`parameter_derivatives`).
@@ -435,6 +436,71 @@ class AtomicReferenceTerm:
             torch.cat([self.scale * (energy[k] - self.reference[k]) for k in range(2)]),
             torch.cat([self.scale[:, None] * slope[k] for k in range(2)]),
         )
+
+
+class ResolutionTerm:
+    r"""A penalty on what the descriptor mesh does not resolve.
+
+    The tables hold a functional only as far as cubic interpolation between their nodes
+    reproduces it.  A fit without this term finds features narrower than the mesh, whose
+    energies in the tables are wrong.  Along every axis :math:`k`, ``count`` points
+    :math:`x` are drawn at random between two neighboring nodes, and with :math:`I_kg` the
+    interpolation along that axis from the four nodes around the point
+
+    .. math::
+
+        w\,\frac1N\sum_k\sum_{i=1}^N\bigl[U\,(g_\theta-I_kg_\theta)(x_{ki})\bigr]^2 .
+
+    Nodes are drawn in proportion to :math:`\sum_R|C_{Ra}|`, and :math:`U` is the mean of
+    :math:`\sum_a|C_{Ra}|` over the reactions.  An average is therefore the square of the
+    error, in kcal/mol, of a reaction whose points all err alike: more than a real one.
+    """
+
+    def __init__(
+        self, energies: ReactionEnergies, weight: float = 0.1, count: int = 1500, seed: int = 0
+    ) -> None:
+        mesh, generator = energies.mesh, torch.Generator().manual_seed(seed)
+        use = torch.zeros(len(energies.nodes), dtype=torch.float64)
+        for row in energies.contraction:
+            use += row.abs()
+        axes = len(mesh.shape)
+        chosen = energies.nodes[torch.multinomial(use, axes * count, replacement=True, generator=generator)]
+        index, rest = [], chosen
+        for size in reversed(mesh.shape):
+            index.insert(0, rest % size)
+            rest = rest // size
+        #: Mesh coordinates in units of the spacing, ``[axes, points, 5]``: four nodes and a point.
+        place = torch.stack(index).double()[:, :, None].repeat(1, 1, 5)
+        t = torch.rand(axes * count, dtype=torch.float64, generator=generator)
+        for k, size in enumerate(mesh.shape):
+            own = slice(k * count, (k + 1) * count)
+            first = (index[k][own] - 1).clamp(0, size - 4).double()
+            place[k, own] = first[:, None] + torch.arange(5, dtype=torch.float64)
+            place[k, own, 4] = first + 1.0 + t[own]
+        self.inputs = mesh.inputs_at(
+            (mesh.lower[:, None, None] + mesh.spacing[:, None, None] * place).reshape(axes, -1)
+        )
+        difference = torch.stack((
+            t * (t - 1.0) * (t - 2.0) / 6.0, -(t + 1.0) * (t - 1.0) * (t - 2.0) / 2.0,
+            (t + 1.0) * t * (t - 2.0) / 2.0, -(t + 1.0) * t * (t - 1.0) / 6.0, torch.ones_like(t),
+        ), dim=1)
+        size = HARTREE_TO_KCAL_PER_MOL * float(use.sum()) / len(energies)
+        density = 2.0 * self.inputs["rho_up"].reshape(-1, 5)
+        self.scale = (weight / count) ** 0.5 * size * difference / density.pow(4.0 / 3.0)
+
+    def residuals(self, model: nn.Module) -> torch.Tensor:
+        (change,) = learned_density(model(**self.inputs))
+        return (self.scale * change.reshape(-1, 5)).sum(dim=1)
+
+    def residuals_and_jacobian(self, model: nn.Module) -> tuple[torch.Tensor, torch.Tensor]:
+        values, slopes = [], []
+        for points, (value,), (derivative,) in parameter_derivatives(
+            model, self.inputs, learned_density, chunk=4000
+        ):
+            scale = self.scale.reshape(-1)[points]
+            values.append((scale * value).reshape(-1, 5).sum(dim=1))
+            slopes.append((scale[:, None] * derivative).reshape(-1, 5, derivative.shape[1]).sum(dim=1))
+        return torch.cat(values), torch.cat(slopes)
 
 
 class StabilityTerm:

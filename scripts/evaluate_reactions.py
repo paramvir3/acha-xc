@@ -24,14 +24,19 @@ import torch  # noqa: E402
 
 from attn_dft.checkpoints import build_model, model_config, read_checkpoint  # noqa: E402
 from attn_dft.constants import HARTREE_TO_KCAL_PER_MOL  # noqa: E402
-from attn_dft.descriptor_mesh import AVERAGED_SHAPE, DEFAULT_SHAPE, DescriptorMesh  # noqa: E402
+from attn_dft.descriptor_mesh import DescriptorMesh  # noqa: E402
 from attn_dft.reaction_fit import (  # noqa: E402
     ReactionEnergies,
     error_summary,
     folds,
     learned_density,
 )
-from attn_dft.reaction_tables import atom_record, closed_shell_record, load_dataset  # noqa: E402
+from attn_dft.reaction_tables import (  # noqa: E402
+    atom_record,
+    closed_shell_record,
+    learned_energy,
+    load_dataset,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -56,24 +61,29 @@ def functional(path: Path, fold: int | None) -> torch.nn.Module:
 
 
 def energies(job: tuple) -> tuple[str, int | None, float, float, bool]:
-    """Energy of one system on r2SCAN's density and on the functional's own, in hartree."""
+    """Energy of one system on r2SCAN's density and on the functional's own, in hartree.
+
+    Of the functional itself, at the points of the grid, not of its tabulated form.
+    """
 
     name, fold, checkpoint, path = job
     torch.set_num_threads(1)
     model = functional(checkpoint, fold)
     stored = torch.load(path, weights_only=True)
     if "nodes" in stored:
-        averaged = getattr(model, "averaged_density_matrix", False)
-        mesh = DescriptorMesh(AVERAGED_SHAPE if averaged else DEFAULT_SHAPE)
-        with torch.no_grad():
-            enhancement = mesh.learned_enhancement(model)
+        from pyscf import gto
+
+        mol = gto.M(atom=list(zip(stored["symbols"], (tuple(xyz) for xyz in stored["geometry_bohr"]))),
+                    unit="Bohr", basis=stored["basis"], charge=stored["charge"], spin=0, verbose=0)
+        # the tables of this record are not used: any mesh will do
         own = closed_shell_record(
-            stored["symbols"], stored["geometry_bohr"], mesh, charge=stored["charge"],
+            stored["symbols"], stored["geometry_bohr"], DescriptorMesh(), charge=stored["charge"],
             basis=stored["basis"], model=model, orbitals=stored["orbitals"],
         )
+        stored["learned_energy"] = learned_energy(mol, stored["orbitals"].double().numpy(), model)
 
         def learned(record: dict) -> float:
-            return float(enhancement[record["nodes"].long()] @ record["node_weights"].double())
+            return record["learned_energy"]
     else:
         own = atom_record(path.stem, basis=stored["basis"], model=model)
 
@@ -137,6 +147,14 @@ def main() -> None:
     print(f"# errors in kcal/mol, {int(complete.sum())} of {len(rows)} reactions self-consistent")
     print(f"r2SCAN                             {error_summary(data.base_error[keep], counts)}")
     print(f"this fit, r2SCAN's densities       {error_summary(fixed[complete], counts)}")
+    tabulated = torch.empty(len(rows))
+    for fold in {fold_of[row] for row in rows}:
+        places = torch.tensor([k for k, row in enumerate(rows) if fold_of[row] == fold])
+        with torch.no_grad():
+            tabulated[places] = data.errors(functional(args.checkpoint, fold),
+                                            torch.tensor(rows)[places], relaxed=False)
+    off = (tabulated - fixed)[complete].abs()
+    print(f"  which the tables of the fit miss by {off.mean():.3f} on average, at most {off.max():.2f}")
     if data.relaxes:
         estimate = torch.empty(len(rows))
         for fold in {fold_of[row] for row in rows}:

@@ -57,8 +57,8 @@ RS_RANGE = (0.03, 100.0)
 #: Ends of the :math:`s/(1+s)` and :math:`\alpha/(1+\alpha)` axes: 32 and 99.
 S_MAX, ALPHA_MAX = 32.0, 99.0
 #: Shape with the axis of the averaged density matrix, and the end of that axis in :math:`q`.
-AVERAGED_SHAPE = (28, 32, 32, 12)
-Q_MAX = 0.98
+AVERAGED_SHAPE = (36, 40, 36, 32)
+Q_MAX = 0.999
 #: Points below this density carry no weight.
 DENSITY_CUTOFF = 1.0e-12
 
@@ -80,6 +80,7 @@ class DescriptorMesh:
         rs_range: tuple[float, float] = RS_RANGE,
         s_max: float = S_MAX,
         alpha_max: float = ALPHA_MAX,
+        q_max: float = Q_MAX,
     ) -> None:
         if min(shape) < 4:
             raise ValueError("cubic interpolation needs at least four nodes per axis")
@@ -93,7 +94,8 @@ class DescriptorMesh:
             (upper[0].log(), upper[1] / (1.0 + upper[1]), upper[2] / (1.0 + upper[2]))
         )
         if len(self.shape) == 4:
-            end = torch.tensor([Q_MAX], dtype=torch.float64)
+            self.q_max = float(q_max)
+            end = torch.tensor([self.q_max], dtype=torch.float64)
             self.lower, self.upper = torch.cat((self.lower, -end)), torch.cat((self.upper, end))
         counts = torch.tensor(self.shape, dtype=torch.float64)
         self.spacing = (self.upper - self.lower) / (counts - 1.0)
@@ -132,6 +134,7 @@ class DescriptorMesh:
             "rs_range": [float(self.lower[0].exp()), float(self.upper[0].exp())],
             "s_max": float(self.upper[1] / (1.0 - self.upper[1])),
             "alpha_max": float(self.upper[2] / (1.0 - self.upper[2])),
+            **({"q_max": self.q_max} if self.averaged else {}),
         }
 
     def coordinates(
@@ -293,15 +296,30 @@ class DescriptorMesh:
     def model_inputs(self) -> dict[str, torch.Tensor]:
         """Spin densities, gradients and kinetic energy densities at the nodes."""
 
-        rho = self.density
+        return self._inputs(self.rs, self.s, self.alpha, self.gamma)
+
+    def inputs_at(self, coordinates: torch.Tensor) -> dict[str, torch.Tensor]:
+        """:meth:`model_inputs` at any points, ``[axes, N]`` mesh coordinates."""
+
+        log_rs, mapped_s, mapped_alpha, *average = coordinates
+        rs = log_rs.exp()
+        gamma = (
+            3.0 / (4.0 * PI * rs**3) * (UNIFORM_RATIO + torch.atanh(average[0]) / AVERAGE_SLOPE)
+            if average else None
+        )
+        return self._inputs(rs, mapped_s / (1.0 - mapped_s), mapped_alpha / (1.0 - mapped_alpha), gamma)
+
+    @staticmethod
+    def _inputs(
+        rs: torch.Tensor, s: torch.Tensor, alpha: torch.Tensor, gamma: torch.Tensor | None
+    ) -> dict[str, torch.Tensor]:
+        rho = 3.0 / (4.0 * PI * rs**3)
         kf = _KF * rho.pow(1.0 / 3.0)
-        grad_norm = 2.0 * kf * rho * self.s
-        tau = self.alpha * _TAU_UNIF * rho.pow(5.0 / 3.0) + grad_norm.pow(2) / (8.0 * rho)
-        gradient = torch.zeros(self.size, 3, dtype=torch.float64)
+        grad_norm = 2.0 * kf * rho * s
+        tau = alpha * _TAU_UNIF * rho.pow(5.0 / 3.0) + grad_norm.pow(2) / (8.0 * rho)
+        gradient = torch.zeros(rho.numel(), 3, dtype=torch.float64)
         gradient[:, 0] = 0.5 * grad_norm
-        average = {} if self.gamma is None else {
-            "gamma_up": 0.5 * self.gamma, "gamma_down": 0.5 * self.gamma
-        }
+        average = {} if gamma is None else {"gamma_up": 0.5 * gamma, "gamma_down": 0.5 * gamma}
         return {
             **average,
             "rho_up": 0.5 * rho,
@@ -310,7 +328,7 @@ class DescriptorMesh:
             "grad_rho_down": gradient,
             "tau_up": 0.5 * tau,
             "tau_down": 0.5 * tau,
-            "quadrature_weights": torch.ones(self.size, dtype=torch.float64),
+            "quadrature_weights": torch.ones(rho.numel(), dtype=torch.float64),
         }
 
     def learned_enhancement(self, model: torch.nn.Module) -> torch.Tensor:
