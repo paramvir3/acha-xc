@@ -81,12 +81,12 @@ its isomers. Mean absolute errors in kcal/mol, self-consistent in def2-QZVP, D3(
 
 | | r²SCAN | after Stage 2 |
 | --- | --- | --- |
-| atomization energy | 6.91 | 1.10 |
-| what remains after one constant per element | 2.04 | 1.11 |
-| energy differences between isomers | 2.23 | 1.61 |
+| atomization energy | 6.91 | 1.53 |
+| what remains after one constant per element | 2.04 | 1.40 |
+| energy differences between isomers | 2.23 | 1.66 |
 
 This is cross-validation inside one data set. On the 163 closed-shell molecules of W4-17,
-none of them fitted, the error falls from 4.37 to 2.49 kcal/mol. The
+none of them fitted, the error falls from 4.37 to 2.39 kcal/mol. The
 functional binds molecules with multiple bonds too weakly; the cause is open. Equations, checks and
 other functionals on the same molecules:
 [`docs/stage2_reaction_energies.md`](docs/stage2_reaction_energies.md).

@@ -46,9 +46,9 @@ from $18.1$ to $9.5$~m$E_h$ at fixed density. The learned terms read a damped
 kinetic energy indicator. Without the damping the fitted functional collapses in
 self-consistent calculations of Li and Be$^+$; with it, all $24$ atoms, ions and
 small molecules tested converge. In a pilot fit to $730$ accurate atomization energies the
-self-consistent mean absolute error for molecules left out of the fit is $1.10$~kcal/mol,
+self-consistent mean absolute error for molecules left out of the fit is $1.5$~kcal/mol,
 against $6.9$ for \rtscan-D3. For the $163$ closed-shell molecules of W4-17, an independent
-test, it is $2.5$, against $4.4$. Like other semilocal
+test, it is $2.4$, against $4.4$. Like other semilocal
 functionals it violates the fractional-charge and fractional-spin conditions. The
 appendices describe two earlier architectures and explain why they were replaced.
 \end{abstract}
@@ -805,7 +805,11 @@ $28\times32\times32$ nodes in $\ln r_s$, $s/(1+s)$ and $\alpha/(1+\alpha)$,
   \label{eq:descriptor_table}
 \end{equation}
 where $i$ runs over the grid points of the molecule. A step of the fit then evaluates the
-network on the nodes, whatever the number of molecules. Open-shell atoms depend on seven
+network on the nodes, whatever the number of molecules. The interpolation is accurate to
+$0.13$~kcal/mol for a smooth functional, but a fit sees only the nodes and can grow features
+between them. For the pilot below the tables miss $0.96$~kcal/mol on average and $7.9$ at
+most. We therefore evaluate every self-consistent error at the points of the grid. A penalty on
+what the interpolation misses is available; the pilot was fitted without it. Open-shell atoms depend on seven
 variables. They keep their grid points, about a thousand after averaging around the axis
 of symmetry.
 
@@ -830,8 +834,8 @@ with a matrix $R_M$ that is computed once. We keep the $48$ rotations that $96$ 
 networks of the same form excite most. DM21~\cite{DM21} used a related estimate, the energy
 change of one self-consistency step, as a penalty in its training. Here the gain is part of
 the energy that is fitted. For $730$ molecules left out of the
-fit it agrees with self-consistent calculations to $0.30$~kcal/mol on average and $1.9$ at
-most.
+fit it agrees with the change found by self-consistent calculations to $0.34$~kcal/mol on
+average and $2.3$ at most.
 
 \emph{Fast ripples.} Section~\ref{sec:stability} concerns the sign of $1+v_\tau^\sigma$.
 That is one part of a more general condition. Let every occupied orbital change by a ripple
@@ -880,13 +884,14 @@ non-hydrogen atoms, $479$ of them with Li, Be, Na, Mg or Al. In five-fold cross-
 every molecule is predicted by a functional fitted without it and without its isomers.
 Table~\ref{tab:stage2} gives the self-consistent errors. One constant per element removes
 much of an atomization error without improving any reaction between molecules; the second
-column is what remains after it. The largest error, $11.3$~kcal/mol, belongs to
-CH$_4$NNaSi, whose orbital gap is $0.07$~eV. The penalty $\lambda=0.003$ was chosen from
-self-consistent errors on $180$ of the molecules; $0.001$ and $0.01$ give $1.06$ and $1.04$
-there instead of $1.01$.
+column is what remains after it. The largest error, $10.0$~kcal/mol, belongs to
+CH$_4$NNaSi, whose orbital gap is $0.07$~eV. The penalty $\lambda=0.003$ was chosen on
+$180$ of the molecules from self-consistent errors read from the mesh, which hardly differed.
+Evaluated on the grid, the errors there are $2.73$, $1.47$ and $1.17$ for $\lambda=0.001$,
+$0.003$ and $0.01$, so $0.01$ would have been the better choice.
 
-A kernel estimate of the best smooth function of $(r_s,s,\alpha)$, on fixed densities and
-without the stability wall, reaches $0.81$~kcal/mol. It falls from $0.90$ to $0.82$ between
+A kernel estimate of the best smooth function of $(r_s,s,\alpha)$, on fixed densities,
+with energies read from the tables and without the stability wall, reaches $0.81$~kcal/mol. It falls from $0.90$ to $0.82$ between
 $400$ and $584$ molecules, so more data should help. A self-consistent functional cannot be
 expected to reach it: the estimated second-order gain of self-consistency of so flexible a
 correction is about $110$~kcal/mol per molecule, against $5.6$ for our fit, far beyond
@@ -895,7 +900,7 @@ data set. The other functionals in the table were not fitted to it, so the table
 ranking.
 
 \emph{Starting functional.} Skala~\cite{Skala2025} multiplies LDA exchange by a learned factor;
-we start from \rtscan. With $584$ molecules the kernel estimate gives $0.81$--$0.82$~kcal/mol
+we start from \rtscan. With $584$ molecules the same kernel estimate gives $0.81$--$0.82$~kcal/mol
 from LDA, PBE, TPSS and \rtscan{} alike, but with $50$ it gives $24.8$ from LDA exchange and
 $2.7$ from \rtscan. At $584$ molecules the gains from LDA, PBE and \rtscan{} are all
 $106$--$123$~kcal/mol. If the average gain may not exceed $5$~kcal/mol, the smallest errors are $1.33$
@@ -909,11 +914,11 @@ more data.
 \emph{Independent test.} We applied the functional fitted to all $730$ molecules to the
 $163$ closed-shell molecules of W4-17~\cite{W417}, none of them fitted, with energies and
 geometries from ACCDB~\cite{ACCDB}. The self-consistent mean absolute error is
-$2.49$~kcal/mol, against $4.37$ for \rtscan-D3; the medians are $1.68$ and $3.23$. The
-energies of $25$ pairs of isomers improve from $2.63$ to $1.36$. The gain thus carries over
-in part only. The mean error is $-2.1$: molecules are bound too weakly, most of all
+$2.39$~kcal/mol, against $4.37$ for \rtscan-D3; the medians are $1.66$ and $3.23$. The
+energies of $25$ pairs of isomers improve from $2.63$ to $1.43$. The gain thus carries over
+in part only. The mean error is $-1.4$: molecules are bound too weakly, most of all
 unsaturated ones. For $30$ molecules with a carbon--carbon bond shorter than $1.42$~\AA{} the
-error is $3.75$ (\rtscan: $4.17$), for the other $125$ it is $1.89$ ($4.03$), not counting the
+error is $3.15$ (\rtscan: $4.17$), for the other $125$ it is $1.89$ ($4.03$), not counting the
 multireference molecules, C$_2$, BN and Be$_2$. The cause is open. Only $37$ of the $730$
 fitted molecules have such a bond, but a kernel estimate on fixed densities that leaves these
 $37$ out binds them too strongly, by $1.0$ on average, not too weakly. Open-shell molecules and GMTKN55 have not been run.
@@ -927,7 +932,7 @@ published with the data.}
 \begin{tabular}{lrrr}
  & all & beyond atoms & isomers \\
 \hline
-this work             & $1.10$  & $1.11$ & $1.61$ \\
+this work             & $1.53$  & $1.40$ & $1.66$ \\
 \rtscan-D3            & $7.17$  & $2.03$ & $2.23$ \\
 B97M-V                & $10.32$ & $2.46$ & $2.64$ \\
 B3LYP-D3              & $4.50$  & $1.80$ & $2.51$ \\

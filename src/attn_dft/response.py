@@ -31,8 +31,8 @@ electrons, and tabulating it makes it cheap.
 :math:`R` has one row for each of a few dozen rotations.  They are those that random networks
 of the functional's form cause (:func:`trial_functionals`), and few suffice because the
 response is much smoother than the potential.  For 730 molecules left out of the first fits
-with this term, atomization energies with the tables agree with self-consistent calculations
-to 0.3 kcal/mol on average and 1.9 at most, where self-consistency changes them by 1.0.
+with this term, self-consistency changes the atomization energies by 0.9 kcal/mol on average.
+The tables give this change to 0.3 on average and 2.3 at most.
 """
 
 from __future__ import annotations

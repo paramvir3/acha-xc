@@ -5,19 +5,22 @@
 ### Stage 2: fitting reaction energies
 - First fit of `bounded-mgga` to near-exact reaction energies: 730 atomization energies
   of MSR-ACC/TAE25's validation file ([results, equations and checks](docs/stage2_reaction_energies.md)).
-  On left-out molecules the self-consistent mean absolute error is 1.10 kcal/mol,
-  against 6.91 for r2SCAN-D3; after one constant per element 1.11 against 2.04; between
-  isomers 1.61 against 2.23.
-- First independent test, the 163 closed-shell molecules of W4-17: 2.49 kcal/mol,
+  On left-out molecules the self-consistent mean absolute error is 1.53 kcal/mol,
+  against 6.91 for r2SCAN-D3; after one constant per element 1.40 against 2.04; between
+  isomers 1.66 against 2.23.
+- First independent test, the 163 closed-shell molecules of W4-17: 2.39 kcal/mol,
   against 4.37 for r2SCAN-D3.  Molecules with multiple bonds are bound too weakly.
   Open shells and GMTKN55 have not been run.
+- Corrected: these errors were first given as 1.10, 1.11, 1.61 and 2.49 kcal/mol.  The
+  learned energy was then read from the descriptor mesh, whose interpolation error the fit
+  had learned to exploit.  It is now evaluated at the points of the grid.
 - `scripts/build_reaction_tables.py`, `scripts/fit_reactions.py` and
   `scripts/evaluate_reactions.py`: tables of every system, the fit with cross-validation,
   and self-consistent errors of left-out reactions.
 - `attn_dft.response`: what a functional gains by finding its own density, to second
   order, as one table per system.  The fit adds it to the energies on r2SCAN's densities.
   Without it the fit prefers functionals whose errors are small on fixed densities and
-  twice as large once self-consistent.
+  about half as large again once self-consistent (1.42 and 2.07 kcal/mol).
 - `attn_dft.stability`: whether fast oscillations of the orbitals lower the energy of a
   meta-GGA, so that it has no minimum.  The first fits did this: small errors on fixed
   densities, and self-consistent energies that kept falling with the basis.  The fit now
@@ -25,14 +28,17 @@
   electrons concerned and the energy gained by self-consistency.
 - `attn_dft.descriptor_mesh`, `attn_dft.reaction_tables`: a closed-shell molecule
   becomes weights on a fixed mesh in `(r_s, s, α)`, about 100 kB, within 0.13 kcal/mol
-  of the direct evaluation.  Free atoms are kept on about a thousand points around their
+  of the direct evaluation for a smooth functional.  For the fitted one the difference is
+  0.96 on average and 7.9 at most; `fit_reactions.py --resolution-weight` penalizes it,
+  which the pilot did not use yet.  Free atoms are kept on about a thousand points around their
   symmetry axis.  D3(BJ) dispersion energies are added with r2SCAN's parameters
   (`pip install dftd3`).
 - `attn_dft.reaction_fit`: Levenberg-Marquardt with geodesic acceleration on all 802
   parameters, one-sided terms, and an estimate of how well a smooth meta-GGA correction
   of any form predicts left-out reactions.
 - Test with TPSS atomization energies of 69 molecules as references: molecules left out
-  of the fit are predicted to 0.3 kcal/mol, against 4.2 for r2SCAN.
+  of the fit are predicted to 0.3 kcal/mol, against 4.2 for r2SCAN, with
+  energies read from the tables.
 - Fixed: `validate_reaction_dataset` refused grids with negative weights, which
   PySCF's pruned grids have at levels 0, 2 and 3.
 - `scripts/train_acha.py --architecture bounded-mgga`.

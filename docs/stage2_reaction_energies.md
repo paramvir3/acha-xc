@@ -5,14 +5,20 @@ energies. This page gives the equations, the results of the first fit to near-ex
 reference data, and the checks behind them.
 
 **Result.** On molecules left out of the fit the mean absolute error of the atomization
-energy falls from 6.91 kcal/mol (r²SCAN-D3) to 1.10, self-consistent, in cross-validation on
-730 molecules. After one constant per element it falls from 2.04 to 1.11, and for energy
-differences between isomers from 2.23 to 1.61. 58 % of the molecules are within 1 kcal/mol
-and 84 % within 2. The largest error is 11.3, for CH₄NNaSi, whose orbital gap is 0.07 eV.
+energy falls from 6.91 kcal/mol (r²SCAN-D3) to 1.53, self-consistent, in cross-validation on
+730 molecules. After one constant per element it falls from 2.04 to 1.40, and for energy
+differences between isomers from 2.23 to 1.66. 42 % of the molecules are within 1 kcal/mol
+and 73 % within 2. The largest error is 10.0, for CH₄NNaSi, whose orbital gap is 0.07 eV.
 
 **Independent test.** On the 163 closed-shell molecules of W4-17, none of them fitted, the
-error falls from 4.37 to 2.49 kcal/mol. The gain carries over in part only
+error falls from 4.37 to 2.39 kcal/mol. The gain carries over in part only
 ([details](#independent-test-w4-17)).
+
+**Correction.** Earlier versions of this page gave 1.10, 1.11, 1.61 and 2.49 kcal/mol for
+these four errors. The learned energy was then read from the mesh described below, and the
+fit had learned to exploit the interpolation error of that mesh. All errors called
+self-consistent are now evaluated at the points of the grid. Numbers still read from the
+tables are marked as such.
 
 **What this does not show.** The first numbers are cross-validation inside one data set of
 small closed-shell molecules. Open-shell molecules and GMTKN55 have not been run.
@@ -37,6 +43,12 @@ therefore a set of weights on a fixed mesh of 28 × 32 × 32 nodes,
 
 with local cubic polynomials `L_a`. The weights are computed once. A step of the fit then
 evaluates the network on the mesh nodes, whatever the number of molecules.
+
+The interpolation is good for a smooth functional, within 0.13 kcal/mol. A fit sees only the
+nodes, however, and can grow features between them that the tables miss. For the fit below
+they miss 0.96 kcal/mol on average and 7.9 at most. `scripts/evaluate_reactions.py` therefore
+evaluates the functional itself, and prints this difference. `scripts/fit_reactions.py
+--resolution-weight` adds a penalty on it; the pilot was fitted without.
 
 **The gain of self-consistency** is, to second order, a table as well,
 
@@ -105,8 +117,8 @@ carries a wall,
     L_wall(θ) = (w/N) Σ_i Σ_k max(0, l_i − λ_k(x_i))²,   l_i = min(0.5, r²SCAN's own margin)
 
 over 9,000 model densities `x_i`, closed-shell and polarized, and all eigenvalues `λ_k`.
-r²SCAN, the start, costs nothing. In a test on one split the wall costs 0.15 kcal/mol on
-fixed densities and halves the relaxation described next.
+r²SCAN, the start, costs nothing. In a test on one split, read from the tables, the wall
+costs 0.15 kcal/mol on fixed densities and halves the relaxation described next.
 
 **Relaxation.** The functional's own density differs from r²SCAN's, which lowers the energy
 by a term of second order in the difference of the potentials. A rough functional can fit
@@ -115,20 +127,25 @@ errors of the same 180 left-out molecules in kcal/mol:
 
 | `λ` | on r²SCAN's densities | self-consistent | gain of the free atoms, mean and largest |
 | --- | --- | --- | --- |
-| 0.003 | 0.99 | 2.12 | 2.1, 6.6 (P) |
-| 0.01 | 1.05 | 1.20 | 0.9, 1.9 (Al) |
+| 0.003 | 1.42 | 2.07 | 2.1, 6.6 (P) |
+| 0.01 | 1.25 | 1.34 | 0.9, 1.9 (Al) |
 
-Errors on fixed densities would have chosen the worse functional. With `Δ_M` in the fit, again for these 180 molecules:
+With `Δ_M` in the fit, again for these 180 molecules:
 
-| `λ` | predicted with `Δ_M` | self-consistent |
+| `λ` | predicted from the tables, with `Δ_M` | self-consistent |
 | --- | --- | --- |
-| 0.001 | 0.95 | 1.06 |
-| 0.003 | 0.96 | 1.01 |
-| 0.01 | 1.03 | 1.04 |
+| 0.001 | 0.95 | 2.73 |
+| 0.003 | 0.96 | 1.47 |
+| 0.01 | 1.03 | 1.17 |
 
-The fits now agree with the calculation to 0.2 (`λ = 0.01`), 0.3 and 0.7 (`λ = 0.001`) on
-average per molecule. `λ = 0.003` is used below. The three differ too little for the choice
-on these molecules to matter.
+At the same `λ` the fits with `Δ_M` are better. The tables predict the change by
+self-consistency to 0.2 (`λ = 0.01`), 0.4 and 0.8 (`λ = 0.001`) on average per molecule. They
+miss more of the energy on fixed densities: 0.5, 0.9 and 2.4, the interpolation error of the
+mesh. It grows as `λ` falls, and the predictions do not show it.
+
+`λ = 0.003` is used below. It was chosen from self-consistent errors read from the mesh, 1.06,
+1.01 and 1.04, which hardly differ. It was not the best choice: `λ = 0.01` is better by
+0.30 ± 0.09 kcal/mol on these molecules.
 
 **Checks of the final fit.** All 24 atoms, ions and small molecules of
 `check_bounded_mgga.py --scf` converge in def2-SVP in double and single precision. The
@@ -159,7 +176,7 @@ where the atoms cancel exactly.
 
 | Functional | all | with Li, Be, Na, Mg or Al | others | beyond atoms | isomers |
 | --- | --- | --- | --- | --- | --- |
-| **this fit** | **1.10** | **1.00** | **1.28** | **1.11** | **1.61** |
+| **this fit** | **1.53** | **1.46** | **1.67** | **1.40** | **1.66** |
 | r²SCAN-D3 | 7.17 | 7.43 | 6.67 | 2.03 | 2.23 |
 | B97M-V | 10.32 | 10.33 | 10.30 | 2.46 | 2.64 |
 | B3LYP-D3 | 4.50 | 4.60 | 4.31 | 1.80 | 2.51 |
@@ -182,17 +199,17 @@ nonrelativistic electronic energies without vibrations.
 
 | | r²SCAN-D3 | this fit |
 | --- | --- | --- |
-| mean absolute error | 4.37 | **2.49** |
-| median absolute error | 3.23 | **1.68** |
-| mean error of the atomization energy | +2.01 | −2.10 |
-| beyond atoms | 3.47 | **1.76** |
-| 25 pairs of isomers | 2.63 | **1.36** |
-| 5 multireference molecules | 7.78 | **2.67** |
-| largest error | 26.8 (ClF₅) | 22.9 (C₂) |
+| mean absolute error | 4.37 | **2.39** |
+| median absolute error | 3.23 | **1.66** |
+| mean error of the atomization energy | +2.01 | −1.38 |
+| beyond atoms | 3.47 | **1.77** |
+| 25 pairs of isomers | 2.63 | **1.43** |
+| 5 multireference molecules | 7.78 | **3.00** |
+| largest error | 26.8 (ClF₅) | 22.7 (C₂) |
 
-71 % of the molecules improve. The fit binds too weakly, and the more so the more
+73 % of the molecules improve. The fit binds too weakly, and the more so the more
 unsaturated a molecule is; Cl₂, F₂, SO₂, C₂Cl₂ and cyclobutadiene become worse than with
-r²SCAN. Without the multireference molecules, C₂, BN and Be₂, the error is 3.75 for the 30
+r²SCAN. Without the multireference molecules, C₂, BN and Be₂, the error is 3.15 for the 30
 molecules with a carbon-carbon bond shorter than 1.42 Å (r²SCAN 4.17) and 1.89 for the other
 125 (r²SCAN 4.03).
 
@@ -205,7 +222,8 @@ instead of too weak.
 Published averages over W4-17 include its open-shell molecules, which are left out here, so
 they are not comparable one to one.
 
-**What limits the fit.** The same left-out molecules, energies on r²SCAN's densities:
+**What limits the fit.** The same left-out molecules, energies on r²SCAN's densities, all read
+from the tables:
 
 | | mean absolute error |
 | --- | --- |
@@ -217,7 +235,9 @@ they are not comparable one to one.
 | this fit, `λ = 0.003`, gain included | 1.05 |
 
 The second and third line are kernel estimates, not functionals; the fit script prints the
-third. The form of the functional costs little. Stability and smoothness cost 0.2 to 0.3.
+third. The last three share the interpolation error of the mesh: evaluated exactly and
+self-consistently, this fit has 1.53, not 1.05. On the tables the form of the functional
+costs little, and stability and smoothness cost 0.2 to 0.3.
 The rest is information a semilocal functional does not have, and data. The third line keeps
 falling with more molecules: with 50, 100, 200, 400 and 584 molecules it is 2.20, 1.47, 1.10,
 0.90 and 0.82.
@@ -265,6 +285,8 @@ uniform gas by 29 and 38 % of LDA exchange at `r_s` = 5 and 9, the one to r²SCA
 
 Limits of this comparison:
 
+- All its energies are read from the tables. What the mesh misses for functions this flexible
+  is not known.
 - `Δ_M` is measured from r²SCAN's density, which favours r²SCAN. LDA exchange has a `Δ_M` of
   17 before anything is learned.
 - The second table uses one split. The best setting was picked on the left-out molecules, and
@@ -288,17 +310,19 @@ In kcal/mol of atomization energy unless noted.
 | fitted Coulomb energy | exact integrals; H₂O, N₂, CO, HCN | 0.10 |
 | grid level 3 | level 5; all eight | 0.06 |
 | coarse grid for self-consistency | tight calculation; total energy of all eight | 0.004 |
-| mesh instead of grid | direct evaluation; `δE` of metal-rich molecules | 0.13 |
-| gain of self-consistency, second order | self-consistent calculation; left-out molecules, all 730, `λ = 0.003` | 1.86 (0.30 on average) |
+| mesh instead of grid | direct evaluation; `δE` of metal-rich molecules, smooth functional | 0.13 |
+| mesh instead of grid | direct evaluation; left-out molecules, all 730, this fit | 7.87 (0.96 on average) |
+| gain of self-consistency, second order | change by self-consistency; left-out molecules, all 730, this fit | 2.25 (0.34 on average) |
 | axis of symmetry in atoms | grid level 5; `E_x` and `E_c` of He–Ar | 0.021 mEh (Ar 0.033) |
 
 ## Test with known reference values
 
 Reference data of another functional test the code, since a meta-GGA can reproduce them. 69
 molecules of H, C, N, O, F, Si, P, S and Cl with up to five heavy atoms received the
-atomization energies of TPSS. In four-fold cross-validation on fixed densities, without the
-atomic term and the wall, the error falls from r²SCAN's 4.18 kcal/mol to 0.84, 0.46, 0.30
-and 0.28 for `λ` = 0.1, 0.01, 0.001 and 0.0001. The kernel estimate gives 0.07.
+atomization energies of TPSS. In four-fold cross-validation on fixed densities, read from
+the tables, without the atomic term and the wall, the error falls from r²SCAN's 4.18
+kcal/mol to 0.84, 0.46, 0.30 and 0.28 for `λ` = 0.1, 0.01, 0.001 and 0.0001. The kernel
+estimate gives 0.07.
 
 ## Running it
 
