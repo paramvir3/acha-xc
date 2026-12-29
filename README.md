@@ -25,7 +25,7 @@ The default functional, `bounded-mgga`, has 802 parameters in two small networks
   untouched. The exchange part also vanishes where a single orbital carries the
   density, as in H, He and H₂.
 
-It reads the density, its gradient and the kinetic energy density, and uses no
+By default it reads the density, its gradient and the kinetic energy density. It uses no
 exact exchange. Energy and potential take about 2.6 µs per grid point on one CPU
 thread, four times libxc's r²SCAN.
 
@@ -39,7 +39,7 @@ to reproduce it. What differs here, and all derivations, are in
 
 ```bash
 python -m pip install -e ".[pyscf]"      # PySCF needed for SCF and datasets
-python -m unittest discover -s tests     # 339 tests, about three minutes on a laptop CPU
+python -m unittest discover -s tests     # 361 tests, about three minutes on a laptop CPU
 ```
 
 ## What is imposed
@@ -87,8 +87,20 @@ its isomers. Mean absolute errors in kcal/mol, self-consistent in def2-QZVP, D3(
 
 This is cross-validation inside one data set. On the 163 closed-shell molecules of W4-17,
 none of them fitted, the error falls from 4.37 to 2.39 kcal/mol. The
-functional binds molecules with multiple bonds too weakly; the cause is open. Equations, checks and
-other functionals on the same molecules:
+functional binds molecules with multiple bonds too weakly; the cause is open.
+
+Two refits use finer tables and a penalty on what the tables do not resolve. The second also
+reads the density matrix averaged over the length of the exchange hole
+(`averaged_density_matrix=True`, off by default), which is nonlocal but not exact exchange:
+
+| | r²SCAN | pilot | semilocal refit | with averaged density matrix |
+| --- | --- | --- | --- | --- |
+| 100 of the left-out molecules | 6.96 | 1.42 | 0.92 | 0.79 |
+| W4-17, 163 molecules | 4.37 | 2.39 | 2.60 | 1.89 |
+
+The averages make an exchange-correlation step 1.5 times (N₂) to 3 times (butane) as
+expensive. They were chosen after studying the errors on W4-17, so W4-17 is not an independent
+test of them. Equations, checks and other functionals on the same molecules:
 [`docs/stage2_reaction_energies.md`](docs/stage2_reaction_energies.md).
 
 ## Usage

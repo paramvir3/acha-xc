@@ -14,6 +14,16 @@
 - Corrected: these errors were first given as 1.10, 1.11, 1.61 and 2.49 kcal/mol.  The
   learned energy was then read from the descriptor mesh, whose interpolation error the fit
   had learned to exploit.  It is now evaluated at the points of the grid.
+- `BoundedMetaGGA(averaged_density_matrix=True)`, off by default: both networks also read
+  each spin's density matrix averaged over the length of the exchange hole
+  (`attn_dft.averaged_density_matrix`).  Not exact exchange.  An exchange-correlation step
+  takes 1.5 (N₂) to 3 times (butane) as long.
+- Refits on finer tables with `--resolution-weight 0.1`, self-consistent: 0.92 kcal/mol for
+  the semilocal functional and 0.79 with the averaged density matrix on 100 left-out
+  molecules, against the pilot's 1.42; 2.60 and 1.89 on W4-17, against 2.39.  W4-17 was
+  used in choosing the new input.  Multireference molecules get worse with it.
+- `fit_reactions.py --only-fold` and `--molecular-gain`; `build_reaction_tables.py
+  --averaged-density-matrix` and `--orbitals-from`.
 - `scripts/build_reaction_tables.py`, `scripts/fit_reactions.py` and
   `scripts/evaluate_reactions.py`: tables of every system, the fit with cross-validation,
   and self-consistent errors of left-out reactions.

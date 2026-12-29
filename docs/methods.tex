@@ -48,7 +48,9 @@ self-consistent calculations of Li and Be$^+$; with it, all $24$ atoms, ions and
 small molecules tested converge. In a pilot fit to $730$ accurate atomization energies the
 self-consistent mean absolute error for molecules left out of the fit is $1.5$~kcal/mol,
 against $6.9$ for \rtscan-D3. For the $163$ closed-shell molecules of W4-17, an independent
-test, it is $2.4$, against $4.4$. Like other semilocal
+test, it is $2.4$, against $4.4$. A refit that also reads the density matrix averaged over the
+length of the exchange hole, an input chosen after studying the errors on W4-17, lowers
+this to $1.9$. Like other semilocal
 functionals it violates the fractional-charge and fractional-spin conditions. The
 appendices describe two earlier architectures and explain why they were replaced.
 \end{abstract}
@@ -923,6 +925,52 @@ multireference molecules, C$_2$, BN and Be$_2$. The cause is open. Only $37$ of 
 fitted molecules have such a bond, but a kernel estimate on fixed densities that leaves these
 $37$ out binds them too strongly, by $1.0$ on average, not too weakly. Open-shell molecules and GMTKN55 have not been run.
 
+\emph{Averaged density matrix.} As an option, both networks also read
+\begin{equation}
+  \begin{gathered}
+  q_\sigma=\tanh\big[6\,(Q_\sigma-Q_{\rm unif})\big],\qquad p=\tfrac12k_{F\sigma}^2(\rr),\\
+  Q_\sigma=\frac1{n_\sigma(\rr)}\int\gamma_\sigma(\rr,\rr')\Big(\frac p\pi\Big)^{3/2}
+  e^{-p\abs{\rr-\rr'}^2}\,\dd\rr' ,
+  \end{gathered}
+  \label{eq:averaged_density_matrix}
+\end{equation}
+with $k_{F\sigma}=(6\pi^2n_\sigma)^{1/3}$ and the value $Q_{\rm unif}=0.747$ of the uniform gas.
+$Q_\sigma$ is invariant under uniform scaling and reads one spin, and it enters only behind the
+gates and walls, so the conditions of Sec.~\ref{sec:conditions} hold as before. It is linear in the
+density matrix and is not exact exchange. Janesko's Rung~3.5
+functionals~\cite{Janesko2013,Janesko2017} project the density matrix onto a model density matrix
+at every point, and Bystrom \emph{et al.}~\cite{SDMX2024} learn from features quadratic in the
+density matrix.
+
+We refitted the functional without and with this input to the same molecules and with the same
+$\lambda$, on finer tables ($44\times56\times56$ nodes, and $36\times40\times36\times32$ with $q$)
+and with a penalty on what the interpolation misses. The tables then miss less than
+$0.1$~kcal/mol on average. Table~\ref{tab:averaged} gives the self-consistent errors. The new input
+helps most where the semilocal fits fail: for the $30$ molecules with a short carbon--carbon bond the
+mean error goes from $-4.0$ to $-0.9$~kcal/mol. The difference on the left-out molecules,
+$0.13\pm0.08$, is not significant; on the $155$ single-reference molecules of W4-17 it is
+$0.73\pm0.19$. The five multireference molecules get worse. W4-17 was not fitted, but the input was
+chosen after studying the errors on it, so this is not an independent test. One evaluation of energy
+and potential takes $1.5$ times as long for N$_2$ and $3$ times for butane.
+
+\begin{table}[tb]
+\caption{\label{tab:averaged}Self-consistent mean absolute errors in kcal/mol of the pilot and of two
+refits, without (SL) and with (ADM) the averaged density matrix. Left out: the same $100$ molecules of
+MSR-ACC/TAE25. Single reference: without five multireference molecules, C$_2$, BN and Be$_2$.}
+\begin{ruledtabular}
+\begin{tabular}{lrrrr}
+ & \rtscan-D3 & pilot & SL & ADM \\
+\hline
+left out ($100$)            & $6.96$ & $1.42$ & $0.92$ & $0.79$ \\
+W4-17 ($163$)               & $4.37$ & $2.39$ & $2.60$ & $1.89$ \\
+\quad single reference ($155$) & $4.06$ & $2.13$ & $2.39$ & $1.66$ \\
+\quad short C--C bond ($30$)   & $4.17$ & $3.15$ & $4.01$ & $1.11$ \\
+\quad multireference ($5$)     & $7.78$ & $3.00$ & $2.50$ & $4.38$ \\
+\quad isomers ($25$ pairs)     & $2.63$ & $1.43$ & $1.52$ & $0.63$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
 \begin{table}[tb]
 \caption{\label{tab:stage2}Mean absolute errors for $730$ molecules of
 MSR-ACC/TAE25 in def2-QZVP, kcal/mol. Beyond atoms: after one constant per element.
@@ -1026,7 +1074,7 @@ to level~7, $E_{\rm xc}$ of benzene changes by $0.01$ to $0.05$~m$E_h$ for three
 random parameter sets and by $0.04$ for \rtscan. For H$_2$O the changes are at most
 $0.005$ and $0.002$~m$E_h$.
 
-\emph{Tests.} The suite has $339$ tests. Those of the exact conditions use random
+\emph{Tests.} The suite has $361$ tests. Those of the exact conditions use random
 parameters, and one runs dataset construction, all three stages and evaluation end
 to end.
 
@@ -1085,7 +1133,8 @@ $v_\tau^\sigma$ and the convergence of these systems should be checked after eac
 \emph{Semilocality.} Delocalization error and static correlation remain
 (Sec.~\ref{sec:fractional}). Barrier heights, charge transfer and stretched bonds
 should be expected at about \rtscan's level. Improving them needs nonlocal
-information about the density, which this functional does not use.
+information about the density, which this functional does not use by default. The averaged
+density matrix of Sec.~\ref{sec:stage2} is a first step; barriers have not been tested with it.
 
 \emph{Single-orbital exchange} is fixed at \rtscan's, with the errors given in
 Sec.~\ref{sec:learned_exchange}.
@@ -3679,6 +3728,12 @@ J.~W. Furness and J. Sun, Phys. Rev. B \textbf{99}, 041119(R) (2019).
 \bibitem{MSRACC2025} T.~Ehlert \emph{et al.}, ``Accurate Chemistry Collection:
   coupled cluster atomization energies for broad chemical space'',
   arXiv:2506.14492 (2025).
+\bibitem{Janesko2013} B.~G. Janesko, ``Rung 3.5 density functionals: Another step on
+  Jacob's ladder'', Int. J. Quantum Chem. \textbf{113}, 83 (2013).
+\bibitem{Janesko2017} B.~G. Janesko, ``Reducing density-driven error without exact
+  exchange'', Phys. Chem. Chem. Phys. \textbf{19}, 4793 (2017).
+\bibitem{SDMX2024} K.~Bystrom, S.~Falletta and B.~Kozinsky, ``Addressing the band gap
+  problem with a machine-learned exchange functional'', arXiv:2403.17002 (2024).
 \bibitem{BeckeRoussel1989} A.~D. Becke and M.~R. Roussel,
   Phys. Rev. A \textbf{39}, 3761 (1989).
 \bibitem{ErnzerhofPerdew1998} M.~Ernzerhof and J.~P. Perdew,

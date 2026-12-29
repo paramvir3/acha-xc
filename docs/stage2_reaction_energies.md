@@ -20,6 +20,11 @@ fit had learned to exploit the interpolation error of that mesh. All errors call
 self-consistent are now evaluated at the points of the grid. Numbers still read from the
 tables are marked as such.
 
+**Refits.** Two later fits to the same 730 molecules keep to what the tables resolve. One is
+the same functional, the other also reads an average of the density matrix. On 100 left-out
+molecules their errors are 0.92 and 0.79 kcal/mol, where the pilot has 1.42. On W4-17 they are
+2.60 and 1.89, against the pilot's 2.39 ([details](#a-nonlocal-input-the-averaged-density-matrix)).
+
 **What this does not show.** The first numbers are cross-validation inside one data set of
 small closed-shell molecules. Open-shell molecules and GMTKN55 have not been run.
 Barriers and noncovalent interactions are not in the data.
@@ -217,7 +222,9 @@ The cause is open. The fitted molecules differ from these: 37 of the 730 have su
 and only 15 consist of C, H, N and O alone, against 71 of the 163. But that alone does not
 explain the weak binding. When the 37 are left out of a fit and predicted (kernel estimate,
 r²SCAN's densities), their mean absolute error is 1.4 and their mean error +1.0, too strong
-instead of too weak.
+instead of too weak. A functional that also reads the averaged density matrix loses most of
+the error of these 30 molecules ([below](#a-nonlocal-input-the-averaged-density-matrix)), so
+missing nonlocal information is probably part of the cause.
 
 Published averages over W4-17 include its open-shell molecules, which are left out here, so
 they are not comparable one to one.
@@ -296,6 +303,88 @@ Limits of this comparison:
   functionals or about fits to far more data, such as Skala's.
 
 These were single tests; their scripts are not in the repository.
+
+## A nonlocal input: the averaged density matrix
+
+`BoundedMetaGGA(averaged_density_matrix=True)` reads one more number per spin, the
+one-particle density matrix averaged over the length of the exchange hole:
+
+    γ_av(r) = ∫ γ_σ(r, r′) (p/π)^{3/2} exp(−p |r − r′|²) d³r′,   p = k_F²/2,  k_F = (6π² n_σ)^{1/3}
+    q_σ = tanh(6 (γ_av/n_σ − Q_unif)),   Q_unif = 0.747
+
+`Q_unif` is the value of the uniform gas, so `q` is zero there. The ratio `γ_av/n_σ` does not
+change under uniform scaling and reads one spin. It enters only the networks, behind the same
+gates and walls, so the [conditions listed in the README](../README.md#what-is-imposed) hold
+as before. The average is linear in the density matrix and needs no integrals over pairs of
+electrons: it is not exact exchange. In a Gaussian basis the average of a basis function is
+again a Gaussian ([`attn_dft.averaged_density_matrix`](../src/attn_dft/averaged_density_matrix.py)).
+
+The idea of such an input is not new. Janesko's Rung 3.5 functionals
+([2012](https://doi.org/10.1002/qua.24256), [2017](https://doi.org/10.1039/C6CP08108H)) project
+the density matrix onto a model density matrix at every point, and
+[Bystrom, Falletta and Kozinsky](https://arxiv.org/abs/2403.17002) learn from nonlocal features
+of the density matrix that are quadratic in it.
+
+**The fits.** Both use the 730 molecules, folds and settings of the pilot (`λ = 0.003`), and
+`--resolution-weight 0.1`. Their tables are finer: 44 × 56 × 56 nodes for the semilocal
+functional, and 36 × 40 × 36 × 32 with the fourth axis `q`. On left-out molecules these tables
+miss 0.04 and 0.08 kcal/mol on average, at most 0.19, instead of the pilot's 0.96. The networks
+have 802 and 834 parameters.
+
+Self-consistent mean absolute errors in kcal/mol, evaluated at the points of the grid. The
+left-out molecules are a random 100 of the 730, the same for all, so the pilot's numbers differ
+slightly from those above:
+
+| 100 left-out molecules | r²SCAN-D3 | pilot | semilocal refit | with averaged density matrix |
+| --- | --- | --- | --- | --- |
+| atomization energy | 6.96 | 1.42 | 0.92 | **0.79** |
+| beyond atoms | 2.02 | 1.18 | 1.04 | **0.86** |
+| within 1 kcal/mol | 8 % | 40 % | 59 % | **68 %** |
+
+| W4-17, 163 closed-shell molecules | r²SCAN-D3 | pilot | semilocal refit | with averaged density matrix |
+| --- | --- | --- | --- | --- |
+| mean absolute error | 4.37 | 2.39 | 2.60 | **1.89** |
+| median absolute error | 3.23 | 1.66 | 1.76 | **1.05** |
+| mean error of the atomization energy | +2.01 | −1.38 | −2.18 | −1.68 |
+| beyond atoms | 3.47 | 1.77 | 1.78 | **1.43** |
+| 25 pairs of isomers | 2.63 | 1.43 | 1.52 | **0.63** |
+| 5 multireference molecules | 7.78 | 3.00 | **2.50** | 4.38 |
+| 155 molecules without these, C₂, BN and Be₂ | 4.06 | 2.13 | 2.39 | **1.66** |
+| of these, 30 with a short C–C bond | 4.17 | 3.15 | 4.01 | **1.11** |
+| of these, the other 125 | 4.03 | 1.89 | 2.00 | **1.79** |
+
+- The density matrix helps where the semilocal fits fail. The mean error of the 30 molecules
+  with a short C–C bond goes from −4.01 in the semilocal refit to −0.87. For the other 125 the
+  gain is small.
+- Compared molecule by molecule, it lowers the error by 0.13 ± 0.08 on the left-out molecules
+  and by 0.73 ± 0.19 on the 155 of W4-17. The first difference is not significant.
+- The penalty on the mesh error helps the semilocal functional on molecules like the fitted
+  ones, by 0.49 ± 0.09, but not on W4-17, where it is worse than the pilot by 0.26 ± 0.11.
+- The molecules are still bound too weakly. With the averaged density matrix the largest errors
+  are C₂ (−16.0), BN (−11.3), O₃ (−10.9), HClO₄ (−10.5), SF₆ (−10.0) and PF₅ (−7.3). O₃, SF₆ and
+  PF₅ are worse than with r²SCAN.
+
+Every calculation in these tables converges.
+
+**Cost.** Energy and potential of one self-consistency step, closed shells, def2-TZVP, one
+thread of an M2 Pro, processor time relative to libxc's r²SCAN without the Coulomb part: N₂
+2.6 for the semilocal functional and 3.9 with the averages, butane 1.7 and 5.2. The averages thus
+cost a factor of 1.5 and 3.0. The machine was busy, so these are rough numbers.
+
+**Limits.**
+
+- W4-17 was not fitted, but it is no longer an independent test of this input: the input was
+  chosen after studying the errors on W4-17.
+- `λ` was not chosen again. The weight 0.1 was chosen on nine left-out molecules.
+- Barriers, noncovalent interactions, open-shell molecules and GMTKN55 have not been run.
+- `make_acha_uks` and `experiments/check_bounded_mgga.py --scf` do not support the averaged
+  density matrix, so the 24 systems of that check have not been run with it.
+- The checkpoints are not in the repository.
+
+To build the tables, add `--averaged-density-matrix` to `build_reaction_tables.py`; the fit
+then uses the input, and needs an `--atom-cache` file of its own. The script still makes
+28 × 32 × 32 nodes for the semilocal functional. The finer mesh of the semilocal refit was set
+in Python.
 
 ## Accuracy of the approximations
 
