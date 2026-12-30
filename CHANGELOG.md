@@ -22,6 +22,10 @@
   the semilocal functional and 0.79 with the averaged density matrix on 100 left-out
   molecules, against the pilot's 1.42; 2.60 and 1.89 on W4-17, against 2.39.  W4-17 was
   used in choosing the new input.  Multireference molecules get worse with it.
+- First tests on reaction barriers, none of them fitted, self-consistent: 20 cycloreversions
+  (CRBH20) and 50 random reactions of RDB7.  With the averaged density matrix the errors are
+  2.31 and 1.90 kcal/mol, against 6.29 and 4.54 for r2SCAN-D3 and 7.57 and 3.96 for the
+  semilocal refit.  Barriers are still too low on average.
 - `fit_reactions.py --only-fold` and `--molecular-gain`; `build_reaction_tables.py
   --averaged-density-matrix` and `--orbitals-from`.
 - `scripts/build_reaction_tables.py`, `scripts/fit_reactions.py` and

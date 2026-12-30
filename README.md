@@ -100,7 +100,19 @@ reads the density matrix averaged over the length of the exchange hole
 
 The averages make an exchange-correlation step 1.5 times (N₂) to 3 times (butane) as
 expensive. They were chosen after studying the errors on W4-17, so W4-17 is not an independent
-test of them. Equations, checks and other functionals on the same molecules:
+test of them.
+
+Reaction barriers are independent tests: none was fitted or used in choosing the input.
+CRBH20 has 20 ring openings of one kind, and RDB7 many kinds of reactions, of which 50 were
+drawn at random:
+
+| | r²SCAN | pilot | semilocal refit | with averaged density matrix |
+| --- | --- | --- | --- | --- |
+| CRBH20, 20 barriers | 6.29 | 8.35 | 7.57 | 2.31 |
+| RDB7, 50 random barriers | 4.54 | not run | 3.96 | 1.90 |
+
+The semilocal fits do not improve barriers reliably; the averaged density matrix lowers both
+errors by more than half. The barriers are still too low on average. Equations, checks and other functionals on the same molecules:
 [`docs/stage2_reaction_energies.md`](docs/stage2_reaction_energies.md).
 
 ## Usage
@@ -207,10 +219,12 @@ were replaced.
 - Better total energies of atoms do not mean better differences. Some atoms get
   worse (Li from −1.3 to −7.9 mEh), and ionization energies hardly change.
 - The molecular fit is a pilot on 730 small closed-shell molecules, few of C, H, N and O alone.
-  Molecules with multiple bonds are bound too weakly. Open-shell molecules, GMTKN55,
-  barriers and noncovalent interactions are untested.
-- Semilocal, so delocalization error and static correlation remain. Expect
-  barrier heights and charge transfer at about r²SCAN's level.
+  Molecules with multiple bonds are bound too weakly. Open-shell molecules, GMTKN55
+  and noncovalent interactions are untested, and so are barriers of anything but neutral
+  closed-shell reactions.
+- Semilocal by default, so delocalization error and static correlation remain. Expect
+  barrier heights and charge transfer at about r²SCAN's level. The averaged density matrix
+  improves barriers; charge transfer is untested with it.
 - No dispersion of its own. The Stage 2 fit adds D3(BJ) with r²SCAN's parameters; use the
   same with its functionals.
 - Exchange of single-orbital densities is fixed at r²SCAN's, which is off by

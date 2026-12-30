@@ -25,9 +25,13 @@ the same functional, the other also reads an average of the density matrix. On 1
 molecules their errors are 0.92 and 0.79 kcal/mol, where the pilot has 1.42. On W4-17 they are
 2.60 and 1.89, against the pilot's 2.39 ([details](#a-nonlocal-input-the-averaged-density-matrix)).
 
+**Barriers.** On two sets of reaction barriers, none of them fitted, the functional with the
+averaged density matrix has errors of 2.31 and 1.90 kcal/mol, against 6.29 and 4.54 for
+r²SCAN-D3. The semilocal refit has 7.57 and 3.96 ([details](#independent-test-reaction-barriers)).
+
 **What this does not show.** The first numbers are cross-validation inside one data set of
-small closed-shell molecules. Open-shell molecules and GMTKN55 have not been run.
-Barriers and noncovalent interactions are not in the data.
+small closed-shell molecules. Open-shell molecules, noncovalent interactions and GMTKN55 have
+not been run. The barriers belong to neutral closed-shell reactions of small organic molecules.
 
 ## Equations
 
@@ -376,7 +380,7 @@ cost a factor of 1.5 and 3.0. The machine was busy, so these are rough numbers.
 - W4-17 was not fitted, but it is no longer an independent test of this input: the input was
   chosen after studying the errors on W4-17.
 - `λ` was not chosen again. The weight 0.1 was chosen on nine left-out molecules.
-- Barriers, noncovalent interactions, open-shell molecules and GMTKN55 have not been run.
+- Noncovalent interactions, open-shell molecules and GMTKN55 have not been run.
 - `make_acha_uks` and `experiments/check_bounded_mgga.py --scf` do not support the averaged
   density matrix, so the 24 systems of that check have not been run with it.
 - The checkpoints are not in the repository.
@@ -385,6 +389,59 @@ To build the tables, add `--averaged-density-matrix` to `build_reaction_tables.p
 then uses the input, and needs an `--atom-cache` file of its own. The script still makes
 28 × 32 × 32 nodes for the semilocal functional. The finer mesh of the semilocal refit was set
 in Python.
+
+### Independent test: reaction barriers
+
+The fits contain atomization energies only, and barriers played no part in choosing the
+averaged density matrix. Barriers therefore test both refits independently.
+
+- **CRBH20** ([Yu, Sarrami, O'Reilly and Karton](https://doi.org/10.1016/j.chemphys.2015.07.005)):
+  20 cycloreversions of heterocyclic rings, ten with oxygen and the same ten with sulfur.
+  W1-F12 and W1w reference energies and geometries from
+  [ACCDB](https://github.com/peverati/ACCDB).
+- **RDB7** ([Spiekermann, Pattanaik and Green](https://doi.org/10.1038/s41597-022-01529-6),
+  [data](https://zenodo.org/record/6618262)): almost 12,000 reactions of H, C, N and O with up
+  to seven heavy atoms. 50 forward barriers were drawn at random, at most one per starting
+  molecule and none with a structure of GMTKN55. The references are CCSD(T)-F12a/cc-pVDZ-F12
+  energies without vibrations, from the published outputs; the barriers in the published table
+  include zero-point energies. They range from 37 to 133 kcal/mol.
+
+None of the 140 structures is among the 730 fitted molecules. Before the run on RDB7 we
+required the averaged density matrix to beat both r²SCAN-D3 and the semilocal refit by more
+than twice the standard error of the difference. It does.
+
+Self-consistent in def2-QZVP with D3(BJ), errors in kcal/mol; every calculation converges:
+
+| CRBH20, 20 barriers | r²SCAN-D3 | pilot | semilocal refit | with averaged density matrix |
+| --- | --- | --- | --- | --- |
+| mean absolute error | 6.29 | 8.35 | 7.57 | **2.31** |
+| mean error | −6.29 | −8.35 | −7.57 | −2.31 |
+| largest error | −8.06 | −9.96 | −9.58 | −3.69 |
+
+| RDB7, 50 random barriers | r²SCAN-D3 | semilocal refit | with averaged density matrix |
+| --- | --- | --- | --- |
+| mean absolute error | 4.54 | 3.96 | **1.90** |
+| median absolute error | 4.47 | 3.88 | **1.49** |
+| mean error | −4.30 | −3.90 | −1.43 |
+| largest error | −14.70 | −8.84 | −5.68 |
+| 35 transition states with `T1` ≤ 0.02 | 3.72 | 3.31 | **1.60** |
+| 15 transition states with `T1` > 0.02 | 6.46 | 5.45 | **2.60** |
+
+- Reaction by reaction on RDB7, the averaged density matrix lowers the error by 2.05 ± 0.24
+  against the semilocal refit (44 of 50 improve) and by 2.64 ± 0.43 against r²SCAN-D3 (40 of
+  50). On CRBH20 the differences are 5.25 ± 0.13 and 3.98 ± 0.22, over the ten pairs of rings.
+- The semilocal refit is not reliably better than r²SCAN-D3: 0.59 ± 0.33 better on RDB7, not
+  significant, and 1.27 ± 0.23 worse on CRBH20.
+- Barriers are still too low on average, the usual sign of missing nonlocal exchange.
+- `T1` of the coupled-cluster calculation warns of multireference character. The averaged
+  density matrix helps in these transition states, unlike in the five multireference molecules
+  of W4-17.
+
+**Limits.** All reactions are neutral, closed-shell and small, and CRBH20 has one type only. 50
+reactions fix the error on RDB7 to a few tenths of a kcal/mol. The pilot was not run on RDB7. For CRBH20,
+r²SCAN's closed-shell solutions of all 20 transition states are stable (def2-SVP), and a finer
+grid changes two barriers checked by less than 0.1; neither was checked for RDB7. The 50
+reactions, and others with the same starting molecules, are kept out of later fits.
 
 ## Accuracy of the approximations
 

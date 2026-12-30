@@ -50,7 +50,8 @@ self-consistent mean absolute error for molecules left out of the fit is $1.5$~k
 against $6.9$ for \rtscan-D3. For the $163$ closed-shell molecules of W4-17, an independent
 test, it is $2.4$, against $4.4$. A refit that also reads the density matrix averaged over the
 length of the exchange hole, an input chosen after studying the errors on W4-17, lowers
-this to $1.9$. Like other semilocal
+this to $1.9$. For $50$ random reaction barriers of the RDB7 set, none of them fitted, it has an
+error of $1.9$~kcal/mol, against $4.5$ for \rtscan-D3. Like other semilocal
 functionals it violates the fractional-charge and fractional-spin conditions. The
 appendices describe two earlier architectures and explain why they were replaced.
 \end{abstract}
@@ -953,6 +954,21 @@ $0.73\pm0.19$. The five multireference molecules get worse. W4-17 was not fitted
 chosen after studying the errors on it, so this is not an independent test. One evaluation of energy
 and potential takes $1.5$ times as long for N$_2$ and $3$ times for butane.
 
+\emph{Reaction barriers.} The fits contain atomization energies only, and barriers played no part in
+choosing the input, so they test both refits independently. CRBH20~\cite{CRBH20} has $20$
+cycloreversions of heterocyclic rings, with energies and geometries from ACCDB~\cite{ACCDB}. From
+the almost $12\,000$ reactions of RDB7~\cite{RDB7} we drew $50$ forward barriers at random, at
+most one per starting molecule and none with a structure of GMTKN55, and took the
+CCSD(T)-F12a/cc-pVDZ-F12 energies without vibrations from the published outputs. None of the $140$
+structures was fitted. Table~\ref{tab:barriers} gives the self-consistent errors. The semilocal
+refit is not reliably better than \rtscan-D3: $0.59\pm0.33$~kcal/mol better on RDB7 and
+$1.27\pm0.23$ worse on CRBH20. The averaged density matrix lowers the error of the semilocal refit
+by $2.05\pm0.24$ on RDB7, where $44$ of $50$ barriers improve, and by $5.25\pm0.13$ on CRBH20.
+Against \rtscan-D3 the gains are $2.64\pm0.43$ and $3.98\pm0.22$. The barriers remain too low, by
+$1.4$ (RDB7) and $2.3$ (CRBH20) on average. All calculations converge. The closed-shell solutions of
+the $20$ transition states of CRBH20 are stable with \rtscan{} in def2-SVP; those of RDB7 were not
+checked. All these reactions are neutral, closed-shell and small.
+
 \begin{table}[tb]
 \caption{\label{tab:averaged}Self-consistent mean absolute errors in kcal/mol of the pilot and of two
 refits, without (SL) and with (ADM) the averaged density matrix. Left out: the same $100$ molecules of
@@ -967,6 +983,22 @@ W4-17 ($163$)               & $4.37$ & $2.39$ & $2.60$ & $1.89$ \\
 \quad short C--C bond ($30$)   & $4.17$ & $3.15$ & $4.01$ & $1.11$ \\
 \quad multireference ($5$)     & $7.78$ & $3.00$ & $2.50$ & $4.38$ \\
 \quad isomers ($25$ pairs)     & $2.63$ & $1.43$ & $1.52$ & $0.63$ \\
+\end{tabular}
+\end{ruledtabular}
+\end{table}
+
+\begin{table}[tb]
+\caption{\label{tab:barriers}Self-consistent mean absolute errors of reaction barriers in kcal/mol,
+def2-QZVP with D3(BJ), columns as in Table~\ref{tab:averaged}. $T_1$ is the diagnostic of the
+coupled-cluster calculation of the transition state. The pilot was not run on RDB7.}
+\begin{ruledtabular}
+\begin{tabular}{lrrrr}
+ & \rtscan-D3 & pilot & SL & ADM \\
+\hline
+CRBH20 ($20$)                  & $6.29$ & $8.35$ & $7.57$ & $2.31$ \\
+RDB7, random ($50$)            & $4.54$ & --- & $3.96$ & $1.90$ \\
+\quad $T_1\le0.02$ ($35$)      & $3.72$ & --- & $3.31$ & $1.60$ \\
+\quad $T_1>0.02$ ($15$)        & $6.46$ & --- & $5.45$ & $2.60$ \\
 \end{tabular}
 \end{ruledtabular}
 \end{table}
@@ -1115,8 +1147,8 @@ the difference should shrink; we have not measured this.
 \label{sec:limitations}
 
 \emph{Evidence.} The functional has been fitted to atoms, H$^-$, H$_2$ and, in a pilot,
-$730$ small closed-shell molecules. The only independent test is the closed-shell part of
-W4-17, and no parameters are released. A credible
+$730$ small closed-shell molecules. The only independent tests are the closed-shell part of
+W4-17 and $70$ barriers of closed-shell reactions, and no parameters are released. A credible
 evaluation needs a fit to more varied reactions, all of W4-17 and
 GMTKN55~\cite{GMTKN55}, and self-consistent comparison with \rtscan, B97M-V and
 Skala.
@@ -1134,7 +1166,9 @@ $v_\tau^\sigma$ and the convergence of these systems should be checked after eac
 (Sec.~\ref{sec:fractional}). Barrier heights, charge transfer and stretched bonds
 should be expected at about \rtscan's level. Improving them needs nonlocal
 information about the density, which this functional does not use by default. The averaged
-density matrix of Sec.~\ref{sec:stage2} is a first step; barriers have not been tested with it.
+density matrix of Sec.~\ref{sec:stage2} is a first step: it lowers the errors of two sets of
+barriers by more than half, but the barriers remain too low on average. Charge transfer and
+stretched bonds have not been tested with it.
 
 \emph{Single-orbital exchange} is fixed at \rtscan's, with the errors given in
 Sec.~\ref{sec:learned_exchange}.
@@ -3725,6 +3759,10 @@ J.~W. Furness and J. Sun, Phys. Rev. B \textbf{99}, 041119(R) (2019).
   J. Comput. Chem. \textbf{38}, 2063 (2017).
 \bibitem{ACCDB} P.~Morgante and R.~Peverati,
   J. Comput. Chem. \textbf{40}, 839 (2019).
+\bibitem{CRBH20} L.-J.~Yu, F.~Sarrami, R.~J. O'Reilly, and A.~Karton,
+  Chem. Phys. \textbf{458}, 1 (2015).
+\bibitem{RDB7} K.~Spiekermann, L.~Pattanaik, and W.~H. Green,
+  Sci. Data \textbf{9}, 417 (2022).
 \bibitem{MSRACC2025} T.~Ehlert \emph{et al.}, ``Accurate Chemistry Collection:
   coupled cluster atomization energies for broad chemical space'',
   arXiv:2506.14492 (2025).
